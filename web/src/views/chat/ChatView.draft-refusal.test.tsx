@@ -172,7 +172,7 @@ describe("Markdown drafts in Assistant conversations", () => {
     expect(posts()).toHaveLength(0);
   });
 
-  it.each(["preview", "link"])("focuses the editor during printable keydown from the %s", async (from) => {
+  it.each([["preview", "q"], ["link", "q"], ["preview", "1"], ["link", "1"]])("focuses the editor during printable keydown from the %s (%s)", async (from, character) => {
     viewport.fine = true;
     answering(ok);
     await act(async () => root.render(
@@ -191,7 +191,7 @@ describe("Markdown drafts in Assistant conversations", () => {
     const target = from === "link" ? pane()!.querySelector("a")! : pane()!;
     act(() => target.focus());
     expect(document.activeElement).toBe(target);
-    const key = (init: KeyboardEventInit = {}) => new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true, ...init });
+    const key = (init: KeyboardEventInit = {}) => new KeyboardEvent("keydown", { key: character, bubbles: true, cancelable: true, ...init });
     if (from === "preview") act(() => {
       host.querySelector("button")!.dispatchEvent(key());
       target.dispatchEvent(key({ isComposing: true }));

@@ -4,7 +4,7 @@ import { createPortal, flushSync } from "react-dom";
 import { t } from "../../i18n";
 import { base64File } from "../../lib/attachments";
 import { useCloseOnBack } from "../../lib/back-close";
-import { registerPreviewEditor } from "../../lib/dock-focus";
+import { focusComposerInput, isComposerTypingKey, registerPreviewEditor } from "../../lib/dock-focus";
 import { addFiles, MAX_FILES } from "../../lib/composer-files";
 import { setCommentImages, type CommentImagePicker, type DraftImage } from "../../lib/drafts";
 import { composerEntryDrop, parseEntry } from "../../lib/entry-drag";
@@ -332,11 +332,18 @@ export function DraftPreview({ preview, input, ime, showExpand, draft, onPreview
     if (preview) input.current?.focus({ preventScroll: true });
     else onPreview();
   };
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    if (!preview || e.key !== "Escape" || ime.busy(e.nativeEvent)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    toggleExpanded();
+  const onKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (!preview || ime.busy(e.nativeEvent)) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleExpanded();
+    } else if (e.currentTarget === pane.current && isComposerTypingKey(e.nativeEvent) &&
+      !e.currentTarget.closest("[hidden],[inert],[aria-hidden=true]")) {
+      // Reopen this editor before the browser inserts the character. Window shortcuts must not reuse the key.
+      e.stopPropagation();
+      focusComposerInput(e.currentTarget);
+    }
   };
   useLayoutEffect(() => {
     const region = pane.current;

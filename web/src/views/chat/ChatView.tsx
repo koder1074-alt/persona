@@ -103,7 +103,7 @@ import { canResendFailedTurn, compactResendSupport, failedTurnHasCompletedWork, 
 import { CLEAR_MAIN_FEATURE, clearMainContext, isClearCommand, mainCommands } from "../../lib/main-clear";
 import { splitTurnAsks } from "../../lib/turn-asks";
 import { focusedCardKey, focusedFirst } from "../../lib/card-focus";
-import { COMPOSER_INPUT, focusComposerInput, lostWith } from "../../lib/dock-focus";
+import { COMPOSER_INPUT, focusComposerInput, isComposerTypingKey, lostWith } from "../../lib/dock-focus";
 import { showsFailureNote } from "./failure-note-state";
 import { LazyCloseoutCard } from "./closeout-chunks";
 import { shownCloseout } from "../../lib/closeout";
@@ -2087,7 +2087,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       const t = e.target instanceof Element ? e.target : null;
       // Keys inside the message editor, composer or any editable node belong to that editor (Home/ArrowUp move the
       // caret); they must never page the transcript (#25188).
-      if (t?.closest("input, textarea, [contenteditable=true]")) return;
+      if (t?.closest(`input, textarea, [contenteditable=true], ${COMPOSER_INPUT}`)) return;
       if (!["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key) || e.defaultPrevented) return;
       // Every SplitStage pane mounts a ChatView with its own window keydown listener. Ignore a navigation key that
       // targets another pane, or a body-focused key while this pane is not the focused one, so one PageUp pages only
@@ -2774,24 +2774,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         }
       }
       // Type-anywhere auto-focus into composer (inspired by Moshi-Web)
-      if (
-        !e.defaultPrevented &&
-        !e.isComposing &&
-        e.keyCode !== 229 &&
-        view !== "term" &&
-        !offlineLine &&
-        canCompose &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        e.key.length === 1 &&
-        e.key !== " " &&
-        !document.querySelector("[role=dialog],[role=menu]")
-      ) {
+      if (view !== "term" && !offlineLine && canCompose && isComposerTypingKey(e)) {
         const target = e.target instanceof HTMLElement ? e.target : null;
-        if (target && (target.closest("input, textarea, select, [contenteditable='true']") || target.isContentEditable)) return;
-        const sel = window.getSelection();
-        if (sel && !sel.isCollapsed) return;
+        if (target && (target.closest(`input, textarea, select, [contenteditable='true'], ${COMPOSER_INPUT}`) || target.isContentEditable)) return;
         const box = composerBox.current;
         if (!box || !keyTargetsThisPane(box, target)) return;
         const field = box.querySelector<HTMLElement>(COMPOSER_INPUT);

@@ -142,6 +142,42 @@ it("previews formatting on request and returns to the same selection without sen
   expect(sentBody().prompt).toBe(edited);
 });
 
+it.each([["preview", "q"], ["link", "1"]])("resumes typing from the Starter %s before the browser inserts the key", async (from, key) => {
+  await act(async () => root.render(<PersonaAssistant fresh onToggleSidebar={() => {}} />));
+  const field = host.querySelector("textarea")!;
+  const source = "A [walk](https://example.com)";
+  enterText(source);
+  field.setSelectionRange(2, 6);
+  await act(async () => vi.dynamicImportSettled());
+  await act(async () => previewButton()!.click());
+  await act(async () => vi.dynamicImportSettled());
+  const target = from === "link" ? previewBody().querySelector("a")! : previewBody();
+  act(() => target.focus());
+  const press = (init: KeyboardEventInit) => {
+    const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...init });
+    target.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+  };
+  act(() => {
+    press({ key: "Enter" });
+    press({ key: " " });
+    press({ ctrlKey: true });
+    press({ metaKey: true });
+    press({ altKey: true });
+    press({ isComposing: true });
+    press({ keyCode: 229 });
+  });
+  expect(document.activeElement).toBe(target);
+  act(() => {
+    press({});
+    expect(document.activeElement === field).toBe(true);
+  });
+  expect(previewBody()).toBeNull();
+  expect([field.selectionStart, field.selectionEnd]).toEqual([2, 6]);
+  expect(field.value).toBe(source);
+  expect(starts).toHaveLength(0);
+});
+
 it("returns to the visible editor when another action asks for the composer", async () => {
   await act(async () => root.render(<PersonaAssistant fresh onToggleSidebar={() => {}} />));
   const area = host.querySelector("textarea")!;
