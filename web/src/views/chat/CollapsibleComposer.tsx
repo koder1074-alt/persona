@@ -132,11 +132,11 @@ export function CollapsibleComposer({
   }, []);
 
   const expand = useCallback(
-    (mode: "show" | "focus" | "edit") => {
+    (shouldFocus: boolean, mode: "focus" | "edit" = "focus") => {
       userInteractedRef.current = true;
       manualCollapsedRef.current = false;
       setCollapsed(false);
-      if (mode !== "show") focusInnerInput(mode);
+      if (shouldFocus) focusInnerInput(mode);
     },
     [focusInnerInput],
   );
@@ -195,7 +195,7 @@ export function CollapsibleComposer({
   // Background send-failure recovery ("unsent") expands so recovered text stays visible without stealing focus from another pane.
   useEffect(() => {
     return onDraftEvent(draftKey, (ev) => {
-      if (collapsible) expand(ev.type === "unsent" ? "show" : "focus");
+      if (collapsible) expand(ev.type !== "unsent");
     });
   }, [collapsible, draftKey, expand]);
 
@@ -213,7 +213,7 @@ export function CollapsibleComposer({
         const paneEl = el.closest("[data-split-pane]");
         if (paneEl && paneEl.getAttribute("data-focused") !== "true") return;
       }
-      expand("edit");
+      expand(true, "edit");
     };
     window.addEventListener(EXPAND_COMPOSER_EVENT, onExpand);
     return () => window.removeEventListener(EXPAND_COMPOSER_EVENT, onExpand);
@@ -361,7 +361,7 @@ export function CollapsibleComposer({
             type="button"
             data-composer-collapsed-bar
             disabled={disabled}
-            onClick={() => expand("focus")}
+            onClick={() => expand(true)}
             className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-card border border-line bg-surface px-3 text-left text-xs text-ink-3 shadow-hairline transition-colors hover:border-line-2 hover:bg-hover hover:text-ink disabled:opacity-60"
           >
             <Icon name="edit" size={13} className="shrink-0 text-ink-3" />
