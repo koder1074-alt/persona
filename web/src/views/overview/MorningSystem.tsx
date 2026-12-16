@@ -16,7 +16,7 @@ import { formatTokens } from "../../lib/tokens";
 import { ago, bytes } from "../../lib/format";
 import { useStore } from "../../lib/store";
 import { dayTotal, fetchUsageDays, type UsageDay } from "../../lib/usage-history";
-import { liveAccounts, remainingTone, tightestRemaining, useUsageWindows } from "../../lib/usage-windows";
+import { displayUsageAccounts, remainingTone, tightestRemaining, useUsageWindows } from "../../lib/usage-windows";
 import type { Machine } from "../../lib/types";
 import { cx } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
@@ -149,7 +149,7 @@ export function Tokens() {
       clearInterval(every);
     };
   }, []);
-  const accounts = liveAccounts(useUsageWindows());
+  const accounts = displayUsageAccounts(useUsageWindows()).filter((a) => a.windows.length);
   // the same seven buckets feed the headline comparison and the stacked chart (charts/token-week.ts)
   const buckets = useMemo(() => tokenWeekBuckets(days), [days]);
   const last = buckets[6]?.total ?? 0;

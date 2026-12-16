@@ -1347,6 +1347,14 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	if record {
 		m.recordModeSet(actor, sid, from, to, out)
 	}
+	// A native quota check publishes to the node separately from the collector round.
+	// Read the new snapshot on the next request, even if the collector just answered.
+	if method == assistantwire.DeviceLaunchersCheck {
+		var check proto.LauncherCheck
+		if json.Unmarshal(out, &check) == nil && check.QuotaRefreshed {
+			d.usageWin.invalidate()
+		}
+	}
 	if method == "node.doctor" || method == "node.doctor.fix" {
 		out = m.enrichDoctor(ctx, method, params, out)
 	}

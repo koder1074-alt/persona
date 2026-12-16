@@ -2154,6 +2154,10 @@ waiting. Propagate readback failures to the check button instead of swallowing t
 shared reading sequence and credential fence so stale polls or another sign-in cannot overwrite the new result. Regress
 both a successful native check followed by changed readings and a successful check followed by a failed readback.
 
+A browser's `no-store` does not invalidate the manager's merged usage cache (#33701). When an explicit check
+publishes a new snapshot, invalidate the merge even if another machine is still answering the collector round.
+Test both completion orders and distinguish a successful request from a current reading for each sign-in.
+
 ## New Agent directory labels are not launch paths (#21085)
 
 Inbox forwards context without a directory preset. New Agent restores the computer's last folder from browser storage;

@@ -5,6 +5,7 @@
   "edit_alias": "编辑「{name}」的别名",
   "alias_too_long": "别名最多可用 {limit} 个字符。",
   "stale_title": "数据已过期",
+  "stale_quota": "暂无实时额度",
   "stale_age": "已过期 · {age}",
   "left_short": "剩 {percent}",
   "used_short": "已用 {percent}",
@@ -101,6 +102,7 @@
   "refresh_now": "立即刷新",
   "refresh_loading": "正在刷新…",
   "refresh_success": "已刷新",
+  "refresh_partial": "部分额度未能更新",
   "refresh_error": "刷新失败，仍显示上次的额度",
   "details_unavailable": "暂时无法读取账号资料，仍可查看额度",
   "view_in_resources": "在资源中查看"

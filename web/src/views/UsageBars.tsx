@@ -5,7 +5,7 @@ import { Fragment, useRef, useState, type ReactNode } from "react";
 import { t as tr } from "../i18n";
 import { markId } from "../lib/agent-kind";
 import { useSidebarUsageMode, useUsageAlertAt } from "../lib/sidebar-usage";
-import { canonicalUsageProvider, isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, usedPercent, usePinnedUsageAccounts, useUsagePercentScale, useUsageWindows, type RemainingTone, type UnconnectedProvider, type UsageAccount, type UsageWindow } from "../lib/usage-windows";
+import { canonicalUsageProvider, displayUsageAccounts, isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, usedPercent, usePinnedUsageAccounts, useUsagePercentScale, useUsageWindows, type RemainingTone, type UnconnectedProvider, type UsageAccount, type UsageWindow } from "../lib/usage-windows";
 import { AgentMark } from "../ui/AgentMark";
 import { cx } from "../ui/atoms";
 import { Icon } from "../ui/icons";
@@ -14,7 +14,7 @@ import { lazyDialog } from "./LazyOverlay";
 import type { SidebarUsageVariant } from "./sidebar-placements";
 import { UsageUnconnectedLoader } from "./UsageUnconnectedLoader";
 
-const UsagePopover = lazyDialog<{ open: boolean; accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; anchor?: HTMLElement | null; fitAnchor?: boolean; onClose: () => void }>(
+const UsagePopover = lazyDialog<{ open: boolean; now?: number; accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; anchor?: HTMLElement | null; fitAnchor?: boolean; onClose: () => void }>(
   () => import("./UsagePopover").then((m) => m.UsagePopover),
 );
 
@@ -97,13 +97,13 @@ function StripRing({
 const EMPTY_UNCONNECTED: readonly UnconnectedProvider[] = [];
 
 /** Adaptive bottom usage strip (#19559, #20073, #21634); unconnected items render only when no live, notice, or historical rows exist. */
-export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Date.now(), attentionOnly = false, variant = "summary" }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number; attentionOnly?: boolean; variant?: SidebarUsageVariant }) {
+export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixed, attentionOnly = false, variant = "summary" }: { accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; now?: number; attentionOnly?: boolean; variant?: SidebarUsageVariant }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   useEscapeClose(open, () => setOpen(false));
   const pinnedIds = usePinnedUsageAccounts();
   const percentScale = useUsagePercentScale();
-  const live = liveAccounts(accounts, now);
+  const live = displayUsageAccounts(accounts, fixed);
   const { items } = selectSidebarUsageItems(live, pinnedIds, attentionOnly);
   const notices = live.filter((a) => !isBalanceAccount(a) && a.windows.length === 0 && Boolean(a.notice?.trim() || a.headline?.trim())).slice(0, 2);
 
@@ -120,6 +120,8 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
   const totalCount = items.length + notices.length;
   const dense = totalCount >= 3;
   const compact = totalCount >= 4;
+  // A stale sign-in needs room for the explanation alongside a live account.
+  const wrap = dense || notices.some((a) => a.stale && canonicalUsageProvider(a.provider) === "antigravity");
 
   // Count resolved mark IDs across items so identical icons in dense mode receive a compact disambiguating tag.
   const markCounts = new Map<string, number>();
@@ -200,12 +202,12 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
       `n:${a.id}`,
       <span
         data-usage-notice-strip={a.id}
-        className={cx("flex min-w-0 items-center gap-1.5 overflow-hidden", dense ? "basis-full" : "flex-1")}
+        className={cx("flex min-w-0 items-center gap-1.5 overflow-hidden", wrap ? "basis-full" : "flex-1")}
         title={`${a.name} · ${text}`}
       >
         <span className={cx("h-2 w-2 shrink-0 rounded-full bg-orange", a.stale && "opacity-60")} aria-hidden="true" />
-        <span className="min-w-0 truncate text-submeta text-ink-2">{a.name}</span>
-        <span className="min-w-0 flex-1 truncate text-submeta text-ink-3">{text}</span>
+        <span className={cx("min-w-0 truncate text-submeta text-ink-2", wrap && "max-w-1/2")}>{a.name}</span>
+        <span className={cx("min-w-0 flex-1 text-submeta text-ink-3", !wrap && "truncate")}>{text}</span>
       </span>,
     ]);
   }
@@ -319,7 +321,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
         data-usage-variant={variant}
         data-ui-placement="core/navigation.sidebar-usage"
       >
-        <UsagePopover open={open} accounts={live} unconnected={unconnected} anchor={triggerRef.current} fitAnchor onClose={() => setOpen(false)} />
+        <UsagePopover open={open} now={fixed} accounts={live} unconnected={unconnected} anchor={triggerRef.current} fitAnchor onClose={() => setOpen(false)} />
         <button
           ref={triggerRef}
           type="button"
@@ -351,7 +353,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
 
   return (
     <div className="relative shrink-0 px-2.5 pb-2 pt-1" data-usage-bars data-ui-placement="core/navigation.sidebar-usage">
-      <UsagePopover open={open} accounts={live} unconnected={unconnected} anchor={triggerRef.current} fitAnchor onClose={() => setOpen(false)} />
+      <UsagePopover open={open} now={fixed} accounts={live} unconnected={unconnected} anchor={triggerRef.current} fitAnchor onClose={() => setOpen(false)} />
       <button
         ref={triggerRef}
         type="button"
@@ -364,7 +366,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
         title={unconnectedTip ?? tr("usage.title")}
         className={cx(
           "touch-hit flex w-full items-center rounded-control text-left shadow-hairline transition-colors hover:bg-hover",
-          dense
+          wrap
             ? cx("flex-wrap gap-x-2 gap-y-1", compact ? "px-1.5 py-1.5" : "px-2 py-1")
             : "gap-1.5 px-2 py-1",
           open ? "bg-hover/80 ring-1 ring-accent" : "bg-surface",
@@ -372,7 +374,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now = Dat
       >
         {entries.map(([key, node], i) => (
           <Fragment key={key}>
-            {i > 0 && !dense && <span className="h-3 w-px shrink-0 bg-line" aria-hidden="true" />}
+            {i > 0 && !wrap && <span className="h-3 w-px shrink-0 bg-line" aria-hidden="true" />}
             {node}
           </Fragment>
         ))}

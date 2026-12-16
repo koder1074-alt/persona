@@ -175,6 +175,19 @@ describe("subscription quotas", () => {
   const soon = new Date(Date.now() + 50 * 60_000).toISOString();
   const account = (id: string, windows: UsageAccount["windows"]): UsageAccount => ({ id, provider: "claude", name: id, windows, sampled_at: new Date().toISOString() });
 
+  it("keeps an expired Antigravity account visible without its meter or reset", async () => {
+    const weekly = { label: "7d", window_minutes: 10080, used_percent: 99, resets_at: soon };
+    hub.accounts = [
+      { ...account("old", [weekly]), provider: "agy", stale: true },
+      { ...account("empty", [{ ...weekly, used_percent: 100 }]), provider: "antigravity" },
+    ];
+    await show([], []);
+    const old = host.querySelector("[data-rs-account=old]")!;
+    expect(old.querySelector("[data-rs-notice]")).not.toBeNull();
+    expect(old.querySelector(".rs-window, .rs-window-note")).toBeNull();
+    expect(host.querySelector("[data-rs-account=empty] .rs-window-value")?.textContent).toBe("0%");
+  });
+
   it("draws each window left in its tone, a reset time only on the ones running low, the tightest account first", async () => {
     hub.accounts = [
       account("calm", [{ label: "7d", window_minutes: 10080, used_percent: 30 }]),

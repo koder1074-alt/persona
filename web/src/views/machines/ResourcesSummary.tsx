@@ -16,7 +16,7 @@ import { fetchUsageHours, type UsageHours } from "../../lib/usage-history";
 import {
   canonicalUsageProvider,
   isBalanceAccount,
-  liveAccounts,
+  displayUsageAccounts,
   protectReserve,
   remainingPercent,
   remainingTone,
@@ -428,7 +428,7 @@ function useQuotaAccounts(): UsageAccount[] {
   }, []);
   return useMemo(
     () =>
-      liveAccounts(stored, now)
+      displayUsageAccounts(stored, now)
         .filter((a) => a.windows.length > 0 || isBalanceAccount(a) || Boolean(a.headline?.trim() || a.notice?.trim()))
         .sort((a, b) => tightestRemaining(a).headroom - tightestRemaining(b).headroom),
     [stored, now],

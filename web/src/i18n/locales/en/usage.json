@@ -5,6 +5,7 @@
   "edit_alias": "Edit alias for {name}",
   "alias_too_long": "Use {limit} characters or fewer.",
   "stale_title": "Data is out of date",
+  "stale_quota": "No current quota reading",
   "stale_age": "Out of date · {age}",
   "left_short": "{percent} left",
   "used_short": "{percent} used",
@@ -104,6 +105,7 @@
   "refresh_now": "Refresh now",
   "refresh_loading": "Refreshing…",
   "refresh_success": "Refreshed",
+  "refresh_partial": "Some quotas couldn’t be updated.",
   "refresh_error": "Couldn't refresh. Showing the last numbers.",
   "details_unavailable": "Account details aren't available. Usage is still shown.",
   "view_in_resources": "View in Resources"

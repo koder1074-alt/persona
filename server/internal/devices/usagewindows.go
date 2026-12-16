@@ -61,12 +61,13 @@ type usageAnswer struct {
 }
 
 type usageWindowsHub struct {
-	mu        sync.Mutex
-	byMachine map[string]usageAnswer
-	merged    []proto.UsageAccount
-	at        time.Time
-	loading   chan struct{}      // closed when the poll in flight is done
-	manual    *usageRefreshRound // the Refresh now in flight, if loading is one: another press joins it
+	mu          sync.Mutex
+	byMachine   map[string]usageAnswer
+	merged      []proto.UsageAccount
+	at          time.Time
+	loading     chan struct{}      // closed when the poll in flight is done
+	invalidated bool               // the running poll may have read a snapshot before the last invalidation
+	manual      *usageRefreshRound // the Refresh now in flight, if loading is one: another press joins it
 	// gateways gives the samples of the account-pool gateways (usagegateways.go, #2595); nil: none.
 	gateways func(now time.Time) []proto.UsageAccount
 	// balances gives the launchers' prepaid balances (usagebalance.go, #11825); nil: none.
@@ -77,6 +78,7 @@ type usageWindowsHub struct {
 func (u *usageWindowsHub) invalidate() {
 	u.mu.Lock()
 	u.at = time.Time{}
+	u.invalidated = u.loading != nil
 	u.mu.Unlock()
 }
 
@@ -309,6 +311,10 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 		all = append(all, u.balances(now)...)
 	}
 	u.merged, u.at = mergeUsageAccounts(all, now), now
+	if u.invalidated {
+		u.at = time.Time{}
+		u.invalidated = false
+	}
 	u.loading, u.manual = nil, nil // a Refresh now in flight is this load; its presses take r from refreshNow
 	close(done)
 	answered := 0

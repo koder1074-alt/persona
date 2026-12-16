@@ -465,3 +465,56 @@ func TestMergeUsageAccountsDoesNotLeakUnnamedPlanOntoNamedSeat(t *testing.T) {
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+// The collector can read B before the native check publishes its new sample. Either operation can finish first.
+func TestNativeQuotaInvalidatesMergedUsage(t *testing.T) {
+	for _, order := range []string{"collector first", "check first", "ordinary check"} {
+		t.Run(order, func(t *testing.T) {
+			h := startLaneTestHarness(t)
+			now := time.Now().UTC()
+			snapshot := func(used float64, at time.Time) proto.UsageSnapshot {
+				return proto.UsageSnapshot{Enabled: true, Accounts: []proto.UsageNodeAccount{{
+					AccountKey: "seat-b", UsageAccount: proto.UsageAccount{Provider: "agy", Name: "Seat B", SampledAt: at,
+						Windows: []proto.UsageWindow{uw("7d", 10080, used, now.Add(time.Hour))}},
+				}}}
+			}
+			var reads atomic.Int32
+			h.on("usage.windows", func(context.Context, json.RawMessage) (any, error) {
+				reads.Add(1)
+				return snapshot(100, now), nil
+			})
+			h.on("launchers.check", func(context.Context, json.RawMessage) (any, error) {
+				return proto.LauncherCheck{QuotaRefreshed: order != "ordinary check"}, nil
+			})
+			check := func() {
+				if _, err := h.d.CallNode(t.Context(), "box", "launchers.check", nil); err != nil {
+					t.Error(err)
+				}
+			}
+			u := &h.d.usageWin
+			// The earlier snapshot is already in flight when the check answers.
+			collector := usageSource{id: "box", online: true, ask: func(context.Context) (proto.UsageSnapshot, error) {
+				if order == "check first" {
+					check()
+				}
+				return snapshot(37, now.Add(-20*time.Hour)), nil
+			}}
+			if _, err := u.refreshNow(t.Context(), []usageSource{collector}); err != nil {
+				t.Fatal(err)
+			}
+			if order != "check first" {
+				check()
+			}
+			want, calls := 100.0, int32(1)
+			if order == "ordinary check" {
+				want, calls = 37, 0
+			}
+			for range 2 {
+				got := u.read(t.Context(), h.d.usageSources(), time.Now())
+				if usedOf(t, got) != want || reads.Load() != calls {
+					t.Fatalf("used %v, snapshot reads %d, want %v and %d", usedOf(t, got), reads.Load(), want, calls)
+				}
+			}
+		})
+	}
+}

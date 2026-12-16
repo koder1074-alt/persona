@@ -5,6 +5,7 @@
   "edit_alias": "「{name}」の別名を編集",
   "alias_too_long": "別名は {limit} 文字以内で入力してください。",
   "stale_title": "データが古くなっています",
+  "stale_quota": "現在の残り枠を取得できません",
   "stale_age": "古いデータ · {age}",
   "left_short": "残り {percent}",
   "used_short": "使用済み {percent}",
@@ -101,6 +102,7 @@
   "refresh_now": "今すぐ更新",
   "refresh_loading": "更新中…",
   "refresh_success": "更新しました",
+  "refresh_partial": "一部の利用枠を更新できませんでした。",
   "refresh_error": "更新できませんでした。前回の数値を表示しています。",
   "details_unavailable": "アカウント情報を取得できません。使用量は引き続き表示されます。",
   "view_in_resources": "リソースで見る"

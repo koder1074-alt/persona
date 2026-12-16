@@ -35,7 +35,7 @@ import {
   type UsageViewMode,
 } from "../lib/usage-popover-model";
 import { isWindowPaused, unifiedTimeline, type TimelineLane, type UnifiedTimelineRow } from "../lib/usage-timeline";
-import { canAliasUsageAccount, canonicalUsageProvider, isBalanceAccount, isPinnableUsageAccount, liveAccounts, protectReserve, remainingPercent, remainingTone, resetPinnedUsageAccounts, sampleAge, selectSidebarUsageItems, setUsagePercentScale, sourceNames, togglePinnedUsageAccount, usageCanRefresh, usageWindowPinId, usedPercent, usePinnedUsageAccounts, useUsagePercentScale, useUsageWindows, windowKey, type UnconnectedProvider, type UsageAccount, type UsagePercentScale, type UsageWindow } from "../lib/usage-windows";
+import { canAliasUsageAccount, canonicalUsageProvider, displayUsageAccounts, isBalanceAccount, isHistoricalCodexReading, isPinnableUsageAccount, liveAccounts, protectReserve, remainingPercent, remainingTone, resetPinnedUsageAccounts, sampleAge, selectSidebarUsageItems, setUsagePercentScale, sourceNames, togglePinnedUsageAccount, usageCanRefresh, usageWindowPinId, usedPercent, usePinnedUsageAccounts, useUsagePercentScale, useUsageWindows, windowKey, type UnconnectedProvider, type UsageAccount, type UsagePercentScale, type UsageWindow } from "../lib/usage-windows";
 import { mediaMatches, NARROW } from "../lib/viewport";
 import { AgentMark } from "../ui/AgentMark";
 import { Collapse, cx, IconButton } from "../ui/atoms";
@@ -525,7 +525,7 @@ function readViewport(): { width: number; height: number } {
   };
 }
 
-type RefreshStatus = "loading" | "success" | "error";
+type RefreshStatus = "loading" | "success" | "partial" | "error";
 
 // The accounts with details: their IDs, or with `samples` also what was read of them (new numbers may come with a new
 // plan, or be another seat's under the same ID).
@@ -548,7 +548,7 @@ function hasAGYQuotaTarget(accounts: readonly UsageAccount[], unconnected: reado
 function useUsageDialogDetails(
   given: UsageAccount[],
   open: boolean,
-  options: { refreshWindows: boolean; checkAGY: boolean },
+  options: { refreshWindows: boolean; checkAGY: boolean; fixed?: number; now: number },
 ) {
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   // `ids`: the accounts the rows were read for. Once they change, an ID may now be another seat's (two seats that
@@ -594,72 +594,44 @@ function useUsageDialogDetails(
     const isAbort = (err: unknown) => err instanceof DOMException && err.name === "AbortError";
 
     let request!: Promise<void>;
+    const current = () => pending.current?.request === request && credentialOwner() === mine;
+    const finish = (readings: UsageAccount[], failed = false) => {
+      if (!current()) return;
+      const live = liveAccounts(readings, options.fixed);
+      const missing = options.checkAGY && !live.some((a) => canonicalUsageProvider(a.provider) === "antigravity" && a.windows.length);
+      const stale = live.some((a) => a.stale && a.windows.length && !isHistoricalCodexReading(a));
+      setRefresh({ owner: mine, status: failed || missing || stale ? "partial" : "success" });
+    };
     const run = async () => {
-      if (!runWindows) {
-        if (runAGY) {
-          await checkAGYQuota();
-          if (pending.current?.request !== request) return;
-          agyCooldownUntil.current = { owner: mine, until: Date.now() + AGY_QUOTA_COOLDOWN_MS };
-        }
-        await readUsageWindows(mine);
-        if (pending.current?.request !== request) return;
-        setRefresh({ owner: mine, status: "success" });
-        return;
-      }
-
-      const windowsPromise = refreshUsageWindows((r) => {
-        if (pending.current?.request !== request) return;
-        asking.current?.abort(); // an older details answer must not land over these
-        const accounts = r.accounts ?? [];
-        fresh.current = `${mine}\n${detailsKey(accounts, true)}`;
-        setReply({ owner: mine, ids: detailsKey(accounts), rows: r.details ?? null });
+      let collected: UsageAccount[] = [];
+      // Publish the collector immediately, even if a native quota check is still pending.
+      const windows = runWindows && refreshUsageWindows((r) => {
+        if (!current()) return;
+        asking.current?.abort();
+        collected = r.accounts ?? [];
+        fresh.current = `${mine}\n${detailsKey(collected, true)}`;
+        setReply({ owner: mine, ids: detailsKey(collected), rows: r.details ?? null });
       });
-
-      if (!runAGY) {
-        await windowsPromise;
-        if (pending.current?.request !== request) return;
-        setRefresh({ owner: mine, status: "success" });
-        return;
+      const [general, native] = await Promise.allSettled([windows, runAGY && checkAGYQuota()]);
+      if (!current()) return;
+      if (general.status === "rejected" && isAbort(general.reason)) throw general.reason;
+      if (native.status === "rejected" && isAbort(native.reason)) throw native.reason;
+      if (!runAGY && runWindows) {
+        if (general.status === "rejected") throw general.reason;
+        return finish(collected);
       }
-
-      const [windowsOutcome, agyOutcome] = await Promise.allSettled([
-        windowsPromise,
-        checkAGYQuota(),
-      ]);
-      if (pending.current?.request !== request) return;
-
-      if (
-        (windowsOutcome.status === "rejected" && isAbort(windowsOutcome.reason))
-        || (agyOutcome.status === "rejected" && isAbort(agyOutcome.reason))
-      ) {
-        setRefresh(undefined);
-        return;
-      }
-
-      if (agyOutcome.status === "fulfilled") {
+      if (native.status === "rejected" && (!runWindows || general.status === "rejected")) throw native.reason;
+      if (runAGY && native.status === "fulfilled") {
         agyCooldownUntil.current = { owner: mine, until: Date.now() + AGY_QUOTA_COOLDOWN_MS };
-        try {
-          await readUsageWindows(mine);
-          if (pending.current?.request !== request) return;
-        } catch (err) {
-          if (pending.current?.request !== request) return;
-          if (isAbort(err)) {
-            setRefresh(undefined);
-            return;
-          }
-          // Non-AGY windows already refreshed; degrade gracefully if the post-AGY readback fails.
-          if (windowsOutcome.status !== "fulfilled") throw err;
-        }
-        setRefresh({ owner: mine, status: "success" });
-        return;
       }
-
-      // AGY check failed; keep the global refresh successful if general windows refreshed.
-      if (windowsOutcome.status === "fulfilled") {
-        setRefresh({ owner: mine, status: "success" });
-        return;
+      // A successful launcher can publish even when another launcher failed. Read snapshots once, never probe again.
+      try {
+        const result = await readUsageWindows(mine);
+        finish(result.accounts ?? [], general.status === "rejected" || native.status === "rejected");
+      } catch (err) {
+        if (isAbort(err) || !runWindows || general.status === "rejected") throw err;
+        finish(collected, true);
       }
-      throw windowsOutcome.reason;
     };
 
     request = run()
@@ -678,12 +650,17 @@ function useUsageDialogDetails(
 
   const rows = reply?.owner === owner && reply.ids === key ? reply.rows : undefined;
   // An account with details is drawn whole from the details answer, so its email and plan never sit on numbers of
-  // another read; until the answer for the current reading comes, the last one stands.
+  // another read. Never put an earlier Antigravity sample back over the native readback.
   const accounts = useMemo(() => {
-    if (!rows) return given;
+    if (!rows) return displayUsageAccounts(given, options.now);
     const byId = new Map(rows.map((r) => [r.id, r]));
-    return given.map((a) => (a.has_account_details && byId.get(a.id)) || a);
-  }, [given, rows]);
+    const resolved = given.map((a) => {
+      const row = a.has_account_details && byId.get(a.id);
+      if (!row || (canonicalUsageProvider(a.provider) === "antigravity" && (a.stale || a.sampled_at !== row.sampled_at))) return a;
+      return row;
+    });
+    return displayUsageAccounts(resolved, options.now);
+  }, [given, rows, options.now]);
   return {
     accounts,
     detailsUnavailable: Boolean(key) && rows === null,
@@ -695,6 +672,7 @@ function useUsageDialogDetails(
 function refreshText(status: RefreshStatus | undefined): string {
   if (status === "loading") return tr("usage.refresh_loading");
   if (status === "success") return tr("usage.refresh_success");
+  if (status === "partial") return tr("usage.refresh_partial");
   if (status === "error") return tr("usage.refresh_error");
   return "";
 }
@@ -749,6 +727,8 @@ export function UsagePopover({
   const { accounts, detailsUnavailable, refreshStatus, refreshNow } = useUsageDialogDetails(given, open, {
     refreshWindows: given.length > 0 && refreshable,
     checkAGY: hasAGY,
+    fixed,
+    now: fixed ?? tick,
   });
   useUsageAlertAt(); // the bars' tones follow the alert level (lib/sidebar-usage.ts)
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -1007,7 +987,7 @@ export function UsagePopover({
                         {sortSubtitle}
                       </p>
                     )}
-                    <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" ? "text-orange" : "text-ink-3")}>
+                    <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" || refreshStatus === "partial" ? "text-orange" : "text-ink-3")}>
                       {refreshText(refreshStatus)}
                     </p>
                     {detailsUnavailable && (
@@ -1073,7 +1053,7 @@ export function UsagePopover({
                     )}
                   </div>
                 </div>
-                <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" ? "text-orange" : "text-ink-3")}>
+                <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" || refreshStatus === "partial" ? "text-orange" : "text-ink-3")}>
                   {refreshText(refreshStatus)}
                 </p>
               </header>
@@ -1357,6 +1337,8 @@ export function UsagePanel({
   const { accounts, detailsUnavailable, refreshStatus, refreshNow } = useUsageDialogDetails(given, true, {
     refreshWindows: given.length > 0 && refreshable,
     checkAGY: hasAGY,
+    fixed,
+    now: fixed ?? tick,
   });
   useUsageAlertAt();
   const narrow = useMedia(NARROW_QUERY);
@@ -1477,7 +1459,7 @@ export function UsagePanel({
         <div className="flex flex-col gap-2.5">
           {(refreshStatus || detailsUnavailable) && (
             <div className="flex flex-col gap-0.5">
-              <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" ? "text-orange" : "text-ink-3")}>
+              <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" || refreshStatus === "partial" ? "text-orange" : "text-ink-3")}>
                 {refreshText(refreshStatus)}
               </p>
               {detailsUnavailable && (

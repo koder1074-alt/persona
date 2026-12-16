@@ -233,6 +233,16 @@ export function canonicalUsageProvider(provider: string): string {
   return id === "agy" ? "antigravity" : id;
 }
 
+/** An inactive Antigravity sign-in can keep a weekly window long after another account took over.
+ *  Keep its identity and age as a notice. Only current windows can supply meters, rankings or resets. */
+export function displayUsageAccounts(accounts: UsageAccount[], now = Date.now()): UsageAccount[] {
+  return liveAccounts(accounts, now).map((a) =>
+    a.stale && a.windows.length && canonicalUsageProvider(a.provider) === "antigravity"
+      ? { ...a, windows: [], headline: undefined, notice: tr("usage.stale_quota") }
+      : a,
+  );
+}
+
 export function isHistoricalCodexReading(a: UsageAccount): boolean {
   return a.reading_source === "rollout" && a.stale === true && canonicalUsageProvider(a.provider) === "codex";
 }
@@ -564,7 +574,7 @@ export function sidebarUsageNeedsAttention(
   pinnedIds: readonly string[] = [],
   now = Date.now(),
 ): boolean {
-  const live = liveAccounts(accounts, now);
+  const live = displayUsageAccounts(accounts, now);
   const { items, custom } = selectSidebarUsageItems(live, pinnedIds, true);
   if (custom && items.length > 0) return true;
   if (items.some((item) => {
