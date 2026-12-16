@@ -163,6 +163,7 @@ describe("Markdown drafts in Assistant conversations", () => {
     expect(pane()).toBeNull();
     expect(box().style.display).toBe("");
     expect(box().value).toBe("");
+    expect(document.activeElement).not.toBe(area);
   });
 
   it("keeps a wide chat preview within the dock when pasted chips wrap across rows", async () => {
@@ -187,10 +188,15 @@ describe("Markdown drafts in Assistant conversations", () => {
     const remove = tray.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composeroverlays.pasted_remove")}"]`)!;
     act(() => remove.click());
     expect(pane()!.querySelector("h1")?.textContent).toBe("Part 2");
+    const field = box();
+    // Browsers ignore focus on display:none fields. jsdom would accept it.
+    const focus = field.focus.bind(field);
+    field.focus = (options) => { if (field.style.display !== "none") focus(options); };
     act(() => sendButton().click());
     await flush();
     expect(posts().map((post) => post.text)).toEqual([blocks.slice(1).join("\n\n")]);
     expect(surface.style.maxHeight).toBe("");
+    expect(document.activeElement).toBe(field);
   });
 
   it("closes the preview on a session switch and keeps each draft in its own conversation", async () => {

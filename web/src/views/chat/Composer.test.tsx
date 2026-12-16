@@ -1213,6 +1213,17 @@ describe("Composer Escape the box uses itself", () => {
     });
   const menuOpen = () => host.querySelector("[data-slash-palette]") !== null;
 
+  it("dismisses the slash palette before preview takes over the field", async () => {
+    act(() => root.render(<Composer draftKey="preview-slash" draftPreview placeholder="" onSend={async () => true} />));
+    typeInto("/");
+    await until(() => expect(menuOpen()).toBe(true));
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composeroverlays.message_preview")}"]`)!.click());
+    expect(box().style.display).toBe("none");
+    expect(menuOpen()).toBe(false);
+    expect(box().value).toBe("/");
+  });
+
   it("closes the / menu without reaching the window", async () => {
     render("a");
     typeInto("/");

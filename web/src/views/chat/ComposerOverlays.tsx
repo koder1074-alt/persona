@@ -320,17 +320,16 @@ type PreviewProps = {
   ime: ReturnType<typeof useComposition>;
   showExpand: boolean;
   draft: InlineDocument;
-  onPreview: (open: boolean) => void;
+  onPreview: () => void;
 };
 
 export function DraftPreview({ preview, input, ime, showExpand, draft, onPreview }: PreviewProps) {
   const id = useId();
   const pane = useRef<HTMLDivElement>(null);
-  const selection = useRef<InlineSelection | null>(null);
   const toggleExpanded = () => {
     if (ime.tracker.current.active) return;
-    if (!preview) selection.current = input.current?.selection() ?? null;
-    onPreview(!preview);
+    if (preview) input.current?.focus({ preventScroll: true });
+    else onPreview();
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (!preview || e.key !== "Escape" || ime.busy(e.nativeEvent)) return;
@@ -340,19 +339,13 @@ export function DraftPreview({ preview, input, ime, showExpand, draft, onPreview
   };
   useLayoutEffect(() => {
     if (preview) pane.current?.focus({ preventScroll: true });
-    else if (selection.current) {
-      // Wait for the mounted editor to become visible before restoring its selection.
-      input.current?.focus({ preventScroll: true });
-      input.current?.setSelectionRange(...selection.current);
-      selection.current = null;
-    }
-  }, [preview, input]);
+  }, [preview]);
 
   const label = t(preview ? "chat-composeroverlays.back_to_edit" : "chat-composeroverlays.message_preview");
   return (
     <>
       {preview && (
-        <div ref={pane} id={id} role="region" aria-label={t("chat-composeroverlays.message_preview")}
+        <div ref={pane} id={id} data-composer-input="" role="region" aria-label={t("chat-composeroverlays.message_preview")}
           tabIndex={0} onKeyDown={onKeyDown} style={{ maxHeight: INPUT_MAX }}
           className="mr-10 overflow-auto overscroll-contain px-2 py-1.5 text-ink [overflow-wrap:anywhere]">
           <MarkdownOnDemand text={visibleInlineText(draft)} readOnly sharePreview />

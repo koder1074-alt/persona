@@ -1576,7 +1576,8 @@ function ComposerBody({
         <div className={cx("relative", previewing && "flex min-h-9 flex-col")}>
         <ComposerField
           inputRef={input}
-          composerInput
+          composerInput={!previewing}
+          onRequestEdit={previewing ? () => setPreviewExpanded(false) : undefined}
           value={doc}
           resetKey={editingPrompt ? undefined : draftKey}
           disabled={disabled}
@@ -1762,7 +1763,11 @@ function ComposerBody({
         />
         {showPreview && previewTools && (
           <previewTools.DraftPreview key={draftKey} preview={previewing} input={input} ime={ime} showExpand={showExpand}
-            draft={previewing ? messageDocument(doc, pastedBlocks) : doc} onPreview={setPreviewExpanded} />
+            draft={previewing ? messageDocument(doc, pastedBlocks) : doc} onPreview={() => {
+              setDismissed(true);
+              setPlusOpen(false);
+              setPreviewExpanded(true);
+            }} />
         )}
         {showExpand && (
           // expands the current draft editor

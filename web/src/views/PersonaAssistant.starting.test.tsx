@@ -7,7 +7,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
 import { getState, reset } from "../lib/store";
-import { sendDraft } from "../lib/drafts";
+import { sendDraft, storeDraft } from "../lib/drafts";
+import { activeComposer } from "../lib/links";
 import { dropPick, NEW_CONVERSATION, pickExecutionRoute, pickedExecutionRoute, pickEffort, pickLauncher, pickModel, pickedServiceTier, pickServiceTier, pickedStartMachine, pickStartMachine } from "../lib/assistant-chat";
 import { ASSISTANT_START_SERVICE_TIER_FEATURE } from "../lib/assistant-models";
 import { chooseManager } from "../lib/manager-choice";
@@ -87,6 +88,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.removeItem(panelStoreKey("assistant", "recent"));
   act(() => root.unmount());
+  storeDraft("persona-new", "");
   host.remove();
   reset();
   dropPick(NEW_CONVERSATION);
@@ -138,6 +140,39 @@ it("previews formatting on request and returns to the same selection without sen
   await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!.click());
   await flush();
   expect(sentBody().prompt).toBe(edited);
+});
+
+it("returns to the visible editor when another action asks for the composer", async () => {
+  await act(async () => root.render(<PersonaAssistant fresh onToggleSidebar={() => {}} />));
+  const area = host.querySelector("textarea")!;
+  enterText("# Plans");
+  await act(async () => vi.dynamicImportSettled());
+  area.setSelectionRange(2, 7);
+  await act(async () => previewButton()!.click());
+  expect(document.activeElement).toBe(previewBody());
+  expect(host.querySelector("[data-composer-input]")).toBe(previewBody());
+  act(() => activeComposer()!.focus());
+  expect(host.querySelector("[data-composer-input]")).toBe(area);
+  expect(previewBody()).toBeNull();
+  expect(document.activeElement).toBe(area);
+  expect([area.selectionStart, area.selectionEnd]).toEqual([2, 7]);
+  expect(starts).toHaveLength(0);
+});
+
+it("opens an edit-as-new draft at its own caret instead of leaving the old preview on screen", async () => {
+  await act(async () => root.render(<PersonaAssistant fresh onToggleSidebar={() => {}} />));
+  const area = host.querySelector("textarea")!;
+  enterText("Old draft");
+  await act(async () => vi.dynamicImportSettled());
+  area.setSelectionRange(1, 2);
+  await act(async () => previewButton()!.click());
+  const next = "## A longer replacement";
+  act(() => void sendDraft("persona-new", { type: "replace", text: next }));
+  await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  expect(previewBody()).toBeNull();
+  expect(document.activeElement).toBe(area);
+  expect(area.value).toBe(next);
+  expect([area.selectionStart, area.selectionEnd]).toEqual([next.length, next.length]);
 });
 
 it("previews long paste chips in send order and submits their Markdown with the original attachment", async () => {

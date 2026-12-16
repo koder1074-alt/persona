@@ -83,12 +83,24 @@ describe("FoldedText", () => {
 
 describe("ComposerStagedArea", () => {
   it("keeps the same tile mounted while the scroll behavior loads and clips nothing when it fits", async () => {
-    vi.stubGlobal("ResizeObserver", InstantObserver);
-    layout((el) => (el.matches("[data-composer-staged-area]") ? { client: 120 } : { offset: 120 }));
+    let resize: InstantObserver;
+    vi.stubGlobal("ResizeObserver", class extends InstantObserver {
+      constructor(cb: ResizeObserverCallback) { super(cb); resize = this; }
+    });
+    let available = 120;
+    layout((el) => (el.matches("[data-composer-staged-area]") ? { client: available } : { offset: 120 }));
     act(() => root.render(<ComposerStagedArea><div>tile</div></ComposerStagedArea>));
     const area = host.querySelector<HTMLElement>("[data-composer-staged-area]")!;
     const tile = area.firstElementChild?.firstElementChild;
     expect(tile?.textContent).toBe("tile");
+    // No import has settled yet. Clip only during overflow even if the optional module never arrives.
+    expect(area.className).not.toContain("overflow-y-auto");
+    available = 80;
+    resize!.observe();
+    expect(area.className).toContain("overflow-y-auto");
+    available = 120;
+    resize!.observe();
+    expect(area.className).not.toContain("overflow-y-auto");
     await act(async () => vi.dynamicImportSettled());
     expect(area.firstElementChild?.firstElementChild).toBe(tile);
     expect(area.isConnected).toBe(true);

@@ -11,13 +11,28 @@ const stagedScroll = onDemand(() => import("./staged-scroll"));
 
 export function ComposerStagedArea({ children }: { children: ReactNode }) {
   const outer = useRef<HTMLDivElement>(null);
-  // Keep the same tiles and a native scroll area while the measurement and auto-reveal code loads.
+  // The clipping decision cannot wait for the optional fades and auto-reveal, which may never load.
   const scroll = stagedScroll.useModule();
   useLayoutEffect(() => {
-    if (outer.current && scroll) return scroll.observeStaged(outer.current);
+    const box = outer.current!;
+    const list = box.firstElementChild as HTMLElement;
+    const measure = () => {
+      const scrolls = list.offsetHeight > box.clientHeight + 1;
+      box.classList.toggle("overflow-y-auto", scrolls);
+      scroll?.markOverflow(box, scrolls);
+    };
+    measure();
+    const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    resize?.observe(box);
+    resize?.observe(list);
+    const stop = scroll?.observeStaged(box, measure);
+    return () => {
+      resize?.disconnect();
+      stop?.();
+    };
   }, [scroll]);
   return (
-    <div ref={outer} data-composer-staged-area className="min-h-0 overflow-y-auto overscroll-contain" style={{ maxHeight: STAGED_MAX }}>
+    <div ref={outer} data-composer-staged-area className="min-h-0 overscroll-contain" style={{ maxHeight: STAGED_MAX }}>
       <div className="flex flex-col gap-1.5">
         {children}
       </div>

@@ -11,24 +11,19 @@ function reveal(box: HTMLElement, item: Element) {
   else if (r.bottom > b.bottom) box.scrollTop += Math.min(r.bottom - b.bottom, r.top - b.top);
 }
 
-// Keep the tiles mounted. Only enhance scrolling once there is something in the tray.
-export function observeStaged(box: HTMLElement) {
-  const list = box.firstElementChild as HTMLElement;
-  const fade = () => {
-    const mask = foldFade(moreAbove(box), moreBelow(box)) ?? "";
-    box.style.maskImage = box.style.webkitMaskImage = mask;
-  };
-  const measure = () => {
-    const scrolls = list.offsetHeight > box.clientHeight + 1;
-    box.classList.toggle("overflow-y-auto", scrolls);
-    box.toggleAttribute(FOLD_SCROLL, scrolls);
-    if (scrolls) fade();
-    else box.style.maskImage = box.style.webkitMaskImage = "";
-  };
-  const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
-  resize?.observe(box);
-  resize?.observe(list);
-  measure();
+function fade(box: HTMLElement) {
+  box.style.maskImage = box.style.webkitMaskImage = foldFade(moreAbove(box), moreBelow(box)) ?? "";
+}
+
+export function markOverflow(box: HTMLElement, scrolls: boolean) {
+  box.toggleAttribute(FOLD_SCROLL, scrolls);
+  if (scrolls) fade(box);
+  else box.style.maskImage = box.style.webkitMaskImage = "";
+}
+
+export function observeStaged(box: HTMLElement, measure: () => void) {
+  const list = box.firstElementChild!;
+  const onScroll = () => fade(box);
   const added = new MutationObserver((records) => {
     let arrived: Element | null = null;
     for (const record of records) for (const node of record.addedNodes) {
@@ -41,10 +36,9 @@ export function observeStaged(box: HTMLElement) {
     if (box.hasAttribute(FOLD_SCROLL)) reveal(box, arrived);
   });
   added.observe(list, { childList: true, subtree: true });
-  box.addEventListener("scroll", fade);
+  box.addEventListener("scroll", onScroll);
   return () => {
-    resize?.disconnect();
     added.disconnect();
-    box.removeEventListener("scroll", fade);
+    box.removeEventListener("scroll", onScroll);
   };
 }
