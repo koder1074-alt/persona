@@ -42,6 +42,9 @@ vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
 const { ChatView } = await import("./ChatView");
+const { useCardKeys } = await import("./Interactions");
+const { useShortcuts } = await import("../../lib/use-shortcuts");
+const { currentPlatform } = await import("../../lib/shortcuts");
 const { t } = await import("../../i18n");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -118,6 +121,56 @@ afterEach(() => {
 describe("Markdown drafts in Assistant conversations", () => {
   const preview = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composeroverlays.message_preview")}"]`);
   const pane = () => host.querySelector<HTMLElement>(`[role="region"][aria-label="${t("chat-composeroverlays.message_preview")}"]`);
+
+  it.each(["Mod+I", "card Escape", "Mod+I after collapse"])("returns from a focused preview to its editor on %s", async (command) => {
+    function Shell() {
+      useShortcuts({ route: { name: "split" }, narrow: false, toggleDrawer: vi.fn() });
+      const card = useCardKeys();
+      return (
+        <main>
+          <div data-split-pane><div contentEditable data-composer-input="" /></div>
+          <div data-split-pane data-focused="true">
+            <div {...card.root} />
+            <ChatView mid="hub" sid="c1" assistant />
+          </div>
+        </main>
+      );
+    }
+    const collapse = command === "Mod+I after collapse";
+    viewport.narrow = collapse;
+    transcript.items = [{ id: "first", seq: 1, role: "assistant", kind: "text", text: "Hello" }];
+    answering(ok);
+    await act(async () => root.render(<Shell />));
+    if (collapse) act(() => host.querySelector<HTMLButtonElement>("[data-composer-collapsed-bar]")!.click());
+    const field = box();
+    const source = "# Weekend";
+    typeInto(source);
+    field.setSelectionRange(2, 6);
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => preview()!.click());
+    const region = pane()!;
+    expect(document.activeElement).toBe(region);
+    // jsdom has no layout. Both panes are visible, only one holds this conversation.
+    const rects = [new DOMRect(0, 0, 100, 32)] as unknown as DOMRectList;
+    host.querySelector<HTMLElement>("[data-split-pane] [contenteditable]")!.getClientRects = () => rects;
+    if (collapse) act(() => host.querySelector<HTMLButtonElement>("[data-composer-collapse-btn]")!.click());
+    else region.getClientRects = () => rects;
+    const card = host.querySelector<HTMLElement>("[data-card-keys]")!;
+    if (command === "card Escape") act(() => card.focus());
+    const mac = currentPlatform() === "mac";
+    const key = new KeyboardEvent("keydown", {
+      bubbles: true, cancelable: true,
+      ...(command === "card Escape" ? { key: "Escape" } : { key: "i", metaKey: mac, ctrlKey: !mac }),
+    });
+    act(() => void document.activeElement!.dispatchEvent(key));
+    expect(key.defaultPrevented).toBe(true);
+    if (collapse) await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(pane()).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([2, 6]);
+    expect(field.value).toBe(source);
+    expect(posts()).toHaveLength(0);
+  });
 
   it("returns to editing and sends the original Markdown once on Enter", async () => {
     viewport.fine = true;

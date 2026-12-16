@@ -18,7 +18,7 @@ import { useComposerFiles } from "../../lib/composer-files";
 import { hasImageDraft } from "../../lib/composer-images-index";
 import { useComposerImages, useComposerPreparingImages } from "../../lib/composer-images";
 import { useComposerPasted } from "../../lib/composer-pasted";
-import { COMPOSER_INPUT } from "../../lib/dock-focus";
+import { COMPOSER_INPUT, focusComposerInput } from "../../lib/dock-focus";
 import { onDraftEvent, useLeftDraft, useQuotes } from "../../lib/drafts";
 import { draftText } from "../../lib/inline-mentions";
 import { useContexts } from "../../lib/links";
@@ -112,7 +112,7 @@ export function CollapsibleComposer({
   const manualCollapsedRef = useRef(false);
   const prevHasDraftRef = useRef(hasDraftContent);
 
-  const focusInnerInput = useCallback(() => {
+  const focusInnerInput = useCallback((mode: "focus" | "edit") => {
     const focusNow = () => {
       const box = editorRef.current;
       if (!box) return;
@@ -120,7 +120,8 @@ export function CollapsibleComposer({
         box.querySelector<HTMLElement>(COMPOSER_INPUT) ??
         box.querySelector<HTMLTextAreaElement>("textarea:not(.xterm-helper-textarea)");
       if (target && !target.matches(":disabled,[aria-disabled=true]")) {
-        target.focus();
+        if (mode === "edit") focusComposerInput(target);
+        else target.focus();
       }
     };
     if (typeof requestAnimationFrame === "function") {
@@ -131,11 +132,11 @@ export function CollapsibleComposer({
   }, []);
 
   const expand = useCallback(
-    (shouldFocus = true) => {
+    (mode: "show" | "focus" | "edit") => {
       userInteractedRef.current = true;
       manualCollapsedRef.current = false;
       setCollapsed(false);
-      if (shouldFocus) focusInnerInput();
+      if (mode !== "show") focusInnerInput(mode);
     },
     [focusInnerInput],
   );
@@ -194,7 +195,7 @@ export function CollapsibleComposer({
   // Background send-failure recovery ("unsent") expands so recovered text stays visible without stealing focus from another pane.
   useEffect(() => {
     return onDraftEvent(draftKey, (ev) => {
-      if (collapsible) expand(ev.type !== "unsent");
+      if (collapsible) expand(ev.type === "unsent" ? "show" : "focus");
     });
   }, [collapsible, draftKey, expand]);
 
@@ -212,7 +213,7 @@ export function CollapsibleComposer({
         const paneEl = el.closest("[data-split-pane]");
         if (paneEl && paneEl.getAttribute("data-focused") !== "true") return;
       }
-      expand(true);
+      expand("edit");
     };
     window.addEventListener(EXPAND_COMPOSER_EVENT, onExpand);
     return () => window.removeEventListener(EXPAND_COMPOSER_EVENT, onExpand);
@@ -360,7 +361,7 @@ export function CollapsibleComposer({
             type="button"
             data-composer-collapsed-bar
             disabled={disabled}
-            onClick={() => expand(true)}
+            onClick={() => expand("focus")}
             className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-card border border-line bg-surface px-3 text-left text-xs text-ink-3 shadow-hairline transition-colors hover:border-line-2 hover:bg-hover hover:text-ink disabled:opacity-60"
           >
             <Icon name="edit" size={13} className="shrink-0 text-ink-3" />

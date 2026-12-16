@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { t } from "../../i18n";
 import { base64File } from "../../lib/attachments";
 import { useCloseOnBack } from "../../lib/back-close";
+import { registerPreviewEditor } from "../../lib/dock-focus";
 import { addFiles, MAX_FILES } from "../../lib/composer-files";
 import { setCommentImages, type CommentImagePicker, type DraftImage } from "../../lib/drafts";
 import { composerEntryDrop, parseEntry } from "../../lib/entry-drag";
@@ -338,8 +339,18 @@ export function DraftPreview({ preview, input, ime, showExpand, draft, onPreview
     toggleExpanded();
   };
   useLayoutEffect(() => {
-    if (preview) pane.current?.focus({ preventScroll: true });
-  }, [preview]);
+    const region = pane.current;
+    if (!region) return;
+    region.focus({ preventScroll: true });
+    return registerPreviewEditor(region, () => {
+      const field = input.current;
+      if (!field?.element || field.element.matches(":disabled,[aria-disabled=true],[readonly],[aria-readonly=true]")) {
+        region.focus();
+        return;
+      }
+      field.focus({ preventScroll: true });
+    });
+  }, [preview, input]);
 
   const label = t(preview ? "chat-composeroverlays.back_to_edit" : "chat-composeroverlays.message_preview");
   return (

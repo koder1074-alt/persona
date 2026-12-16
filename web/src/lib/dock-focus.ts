@@ -15,6 +15,21 @@ export function lostWith(last: Element | null, active: Element | null, body: Ele
  *  focusing and blurring "the composer" never takes one of those by mistake. */
 export const COMPOSER_INPUT = "[data-composer-input]";
 
+// A preview can hold focus for scrolling and links. Only an explicit request to type should
+// reopen its editor, even if the preview already has focus.
+const previewEditors = new WeakMap<HTMLElement, () => void>();
+
+export function registerPreviewEditor(pane: HTMLElement, edit: () => void) {
+  previewEditors.set(pane, edit);
+  return () => { previewEditors.delete(pane); };
+}
+
+export function focusComposerInput(target: HTMLElement) {
+  const edit = previewEditors.get(target);
+  if (edit) edit();
+  else target.focus();
+}
+
 const EDITABLE = "input, textarea, select, [contenteditable=''], [contenteditable='true']";
 
 /** Whether the focus is already somewhere a person may be typing or choosing (another field, or inside a dialog or
