@@ -8,6 +8,8 @@ export interface ReplyPictures {
   ask: boolean;
   mid?: string;
   cwd?: string;
+  /** In the composer, only authored links can open, on activation and read-only. */
+  draftLinks?: boolean;
   /** The transcript item when these pictures belong to an Assistant or Agent reply. */
   replyItem?: string;
 }

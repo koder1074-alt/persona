@@ -321,10 +321,14 @@ type PreviewProps = {
   ime: ReturnType<typeof useComposition>;
   showExpand: boolean;
   draft: InlineDocument;
+  mid?: string;
+  cwd?: string;
+  onSend: React.KeyboardEventHandler<HTMLElement>;
+  onPaste: React.ClipboardEventHandler<HTMLElement>;
   onPreview: () => void;
 };
 
-export function DraftPreview({ preview, input, ime, showExpand, draft, onPreview }: PreviewProps) {
+export function DraftPreview({ preview, input, ime, showExpand, draft, mid, cwd, onSend, onPaste, onPreview }: PreviewProps) {
   const id = useId();
   const pane = useRef<HTMLDivElement>(null);
   const toggleExpanded = () => {
@@ -333,17 +337,38 @@ export function DraftPreview({ preview, input, ime, showExpand, draft, onPreview
     else onPreview();
   };
   const onKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
-    if (!preview || ime.busy(e.nativeEvent)) return;
+    if (!preview || e.defaultPrevented || ime.busy(e.nativeEvent)) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
       toggleExpanded();
-    } else if (e.currentTarget === pane.current && isComposerTypingKey(e.nativeEvent) &&
-      !e.currentTarget.closest("[hidden],[inert],[aria-hidden=true]")) {
+    } else if (e.currentTarget !== pane.current || e.currentTarget.closest("[hidden],[inert],[aria-hidden=true]")) {
+      return;
+    } else if (enterSends(e, false)) {
+      // Plain Enter still activates a focused link. Only the explicit send chord belongs to the draft.
+      onSend(e);
+    } else if (isComposerTypingKey(e.nativeEvent)) {
       // Reopen this editor before the browser inserts the character. Window shortcuts must not reuse the key.
       e.stopPropagation();
       focusComposerInput(e.currentTarget);
     }
+  };
+  const paste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || ime.tracker.current.active || e.currentTarget.closest("[hidden],[inert],[aria-hidden=true]")) return;
+    focusComposerInput(e.currentTarget);
+    const field = input.current;
+    const el = field?.element;
+    if (!field || !el || el !== document.activeElement) return;
+    // Files and large text go through the same staging path as a paste in the field.
+    onPaste(e);
+    if (e.defaultPrevented) return;
+    const text = e.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
+    if (!text) return;
+    e.preventDefault();
+    // The paste targeted the read-only pane. Use a native edit for textarea undo, or the field's
+    // logical selection for inline references and browsers without insertText.
+    if (el instanceof HTMLTextAreaElement && document.execCommand?.("insertText", false, text)) return;
+    field.replaceRange(field.selection(), [text]);
   };
   useLayoutEffect(() => {
     const region = pane.current;
@@ -365,9 +390,9 @@ export function DraftPreview({ preview, input, ime, showExpand, draft, onPreview
     <>
       {preview && (
         <div ref={pane} id={id} data-composer-input="" role="region" aria-label={t("chat-composeroverlays.message_preview")}
-          tabIndex={0} onKeyDown={onKeyDown} style={{ maxHeight: INPUT_MAX }}
+          tabIndex={0} onKeyDown={onKeyDown} onPaste={paste} style={{ maxHeight: INPUT_MAX }}
           className="mr-10 overflow-auto overscroll-contain px-2 py-1.5 text-ink [overflow-wrap:anywhere]">
-          <MarkdownOnDemand text={visibleInlineText(draft)} readOnly sharePreview />
+          <MarkdownOnDemand text={visibleInlineText(draft)} mid={mid} cwd={cwd} readOnly sharePreview="draft" />
         </div>
       )}
       <button type="button" disabled={ime.composing} aria-expanded={preview} aria-controls={preview ? id : undefined}

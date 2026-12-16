@@ -400,8 +400,9 @@ const ENTITY_GLYPHS: Partial<Record<LinkRoute["kind"], IconName>> = {
 // A web link opens where it belongs (lib/links.ts): Feishu documents in the side panel (read as the chat's manager),
 // conversations in place, pages in a new tab. ⌘ / Ctrl / middle click is always the browser's new tab.
 // `line`: a path a message names at a line (src/a.ts:12, PathLinks.tsx, or `#L12` in a Markdown link) opens there.
-function Link({ href, children, mid, cwd, line, title: hover, detected, readOnly }: { href?: string; children?: React.ReactNode; mid?: string; cwd?: string; line?: number; title?: string; detected?: boolean; readOnly?: boolean }) {
-  const openFile = useContext(MarkdownFileLinks);
+function Link({ href, children, mid, cwd, line, title: hover, detected, readOnly, draft }: { href?: string; children?: React.ReactNode; mid?: string; cwd?: string; line?: number; title?: string; detected?: boolean; readOnly?: boolean; draft?: boolean }) {
+  const viewer = useContext(MarkdownFileLinks);
+  const openFile = draft ? null : viewer;
   const manager = useLinkManager();
   if (!mid && openFile && href && isMachineRef(href)) {
     // Machine paths have no browser destination. Keep the link focusable and activate it in the viewer.
@@ -427,7 +428,8 @@ function Link({ href, children, mid, cwd, line, title: hover, detected, readOnly
   const activeAssistantSid = sourceCtx.assistant ? sourceCtx.sid : undefined;
   const route = href ? linkRoute(href) : undefined;
   const sessionLink = !detected && isSessionLink(route) ? route : undefined;
-  const path = mid && href && !sessionLink ? resolveRef(cwd ?? "", href) : "";
+  const path = mid && href && !sessionLink && (!draft || route?.kind === "none") ? resolveRef(cwd ?? "", href) : "";
+  if (draft && !path && (!route || route.kind === "none" || route.kind === "system")) return <span>{children}</span>;
   const targetLine = line ?? (path && href ? linkLine(href) : undefined);
   if (path && mid && !readOnly && MD_LINK_PATH.test(path)) {
     return <MarkdownReviewLink mid={mid} cwd={cwd} path={path} targetLine={targetLine} hover={hover} detected={detected} sourceSession={activeAssistantSid}>{children}</MarkdownReviewLink>;
@@ -435,9 +437,10 @@ function Link({ href, children, mid, cwd, line, title: hover, detected, readOnly
   if (mid && href && path) {
     return <MachinePathLink mid={mid} cwd={cwd} path={href} line={targetLine} sid={activeAssistantSid} title={hover} detected={detected} readOnly={readOnly}>{children}</MachinePathLink>;
   }
-  const glyph = route && ENTITY_GLYPHS[route.kind];
-  const label = typeof children === "string" ? children.trim() : undefined;
-  const link = { href, hover, glyph, manager, children };
+  // A draft shows exactly the written label, without cached titles or document prefetch.
+  const glyph = draft ? undefined : route && ENTITY_GLYPHS[route.kind];
+  const label = !draft && typeof children === "string" ? children.trim() : undefined;
+  const link = { href, hover, glyph, manager, children, draft };
   if (route?.kind === "task" && route.id.startsWith("todo_") && label &&
       (label === route.id || label === href || label === `/todos/${route.id}`)) {
     return <CachedTodoLink {...link} id={route.id} manager={route.manager ?? manager} />;
@@ -449,6 +452,7 @@ function Link({ href, children, mid, cwd, line, title: hover, detected, readOnly
 }
 
 type InlineLinkProps = {
+  draft?: boolean;
   href?: string;
   hover?: string;
   glyph?: IconName;
@@ -540,7 +544,7 @@ function CachedSessionLink({ route, ...link }: InlineLinkProps & { route: Sessio
   return <InlineLink {...link} hover={title ? route.sid : link.hover}>{title || link.children}</InlineLink>;
 }
 
-function InlineLink({ href, hover, glyph, manager, children }: InlineLinkProps) {
+function InlineLink({ href, hover, glyph, manager, children, draft }: InlineLinkProps) {
   const title = textOf(children).trim();
   return (
     <a
@@ -550,7 +554,7 @@ function InlineLink({ href, hover, glyph, manager, children }: InlineLinkProps) 
       target="_blank"
       rel="noreferrer noopener"
       onClick={(e) => clickLink(e, href, title && title !== href ? title : undefined, manager)}
-      onPointerEnter={() => prefetchLink(href, manager)}
+      onPointerEnter={draft ? undefined : () => prefetchLink(href, manager)}
     >
       {glyph ? prefixGlyph(children, <Icon name={glyph} className="path-link-glyph" />) : children}
     </a>
@@ -707,7 +711,12 @@ function renderPre(children: React.ReactNode, pending = false) {
 }
 
 export const markdownComponents: Components = {
-  a: ({ href, children }) => <Link href={href}>{children}</Link>,
+  a: function Anchor({ href, title, children }) {
+    // A cached draft may be drawn in more than one chat. Use the current machine and folder.
+    const block = useContext(ReplyPicturesContext);
+    const draft = block.draftLinks ? block : undefined;
+    return <Link href={href} mid={draft?.mid} cwd={draft?.cwd} title={draft ? title : undefined} readOnly={!!draft} draft={!!draft}>{children}</Link>;
+  },
   // third-party images stay unloaded until tapped (#8162); the hub's own images render inline
   img: (props) => <ExternalImage {...props} />,
   pre: ({ children, ...props }) => renderPre(children, "data-assistant-card-pending" in props),
@@ -1167,7 +1176,7 @@ function componentsFor(mid: string, cwd: string | undefined, readOnly = false): 
 // `outward`: words a card will send for others to read once allowed (a GitHub comment, #24195): drawn so that nothing
 // that goes out is hidden. A link shows where it really goes beside its words, a picture is never loaded (it would
 // tell its host who looked) and shows as a link instead, and raw HTML stays literal text, as everywhere here.
-export type MarkdownProps = { text: string; small?: boolean; compact?: boolean; mid?: string; cwd?: string; streaming?: boolean; fade?: boolean; skipFade?: boolean; lineBreaks?: boolean; askImages?: boolean; readOnly?: boolean; replyItem?: string; outward?: boolean; sharePreview?: boolean };
+export type MarkdownProps = { text: string; small?: boolean; compact?: boolean; mid?: string; cwd?: string; streaming?: boolean; fade?: boolean; skipFade?: boolean; lineBreaks?: boolean; askImages?: boolean; readOnly?: boolean; replyItem?: string; outward?: boolean; sharePreview?: boolean | "draft" };
 const MAX_RICH_TEXT_CHARS = 250_000;
 
 export const Markdown = memo(function Markdown(props: MarkdownProps) {
@@ -1267,7 +1276,7 @@ function LongMarkdown({ text, ...props }: RenderProps) {
         if ("card" in part) {
           const { card } = part;
           const code = <div className={proseClass}><CodeBlock lang={card.language}><code>{card.raw}</code></CodeBlock></div>;
-          return <AssistantCard key={part.start} lang={card.language} code={card.raw} block={!item || item.text === text ? card : undefined} fallback={code} preview={props.sharePreview} />;
+          return <AssistantCard key={part.start} lang={card.language} code={card.raw} block={!item || item.text === text ? card : undefined} fallback={code} preview={Boolean(props.sharePreview)} />;
         }
         return <div key={part.start} className={proseClass}><CodeBlock lang={part.code.lang}><code>{part.code.content}</code></CodeBlock></div>;
       })}
@@ -1279,12 +1288,14 @@ function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, skipFad
   const inheritedReadOnly = useReadOnlyFile();
   const openFile = useContext(MarkdownFileLinks);
   const ro = Boolean(readOnly || inheritedReadOnly);
+  const draftLinks = sharePreview === "draft" && !outward;
+  const { components: previewComponents, sharePreviewUrl, REMARK_SHARE_PREVIEW } = draftLinks ? DRAFT_PREVIEW : PUBLIC_PREVIEW;
   const components = useMemo<Components>(() => {
-    if (sharePreview) return SHARE_PREVIEW_COMPONENTS;
+    if (sharePreview) return previewComponents;
     const base = mid ? componentsFor(mid, cwd, ro) : markdownComponents;
     const merged = over ? { ...base, ...over.components } : base;
     return outward ? { ...merged, ...OUTWARD_COMPONENTS } : merged;
-  }, [mid, cwd, ro, over, outward, sharePreview]);
+  }, [mid, cwd, ro, over, outward, sharePreview, previewComponents]);
   const motion = useReplyMotion() && !skipFade;
   const wordFade = useWordFade(Boolean(streaming) && motion, Boolean(fade && !streaming) && motion, text);
   const settled = streaming ? writtenText(text) : text;
@@ -1314,7 +1325,7 @@ function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, skipFad
   const wantsReplyImages = useMemo(() => !sharePreview && !outward && (mid ? /!\[[^\]\n]*\]\(/.test(text) : /!\[[^\]\n]*\]\(\s*<?https?:/i.test(text)), [text, mid, outward, sharePreview]);
   const images = useReplyImages(wantsReplyImages)?.rehypeReplyImages;
   const wantsAgentEmbed = useMemo(() => !sharePreview && !outward && Boolean(mid) && /<agent-embed\b/i.test(text), [text, mid, outward, sharePreview]);
-  const picturesContext = useMemo(() => ({ text, ask: Boolean(askImages), mid, cwd, replyItem }), [text, askImages, mid, cwd, replyItem]);
+  const picturesContext = useMemo(() => ({ text, ask: Boolean(askImages), mid, cwd, replyItem, draftLinks }), [text, askImages, mid, cwd, replyItem, draftLinks]);
   // Keep file labels intact while the message is being written. Reuse the plugin list when there are no paths.
   const compactFileLinks = Boolean(key && !streaming);
   const rehypePlugins = useMemo<PluggableList>(
@@ -1383,7 +1394,18 @@ function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, skipFad
 // remark-cjk-friendly: **bold** right next to full-width CJK punctuation is still emphasis (CommonMark's flanking rules miss it).
 const REMARK: PluggableList = [remarkGfm, remarkMath, remarkCjkFriendly];
 const REMARK_LINES: PluggableList = [...REMARK, remarkSoftBreaks];
-const REMARK_SHARE_PREVIEW: PluggableList = [remarkGfm, remarkCjkFriendly];
+// Preview media and cards stay inert in both modes. Keep separate remark lists because the finished
+// Markdown cache uses their identity to distinguish trees with different link policies.
+const PUBLIC_PREVIEW = {
+  components: SHARE_PREVIEW_COMPONENTS,
+  sharePreviewUrl,
+  REMARK_SHARE_PREVIEW: [remarkGfm, remarkCjkFriendly] as PluggableList,
+};
+const DRAFT_PREVIEW = {
+  components: { ...SHARE_PREVIEW_COMPONENTS, a: markdownComponents.a } satisfies Components,
+  sharePreviewUrl: markdownUrl,
+  REMARK_SHARE_PREVIEW: [...PUBLIC_PREVIEW.REMARK_SHARE_PREVIEW],
+};
 
 /**
  * The message's fade timeline: while it streams (a fresh one per stream), or for a block that arrived whole until its

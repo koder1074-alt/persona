@@ -100,6 +100,98 @@ const pickFile = (file: File) =>
 
 const trayImages = () => host.querySelectorAll("img").length;
 
+describe("Markdown draft preview", () => {
+  const source = "Plan [map](https://example.com)";
+  async function preview(text = source) {
+    const onSend = vi.fn(async (_m: Outgoing) => true);
+    await act(async () => root.render(<Composer draftKey="preview-actions" draftPreview machineId="demo" placeholder="" onSend={onSend} />));
+    const field = host.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, text);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      field.setSelectionRange(0, 4);
+    });
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composeroverlays.message_preview")}"]`)!.click());
+    await act(async () => vi.dynamicImportSettled());
+    const pane = host.querySelector<HTMLElement>('[role="region"][data-composer-input]')!;
+    expect(document.activeElement).toBe(pane);
+    return { pane, field, onSend };
+  }
+  async function paste(target: HTMLElement, text: string, files: File[] = []) {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files, getData: () => text } });
+    await act(async () => { target.focus(); target.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+  }
+  it("replaces the editor selection once when pasting on a link", async () => {
+    const { pane, field, onSend } = await preview();
+    await paste(pane.querySelector("a")!, "New\r\nplan");
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("New\nplan" + source.slice(4));
+    expect([field.selectionStart, field.selectionEnd]).toEqual([8, 8]);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+  it("stages a long paste once and preserves the selected text", async () => {
+    const { pane, field, onSend } = await preview();
+    const long = "# Notes\n" + "details ".repeat(120);
+    await paste(pane, long);
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe(source);
+    expect(host.querySelectorAll("[data-pasted-chip]")).toHaveLength(1);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!.click());
+    expect(onSend).toHaveBeenCalledExactlyOnceWith({ text: long + "\n\n" + source, images: [] });
+  });
+  it("stages a clipboard picture once instead of also inserting the text flavor", async () => {
+    const { pane, field } = await preview();
+    await paste(pane, "clipboard caption", [new File(["png"], "plan.png", { type: "image/png" })]);
+    expect(document.activeElement).toBe(field);
+    await settle(0);
+    expect(reads).toHaveLength(1);
+    expect(trayImages()).toBe(1);
+    expect(field.value).toBe(source);
+  });
+  it("pastes a file item once and holds the draft until the upload finishes", async () => {
+    const { pane, field, onSend } = await preview();
+    const file = new File(["notes"], "notes.txt", { type: "text/plain" });
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { items: [{ kind: "file", getAsFile: () => file }] } });
+    await act(async () => { pane.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(field);
+    await until(() => expect(uploads).toHaveLength(1));
+    expect(field.value).toBe(source);
+    const send = () => host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!;
+    expect(send().disabled).toBe(true);
+    await act(async () => uploads[0]("/demo/notes.txt"));
+    await act(async () => send().click());
+    expect(onSend).toHaveBeenCalledExactlyOnceWith({
+      text: source + '\n\n<persona-file kind="file" path="/demo/notes.txt" name="notes.txt" size="5"/>', images: [],
+    });
+  });
+  it("routes authored app and file links on click without loading images or accepting unsafe links", async () => {
+    const { closePanel, getPanel } = await import("../../lib/panel");
+    const { pane, onSend } = await preview([
+      "[Chat](persona://session/demo/trip)", "[Page](/persona/plan)", "[File](./plan.md#L2)",
+      "![Picture](https://example.com/a.png)", "[Bad](javascript:alert(1))", "[Data](data:text/html,x)",
+      "[Other](//example.com)", "[Mail](mailto:test@example.com)", "[Remote](file://example.com/x)",
+    ].join(" "));
+    const links = [...pane.querySelectorAll("a")];
+    expect(links.map((a) => a.textContent)).toEqual(["Chat", "Page", "File"]);
+    expect(links[0].getAttribute("href")).toBe("/s/demo/trip");
+    expect(links[1].getAttribute("href")).toBe("/persona/plan");
+    expect(pane.querySelector("img,iframe")).toBeNull();
+    expect(getPanel()).toBeNull();
+    try {
+      await act(async () => links[2].click());
+      expect(getPanel()).toMatchObject({ kind: "file", mid: "demo", path: "plan.md", line: 2, readOnly: true });
+      expect(onSend).not.toHaveBeenCalled();
+    } finally {
+      act(() => closePanel());
+    }
+  });
+});
+
 it("puts the queue on a matching surface above the input without an inset or overlap", () => {
   act(() => root.render(
     <CollapsibleComposer draftKey="queue-frame" isEmptyWelcome={false} top={<span>Queued messages</span>}>

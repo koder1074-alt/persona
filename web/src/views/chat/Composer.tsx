@@ -1355,6 +1355,35 @@ function ComposerBody({
     }
   };
 
+  const sendFromKeyboard = (e: React.KeyboardEvent<HTMLElement>) => {
+    e.preventDefault();
+    // Any Enter while blocked says why, even for an empty draft or attachments alone.
+    if (blocked) nudgeBlocked(e.repeat);
+    else void submit(doc, (e.ctrlKey || e.metaKey) && (Boolean(canSteer) || Boolean(onSendNow)));
+  };
+
+  const paste = (e: React.ClipboardEvent<HTMLElement>) => {
+    if (editor) return;
+    const files = Array.from(e.clipboardData.files ?? []);
+    if (!files.length) {
+      for (const item of Array.from(e.clipboardData.items ?? [])) {
+        if (item.kind !== "file") continue;
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+    if (files.length) {
+      e.preventDefault();
+      void addFiles(files);
+      return;
+    }
+    const text = e.clipboardData.getData("text/plain");
+    if (text && (text.length > PASTE_CHIP_CHARS || text.split(/\r?\n/).length > PASTE_CHIP_LINES)) {
+      e.preventDefault();
+      addComposerPasted(draftKey, text);
+    }
+  };
+
   const confirmCommand = (confirmation: ConfirmState) => {
     if (pendingConfirmation.current !== confirmation) return;
     closeConfirmation();
@@ -1610,27 +1639,7 @@ function ComposerBody({
             trackCaret(selection);
           }}
           onSelectionChange={trackCaret}
-          onPaste={(e) => {
-            if (editor) return;
-            const files = Array.from(e.clipboardData.files ?? []);
-            if (!files.length) {
-              for (const item of Array.from(e.clipboardData.items ?? [])) {
-                if (item.kind !== "file") continue;
-                const file = item.getAsFile();
-                if (file) files.push(file);
-              }
-            }
-            if (files.length) {
-              e.preventDefault();
-              void addFiles(files);
-              return;
-            }
-            const text = e.clipboardData.getData("text/plain");
-            if (text && (text.length > PASTE_CHIP_CHARS || text.split(/\r?\n/).length > PASTE_CHIP_LINES)) {
-              e.preventDefault();
-              addComposerPasted(draftKey, text);
-            }
-          }}
+          onPaste={paste}
           onKeyDown={(e) => {
             const previousEscape = lastEscape.current;
             lastEscape.current = null;
@@ -1745,12 +1754,7 @@ function ComposerBody({
             if (send && (slashOpen || mOpen) && e.altKey && !modEnter) return;
             // a touch keyboard's return is a new line there; the send button sends (a hardware keyboard with a
             // trackpad, an iPad's, sends on Enter)
-            if (send) {
-              e.preventDefault();
-              // any Enter while blocked says why (also an empty box or attachments only): submit() would do nothing
-              if (blocked) nudgeBlocked(e.repeat);
-              else void submit(doc, modEnter && (Boolean(canSteer) || Boolean(onSendNow)));
-            }
+            if (send) sendFromKeyboard(e);
           }}
           placeholder={pill && hasFinePointer() ? t("chat-composer.suggestion", { suggestion: pill }) : placeholder}
           label={editor?.label ?? t("chat-composer.message")}
@@ -1763,6 +1767,7 @@ function ComposerBody({
         />
         {showPreview && previewTools && (
           <previewTools.DraftPreview key={draftKey} preview={previewing} input={input} ime={ime} showExpand={showExpand}
+            mid={machineId} cwd={mention?.cwd} onSend={sendFromKeyboard} onPaste={paste}
             draft={previewing ? messageDocument(doc, pastedBlocks) : doc} onPreview={() => {
               setDismissed(true);
               setPlusOpen(false);

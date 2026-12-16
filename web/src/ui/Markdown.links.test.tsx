@@ -59,7 +59,7 @@ describe("inline Markdown links", () => {
     vi.unstubAllGlobals();
   });
 
-  async function draw(text: string, opts: { manager?: string; mid?: string; outward?: boolean; sharePreview?: boolean } = {}) {
+  async function draw(text: string, opts: { manager?: string; mid?: string; outward?: boolean; sharePreview?: boolean | "draft" } = {}) {
     await act(async () => root.render(
       <LinkManager.Provider value={opts.manager}>
         <Markdown text={text} mid={opts.mid} outward={opts.outward} sharePreview={opts.sharePreview} />
@@ -327,6 +327,38 @@ describe("inline Markdown links", () => {
     expect(host.innerHTML).not.toContain("Private ");
     expect(renderToStaticMarkup(<Markdown text={text} {...mode} />)).not.toContain("Private ");
     expect(api).not.toHaveBeenCalled();
+  });
+
+  it("keeps draft routes out of a public preview of the same Markdown in either render order", async () => {
+    const prefetch = vi.fn();
+    setLinkPrefetcher(prefetch);
+    updateTodoCache(() => ({ todos: [todo("Private title")] }));
+    const text = `[Chat](${sessionURL}) [${id}](${taskPath}) [Doc](${docURL}) ![Photo](https://example.com/photo.png)`;
+    for (const sharePreview of [true, "draft", true, "draft"] as const) {
+      const links = await draw(text, { sharePreview });
+      expect(links.map((a) => a.textContent)).toEqual(sharePreview === "draft" ? ["Chat", id, "Doc"] : ["Doc"]);
+      expect(host.innerHTML).not.toContain("Private title");
+      expect(host.querySelector("img,iframe")).toBeNull();
+      act(() => links.at(-1)!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
+      expect(prefetch).not.toHaveBeenCalled();
+      expect(api).not.toHaveBeenCalled();
+      expect(getPanel()).toBeNull();
+    }
+  });
+
+  it("opens draft paths on the current machine and leaves app routes with the in-app reader", async () => {
+    const text = `[File](./report.md#L3) [Task](${taskPath}) [Doc](${docURL})`;
+    for (const mid of ["first", "second"]) {
+      const [file, task, doc] = await draw(text, { mid, sharePreview: "draft", manager: "editor" });
+      expect(task.getAttribute("href")).toBe(`/todos?id=${id}`);
+      expect(getPanel()).toBeNull();
+      act(() => file.click());
+      expect(getPanel()).toMatchObject({ kind: "file", mid, path: "report.md", line: 3, readOnly: true });
+      act(() => closePanel());
+      act(() => doc.click());
+      expect(getPanel()).toMatchObject({ kind: "link", url: docURL, manager: "editor" });
+      act(() => closePanel());
+    }
   });
 
   it("keeps the written destination in outward and share preview Markdown", async () => {
