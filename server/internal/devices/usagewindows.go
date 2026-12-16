@@ -151,32 +151,36 @@ func (u *usageWindowsHub) read(ctx context.Context, sources []usageSource, now t
 // poll asks the online machines (in parallel) and returns the merged accounts. Concurrent callers share one poll.
 func (u *usageWindowsHub) poll(ctx context.Context, sources []usageSource, now time.Time) []proto.UsageAccount {
 	u.mu.Lock()
-	if u.merged != nil && !u.at.IsZero() && now.Sub(u.at) < usageHubFresh {
-		out := u.merged
-		u.mu.Unlock()
-		return out
-	}
-	if u.manual != nil && u.merged != nil { // a Refresh now asks the computers for up to usageHubRefreshAsk: keep answering
-		out := u.merged
-		u.mu.Unlock()
-		return out
-	}
-	if wait := u.loading; wait != nil { // someone is asking already: take their answer
+	defer u.mu.Unlock()
+	wait := func(done chan struct{}) {
 		u.mu.Unlock()
 		select {
-		case <-wait:
+		case <-done:
 		case <-ctx.Done():
 		}
 		u.mu.Lock()
-		out := u.merged
-		u.mu.Unlock()
-		return out
 	}
-	done := make(chan struct{})
-	u.loading = done
-	u.mu.Unlock()
-	accounts, _ := u.refresh(ctx, sources, now, done, usageHubAsk)
-	return accounts
+
+	// A poll invalidated before this read may already have sampled the old quota. Let it finish,
+	// then check again under the lock: another reader may have started or finished its replacement.
+	// Skip at most one round, even when the sources keep changing.
+	if u.invalidated {
+		wait(u.loading)
+	}
+	if ctx.Err() != nil {
+		return u.merged
+	}
+	// Keep answering during a long Refresh now only while the cached answer has not been invalidated.
+	if u.merged != nil && !u.at.IsZero() && (now.Sub(u.at) < usageHubFresh || u.manual != nil) {
+		return u.merged
+	}
+	if u.loading == nil {
+		done := make(chan struct{})
+		u.loading = done
+		go u.refresh(ctx, sources, now, done, usageHubAsk)
+	}
+	wait(u.loading)
+	return u.merged
 }
 
 // usageRefreshRound is one Refresh now: what it merged and how many computers answered, once done is closed.

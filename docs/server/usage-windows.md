@@ -419,8 +419,9 @@ The dialog's header has **Refresh now** next to the view switch, shown only when
 upgrade, answers the press 404, which the dialog shows as a failed refresh). It sends `POST /api/v1/usage/windows/refresh` (the
 hub answers it only for one of the user's own signed-in devices, as the details above). The manager does not answer from
 its kept result: after a poll already in flight, it asks every online computer for `usage.windows.refresh`, for up to 90
-seconds each; a press while another is in flight takes that one's answer, and an ordinary read meanwhile gets the kept
-answer at once. The manager cancels a computer's call when it stops waiting. The node runs one polling round as its schedule does (Codex app-server, rollouts, status line drops,
+seconds each. A press while another is in flight shares its answer. An ordinary read gets the kept answer immediately
+only if it is still valid. Reads arriving during an invalidated round wait for it to finish and share the next ordinary
+snapshot read without repeating the native quota check. The manager cancels a computer's call when it stops waiting. The node runs one polling round as its schedule does (Codex app-server, rollouts, status line drops,
 local usage snapshots, the Claude probe within its own minimum interval, and Antigravity wrapper probes bypassing their interval/backoff to re-verify cached wrapper identities via ACP, #26807) and answers the new snapshot. A node from before this method answers
 "unknown method" and is read as usual. The answer is the ordinary one plus `details`, the same accounts as the details
 route names them; the shared sidebar takes only `accounts`.
