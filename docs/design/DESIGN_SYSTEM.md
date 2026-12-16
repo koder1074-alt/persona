@@ -573,6 +573,10 @@ on-demand model panel, not the everyday Assistant home (#6887).
   is visible: 40% of the visible height) and scroll inside past it; under the cap nothing is clipped. In the sent
   bubble the pictures, files and context chips sit above it in that order, and its forwards, quote and comments open
   it, so both read pictures → files → chips → forwards → quote → comments → words.
+- In new and ongoing Web Assistant conversations outside dedicated spaces, the eye appears when the draft or a pasted text chip has words.
+  A scrollable Markdown preview takes the field's place and receives focus. The editor stays mounted. The pencil or Escape
+  restores the selection. The preview leaves external images unloaded and keeps the toolbar and status row in view.
+  Send uses the original text and attachments.
 - Web attachments (#15408): photos and remote files share one wrapping strip above the field with an 8 px gap.
   The 52 px tiles use the control radius (8 px) and an inset `line` border: the strip sits on the composer card's 6 px
   padding, so the tiles' corners are concentric with the card's 14 px ones; the picture inside its 1 px frame takes 7 px.

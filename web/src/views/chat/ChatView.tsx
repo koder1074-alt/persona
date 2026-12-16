@@ -5155,6 +5155,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           {({ autoFocus, top, collapsed }) => (
             <Composer
               draftKey={draftKey}
+              draftPreview={isAssistantChat && !session?.space}
               commentImagesRef={commentImagesRef}
               placeholder={composerPlaceholder}
               machineId={mid}

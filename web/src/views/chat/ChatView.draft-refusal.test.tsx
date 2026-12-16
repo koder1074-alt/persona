@@ -11,11 +11,16 @@ import { setQuotes } from "../../lib/drafts";
 import { storedValue } from "../../lib/compatibility";
 import { outboxEntry } from "../../lib/outbox";
 
-vi.hoisted(() => {
+const viewport = vi.hoisted(() => {
+  const viewport = { narrow: false, fine: false };
   const g = globalThis as Record<string, unknown>;
-  g.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  g.matchMedia = (query: string) => ({
+    get matches() { return query.includes("fine") ? viewport.fine : viewport.narrow && query.includes("max-width"); },
+    addEventListener() {}, removeEventListener() {},
+  });
   g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
+  return viewport;
 });
 
 const captured = vi.hoisted(() => ({
@@ -106,7 +111,120 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  viewport.narrow = viewport.fine = false;
   vi.unstubAllGlobals();
+});
+
+describe("Markdown drafts in Assistant conversations", () => {
+  const preview = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composeroverlays.message_preview")}"]`);
+  const pane = () => host.querySelector<HTMLElement>(`[role="region"][aria-label="${t("chat-composeroverlays.message_preview")}"]`);
+
+  it("returns to editing and sends the original Markdown once on Enter", async () => {
+    viewport.fine = true;
+    answering(ok);
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    const source = "    Notes\n\n# Weekend\n\n**Park**  \nLunch\n";
+    typeInto(source);
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => preview()!.click());
+    await act(async () => vi.dynamicImportSettled());
+    expect(pane()?.querySelector("strong")?.textContent).toBe("Park");
+    expect(posts()).toHaveLength(0);
+    act(() => void pane()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(document.activeElement).toBe(box());
+    expect(box().value).toBe(source);
+    pressEnter();
+    await flush();
+    expect(posts().map((post) => post.text)).toEqual([source]);
+    expect(preview()).toBeNull();
+  });
+
+  it("shares one bounded field with the preview and sends directly from a narrow chat", async () => {
+    viewport.narrow = true;
+    answering(ok);
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    const area = box();
+    const source = "# Weekend\n\n" + "- **Park**\n".repeat(12);
+    typeInto(source);
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => preview()!.click());
+    await act(async () => vi.dynamicImportSettled());
+    const body = pane()!;
+    expect(area).toBe(box());
+    expect(area.style.display).toBe("none");
+    expect(body.parentElement).toBe(area.parentElement);
+    const surface = body.closest<HTMLElement>("[data-composer-surface]")!;
+    expect(surface.style.maxHeight).toContain("--dock-max");
+    expect(surface.contains(sendButton())).toBe(true);
+    expect(sendButton().disabled).toBe(false);
+    act(() => sendButton().click());
+    await flush();
+    expect(posts().map((post) => post.text)).toEqual([source]);
+    expect(pane()).toBeNull();
+    expect(box().style.display).toBe("");
+    expect(box().value).toBe("");
+  });
+
+  it("keeps a wide chat preview within the dock when pasted chips wrap across rows", async () => {
+    viewport.fine = true;
+    answering(ok);
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    const blocks = Array.from({ length: 36 }, (_, i) => `# Part ${i + 1}\n\n` + "- Plan a walk\n".repeat(15));
+    act(() => {
+      for (const text of blocks) {
+        const paste = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(paste, "clipboardData", { value: { getData: () => text } });
+        box().dispatchEvent(paste);
+      }
+    });
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => preview()!.click());
+    await act(async () => vi.dynamicImportSettled());
+    const surface = pane()!.closest<HTMLElement>("[data-composer-surface]")!;
+    const tray = surface.querySelector<HTMLElement>("[data-composer-staged-area]")!;
+    expect(tray.querySelectorAll("[data-pasted-chip]")).toHaveLength(blocks.length);
+    expect(surface.style.maxHeight).toContain("--dock-max");
+    const remove = tray.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composeroverlays.pasted_remove")}"]`)!;
+    act(() => remove.click());
+    expect(pane()!.querySelector("h1")?.textContent).toBe("Part 2");
+    act(() => sendButton().click());
+    await flush();
+    expect(posts().map((post) => post.text)).toEqual([blocks.slice(1).join("\n\n")]);
+    expect(surface.style.maxHeight).toBe("");
+  });
+
+  it("closes the preview on a session switch and keeps each draft in its own conversation", async () => {
+    answering();
+    const show = async (sid: string) => {
+      captured.session = { ...captured.session, session_id: sid, assistant: true };
+      await act(async () => root.render(<ChatView mid="hub" sid={sid} />));
+    };
+    await show("c1");
+    typeInto("# First");
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => preview()!.click());
+    await act(async () => vi.dynamicImportSettled());
+    expect(pane()?.querySelector("h1")?.textContent).toBe("First");
+    await show("c2");
+    expect(pane()).toBeNull();
+    expect(box().value).toBe("");
+    typeInto("# Second");
+    expect(preview()?.getAttribute("aria-expanded")).toBe("false");
+    await show("c1");
+    expect(box().value).toBe("# First");
+    expect(pane()).toBeNull();
+    await show("c2");
+    expect(box().value).toBe("# Second");
+  });
+
+  it.each([undefined, "health"])("keeps the preview out of Agent and dedicated space fields (%s)", async (space) => {
+    answering();
+    captured.session = { ...captured.session, space, assistant: Boolean(space) };
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" assistant={Boolean(space)} />));
+    typeInto("**Notes**");
+    expect(preview()).toBeNull();
+    expect(pane()).toBeNull();
+  });
 });
 
 describe("Clear and send after the computer's box refused a send (input_draft, #6409)", () => {

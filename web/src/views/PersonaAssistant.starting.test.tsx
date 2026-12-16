@@ -5,6 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../i18n";
 import { getState, reset } from "../lib/store";
 import { sendDraft } from "../lib/drafts";
 import { dropPick, NEW_CONVERSATION, pickExecutionRoute, pickedExecutionRoute, pickEffort, pickLauncher, pickModel, pickedServiceTier, pickServiceTier, pickedStartMachine, pickStartMachine } from "../lib/assistant-chat";
@@ -55,11 +56,7 @@ const flush = async () => {
 };
 
 const send = async () => {
-  const area = host.querySelector("textarea")!;
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, WORDS);
-    area.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  enterText(WORDS);
   const button = host.querySelector<HTMLButtonElement>('button[aria-label="发送"]')!;
   await act(async () => button.click());
   await flush();
@@ -94,6 +91,90 @@ afterEach(() => {
   reset();
   dropPick(NEW_CONVERSATION);
   chooseManager(null);
+});
+
+const previewButton = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composeroverlays.message_preview")}"]`);
+const previewBody = () => host.querySelector<HTMLElement>(`[role="region"][aria-label="${t("chat-composeroverlays.message_preview")}"]`)!;
+const enterText = (text: string) => act(() => {
+  const area = host.querySelector("textarea")!;
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+  area.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
+it("previews formatting on request and returns to the same selection without sending", async () => {
+  await act(async () => root.render(<PersonaAssistant fresh onToggleSidebar={() => {}} />));
+  const area = host.querySelector("textarea")!;
+  expect(previewButton()).toBeNull();
+  enterText("   ");
+  expect(previewButton()).toBeNull();
+  const source = "# Weekend\n\n- **Park**\n- `Lunch`\n\n[Map](https://example.com) [Unsafe](javascript:void) ![Photo](https://example.com/photo)";
+  enterText(source);
+  await act(async () => vi.dynamicImportSettled());
+  act(() => void area.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+  expect(previewButton()!.disabled).toBe(true);
+  act(() => void area.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+  area.setSelectionRange(2, 9);
+  await act(async () => previewButton()!.click());
+  await act(async () => vi.dynamicImportSettled());
+  const body = previewBody();
+  expect(host.querySelector("textarea")).toBe(area);
+  expect(area.style.display).toBe("none");
+  expect(document.activeElement).toBe(body);
+  expect(body.querySelector("h1")?.textContent).toBe("Weekend");
+  expect(body.querySelector("li strong")?.textContent).toBe("Park");
+  expect(body.querySelector("li code")?.textContent).toBe("Lunch");
+  expect(body.querySelectorAll("a")).toHaveLength(1);
+  expect(body.querySelector("a")?.href).toBe("https://example.com/");
+  expect(body.querySelector("a")?.rel).toContain("noopener");
+  expect(body.querySelector("img")).toBeNull();
+  await act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composeroverlays.back_to_edit")}"]`)!.click());
+  expect(document.activeElement).toBe(area);
+  expect(area.style.display).toBe("");
+  expect([area.selectionStart, area.selectionEnd]).toEqual([2, 9]);
+  expect(area.value).toBe(source);
+  expect(starts).toHaveLength(0);
+  const edited = "    Meet at nine\n\n" + source + "  \nNext stop\n";
+  enterText(edited);
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!.click());
+  await flush();
+  expect(sentBody().prompt).toBe(edited);
+});
+
+it("previews long paste chips in send order and submits their Markdown with the original attachment", async () => {
+  await act(async () => root.render(<PersonaAssistant fresh onToggleSidebar={() => {}} />));
+  const area = host.querySelector("textarea")!;
+  const paste = (text: string) => {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { getData: () => text } });
+    act(() => { area.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(true);
+  };
+  const first = "    Notes\n\n# First\n\n" + "notes ".repeat(150);
+  const second = "## Second\n\n" + "- item\n".repeat(15);
+  paste(first);
+  await act(async () => vi.dynamicImportSettled());
+  expect(area.value).toBe("");
+  expect(previewButton()).not.toBeNull();
+  await act(async () => previewButton()!.click());
+  await act(async () => vi.dynamicImportSettled());
+  expect(previewBody().querySelector("pre")?.textContent).toContain("Notes");
+  expect(previewBody().querySelector("h1")?.textContent).toBe("First");
+  act(() => void previewBody().dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(previewBody()).toBeNull();
+  expect(document.activeElement).toBe(area);
+  paste(second);
+  const data = btoa("sample-image");
+  act(() => void sendDraft("persona-new", { type: "image", image: { name: "photo.png", mime: "image/png", data } }));
+  enterText("**Last**");
+  await act(async () => previewButton()!.click());
+  await act(async () => vi.dynamicImportSettled());
+  expect(Array.from(previewBody().querySelectorAll("h1, h2, strong"), (el) => el.textContent)).toEqual(["First", "Second", "Last"]);
+  expect(host.querySelectorAll("[data-pasted-chip]")).toHaveLength(2);
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!.click());
+  await flush();
+  expect(starts).toHaveLength(1);
+  expect(sentBody()).toMatchObject({ prompt: first + "\n\n" + second + "\n\n**Last**", images: [{ mime: "image/png", data }] });
+  expect(previewButton()).toBeNull();
 });
 
 describe("新对话页：第一条消息发出、会话还没开起来 (#1697)", () => {

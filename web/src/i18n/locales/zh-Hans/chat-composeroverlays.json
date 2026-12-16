@@ -1,4 +1,6 @@
 {
+  "message_preview": "预览消息",
+  "back_to_edit": "返回编辑",
   "confirm_run_title": "执行 {word}？",
   "confirm_ok": "确定",
   "pasted_preview_hint": "点击预览或展开到输入框",

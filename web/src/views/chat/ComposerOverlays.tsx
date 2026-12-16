@@ -1,5 +1,5 @@
 import type { PastedBlock } from "../../lib/composer-pasted";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../i18n";
 import { base64File } from "../../lib/attachments";
@@ -11,13 +11,15 @@ import { uuid } from "../../lib/format";
 import { MAX_PICTURE_SOURCE, type ImageLimits } from "../../lib/image-limits";
 import { enterSends, hasFinePointer, NARROW, useMedia } from "../../lib/viewport";
 import { useComposition } from "../../lib/ime";
-import { editorText, type InlineDocument, type InlineSelection } from "../../lib/inline-mentions";
+import { editorText, visibleInlineText, type InlineDocument, type InlineSelection } from "../../lib/inline-mentions";
 import { Button, cx, Dialog, EASE, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { placeBeside } from "../../ui/place-beside";
 import { useHoverPopover } from "../../ui/useHoverPopover";
 import { useModalFocus } from "../../ui/overlay";
 import { ComposerField } from "./ComposerField";
+import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
+import { INPUT_MAX } from "./dock";
 import { ComposerImageStage, type ComposerImageStageProps } from "./ComposerImageStage";
 import type { InlineMentionInputHandle } from "./InlineMentionInput";
 
@@ -311,6 +313,60 @@ type ConfirmOverlayProps = {
   };
   onClose: () => void;
 };
+
+type PreviewProps = {
+  preview: boolean;
+  input: React.RefObject<InlineMentionInputHandle | null>;
+  ime: ReturnType<typeof useComposition>;
+  showExpand: boolean;
+  draft: InlineDocument;
+  onPreview: (open: boolean) => void;
+};
+
+export function DraftPreview({ preview, input, ime, showExpand, draft, onPreview }: PreviewProps) {
+  const id = useId();
+  const pane = useRef<HTMLDivElement>(null);
+  const selection = useRef<InlineSelection | null>(null);
+  const toggleExpanded = () => {
+    if (ime.tracker.current.active) return;
+    if (!preview) selection.current = input.current?.selection() ?? null;
+    onPreview(!preview);
+  };
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (!preview || e.key !== "Escape" || ime.busy(e.nativeEvent)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    toggleExpanded();
+  };
+  useLayoutEffect(() => {
+    if (preview) pane.current?.focus({ preventScroll: true });
+    else if (selection.current) {
+      // Wait for the mounted editor to become visible before restoring its selection.
+      input.current?.focus({ preventScroll: true });
+      input.current?.setSelectionRange(...selection.current);
+      selection.current = null;
+    }
+  }, [preview, input]);
+
+  const label = t(preview ? "chat-composeroverlays.back_to_edit" : "chat-composeroverlays.message_preview");
+  return (
+    <>
+      {preview && (
+        <div ref={pane} id={id} role="region" aria-label={t("chat-composeroverlays.message_preview")}
+          tabIndex={0} onKeyDown={onKeyDown} style={{ maxHeight: INPUT_MAX }}
+          className="mr-10 overflow-auto overscroll-contain px-2 py-1.5 text-ink [overflow-wrap:anywhere]">
+          <MarkdownOnDemand text={visibleInlineText(draft)} readOnly sharePreview />
+        </div>
+      )}
+      <button type="button" disabled={ime.composing} aria-expanded={preview} aria-controls={preview ? id : undefined}
+        aria-label={label} title={label} onClick={toggleExpanded} onKeyDown={onKeyDown}
+        className={cx("touch-hit absolute top-0.5 flex size-7 items-center justify-center rounded-control text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-50",
+          showExpand ? "right-11" : "right-0", preview && "bg-hover text-ink")}>
+        <Icon name={preview ? "pencil" : "eye"} size={15} />
+      </button>
+    </>
+  );
+}
 
 /** Conditional composer extras share one chunk and one first-screen loader. */
 export function ComposerOverlay(props: ExpandedProps | SuggestionProps | PasteProps | ImageStageOverlayProps | ConfirmOverlayProps | { dropHint: true }) {

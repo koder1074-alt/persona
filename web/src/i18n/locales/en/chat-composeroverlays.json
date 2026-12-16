@@ -1,4 +1,6 @@
 {
+  "message_preview": "Preview message",
+  "back_to_edit": "Back to editing",
   "confirm_run_title": "Run {word}?",
   "confirm_ok": "Confirm",
   "pasted_preview_hint": "Click to preview or expand into input",
