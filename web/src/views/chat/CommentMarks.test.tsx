@@ -821,7 +821,7 @@ describe("CommentMarks multi-instance CSS.highlights coordination", () => {
       window.requestAnimationFrame = origRaf;
     }
   });
-  it("hands the focus to the composer, caret at the end, once a comment is saved with a pointer", async () => {
+  it.each(["editor", "preview via Enter", "preview via button"])("places the caret at the draft end after comment save from %s", async (from) => {
     await overlay.preloadCommentBar();
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: query === "(any-pointer: fine)",
@@ -837,28 +837,42 @@ describe("CommentMarks multi-instance CSS.highlights coordination", () => {
       cb(0);
       return 1;
     };
-    const dock = document.createElement("div");
-    dock.setAttribute("data-chat-dock", "");
-    const composer = document.createElement("textarea");
-    composer.setAttribute("data-composer-input", "");
-    composer.value = "Words typed before the comment";
-    composer.getClientRects = () => [new DOMRect(0, 700, 600, 40)] as unknown as DOMRectList;
-    dock.append(composer);
-    document.body.append(dock);
     try {
+      const { Composer } = await import("./Composer");
       const key = "test-save-focuses-composer";
-      const entry = mountPane(<ChatPane draftKey={key} itemId="m1" text="A passage to comment on." />);
+      const entry = mountPane(<>
+        <ChatPane draftKey={key} itemId="m1" text="A passage to comment on." />
+        <div data-chat-dock><Composer draftKey={key} draftPreview placeholder="" /></div>
+      </>);
+      const composer = entry.host.querySelector("textarea")!;
+      const text = "Words typed before the comment";
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(composer, text);
+        composer.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      composer.setSelectionRange(2, from === "preview via button" ? 9 : 2);
+      await act(async () => vi.dynamicImportSettled());
+      if (from !== "editor") {
+        const toggle = entry.host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composeroverlays.message_preview")}"]`)!;
+        await act(async () => toggle.click());
+        expect(document.activeElement?.getAttribute("role")).toBe("region");
+      }
+      const target = entry.host.querySelector<HTMLElement>("[data-chat-dock] [data-composer-input]")!;
+      target.getClientRects = () => [new DOMRect(0, 700, 600, 40)] as unknown as DOMRectList;
       seedComment(key, "m1", "A passage to comment on.", "passage");
-      act(() => entry.host.querySelector<HTMLButtonElement>('[data-comment-pin="1"]')!.click());
-      const save = document.querySelector<HTMLButtonElement>("[data-comment-bar] [data-comment-save]")!;
+      await act(async () => entry.host.querySelector<HTMLButtonElement>('[data-comment-pin="1"]')!.click());
+      const bar = document.querySelector<HTMLElement>("[data-comment-bar]")!;
       expect(document.activeElement).not.toBe(composer);
-      act(() => save.click());
+      act(() => {
+        if (from === "preview via Enter") bar.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        else bar.querySelector<HTMLButtonElement>("[data-comment-save]")!.click();
+      });
       expect(document.querySelector("[data-comment-bar]")).toBeNull();
       expect(document.activeElement).toBe(composer);
-      expect(composer.selectionStart).toBe(composer.value.length);
+      expect(composer.value).toBe(text);
+      expect([composer.selectionStart, composer.selectionEnd]).toEqual([text.length, text.length]);
     } finally {
       window.requestAnimationFrame = origRaf;
-      dock.remove();
     }
   });
 

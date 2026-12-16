@@ -1,6 +1,6 @@
 import type { PastedBlock } from "../../lib/composer-pasted";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { t } from "../../i18n";
 import { base64File } from "../../lib/attachments";
 import { useCloseOnBack } from "../../lib/back-close";
@@ -348,7 +348,8 @@ export function DraftPreview({ preview, input, ime, showExpand, draft, onPreview
         region.focus();
         return;
       }
-      field.focus({ preventScroll: true });
+      // The browser's next key action and callers placing the caret need the visible editor before we return.
+      flushSync(() => field.focus({ preventScroll: true }));
     });
   }, [preview, input]);
 

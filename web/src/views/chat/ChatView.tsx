@@ -103,7 +103,7 @@ import { canResendFailedTurn, compactResendSupport, failedTurnHasCompletedWork, 
 import { CLEAR_MAIN_FEATURE, clearMainContext, isClearCommand, mainCommands } from "../../lib/main-clear";
 import { splitTurnAsks } from "../../lib/turn-asks";
 import { focusedCardKey, focusedFirst } from "../../lib/card-focus";
-import { COMPOSER_INPUT, lostWith } from "../../lib/dock-focus";
+import { COMPOSER_INPUT, focusComposerInput, lostWith } from "../../lib/dock-focus";
 import { showsFailureNote } from "./failure-note-state";
 import { LazyCloseoutCard } from "./closeout-chunks";
 import { shownCloseout } from "../../lib/closeout";
@@ -2776,6 +2776,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       // Type-anywhere auto-focus into composer (inspired by Moshi-Web)
       if (
         !e.defaultPrevented &&
+        !e.isComposing &&
+        e.keyCode !== 229 &&
         view !== "term" &&
         !offlineLine &&
         canCompose &&
@@ -2790,8 +2792,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         if (target && (target.closest("input, textarea, select, [contenteditable='true']") || target.isContentEditable)) return;
         const sel = window.getSelection();
         if (sel && !sel.isCollapsed) return;
-        const field = composerBox.current?.querySelector<HTMLElement>(COMPOSER_INPUT);
-        if (field && !field.matches(":disabled,[aria-disabled=true]")) field.focus();
+        const box = composerBox.current;
+        if (!box || !keyTargetsThisPane(box, target)) return;
+        const field = box.querySelector<HTMLElement>(COMPOSER_INPUT);
+        if (field && !field.matches(":disabled,[aria-disabled=true]") && !field.closest("[hidden],[inert],[aria-hidden=true]")) {
+          focusComposerInput(field);
+        }
       }
     };
     addEventListener("keydown", key);

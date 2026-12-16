@@ -172,6 +172,46 @@ describe("Markdown drafts in Assistant conversations", () => {
     expect(posts()).toHaveLength(0);
   });
 
+  it.each(["preview", "link"])("focuses the editor during printable keydown from the %s", async (from) => {
+    viewport.fine = true;
+    answering(ok);
+    await act(async () => root.render(
+      <>
+        <div data-split-pane><button>Other pane</button></div>
+        <div data-split-pane data-focused="true"><ChatView mid="hub" sid="c1" assistant /></div>
+      </>,
+    ));
+    const field = box();
+    const source = "A [walk](https://example.com)";
+    typeInto(source);
+    field.setSelectionRange(3, 3);
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => preview()!.click());
+    await act(async () => vi.dynamicImportSettled());
+    const target = from === "link" ? pane()!.querySelector("a")! : pane()!;
+    act(() => target.focus());
+    expect(document.activeElement).toBe(target);
+    const key = (init: KeyboardEventInit = {}) => new KeyboardEvent("keydown", { key: "q", bubbles: true, cancelable: true, ...init });
+    if (from === "preview") act(() => {
+      host.querySelector("button")!.dispatchEvent(key());
+      target.dispatchEvent(key({ isComposing: true }));
+      target.dispatchEvent(key({ keyCode: 229 }));
+      target.dispatchEvent(key({ ctrlKey: true }));
+    });
+    expect(document.activeElement).toBe(target);
+    const event = key();
+    // jsdom doesn't insert text. The browser needs the editor focused before the key's default action.
+    act(() => {
+      target.dispatchEvent(event);
+      expect(document.activeElement === field).toBe(true);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(pane()).toBeNull();
+    expect(field.value).toBe(source);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([3, 3]);
+    expect(posts()).toHaveLength(0);
+  });
+
   it("returns to editing and sends the original Markdown once on Enter", async () => {
     viewport.fine = true;
     answering(ok);
