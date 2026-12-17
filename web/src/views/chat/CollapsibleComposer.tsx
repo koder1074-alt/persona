@@ -14,7 +14,7 @@ import {
   useComposerSurfaceMode,
 } from "../../lib/composer-collapse";
 import { storedValue } from "../../lib/compatibility";
-import { useComposerFiles } from "../../lib/composer-files";
+import { useComposerFiles } from "../../lib/composer-file-drafts";
 import { hasImageDraft } from "../../lib/composer-images-index";
 import { useComposerImages, useComposerPreparingImages } from "../../lib/composer-images";
 import { useComposerPasted } from "../../lib/composer-pasted";

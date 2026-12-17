@@ -45,6 +45,12 @@ describe("the composer's file tiles slot", () => {
     expect(read("./Composer.tsx")).not.toMatch(staticImport("\\./FileTilesBody"));
   });
 
+  it("keeps upload scheduling out of both composer entry points", () => {
+    for (const path of ["./Composer.tsx", "./CollapsibleComposer.tsx"]) {
+      expect(read(path)).not.toMatch(/^import[^;]*from\s+["']\.\.\/\.\.\/lib\/composer-files["']/m);
+    }
+  });
+
   it("loads nothing while the message has no file, and draws the tiles once it has one", async () => {
     await act(async () => root.render(<FileTiles draftKey="k" files={[]} />));
     await act(async () => new Promise((r) => setTimeout(r, 20)));

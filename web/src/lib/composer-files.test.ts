@@ -87,6 +87,20 @@ describe("composer files", () => {
     expect(getComposerFiles(key)).toEqual([]);
   });
 
+  it("frees an upload slot immediately on cancellation and ignores late completion", async () => {
+    addFiles(key, "m", ["a.txt", "b.txt", "c.txt", "d.txt"].map((name) => file(name)));
+    await settle();
+    const [first, , , waiting] = getComposerFiles(key);
+    expect(waiting.state).toBe("waiting");
+    removeFile(key, first.id);
+    expect(getComposerFiles(key).find((f) => f.id === waiting.id)?.state).toBe("uploading");
+    uploads[0].resolve({ path: "/synthetic/a.txt", name: "a.txt", size: 7 });
+    await settle();
+    expect(uploads.map((u) => u.name)).toEqual(["a.txt", "b.txt", "c.txt", "d.txt"]);
+    expect(getComposerFiles(key).map((f) => f.name)).toEqual(["b.txt", "c.txt", "d.txt"]);
+    expect(readyFiles(key)).toEqual([]);
+  });
+
   it("keeps a failed one to try again, and goes to the temp directory when an older hub refuses dest=attachment", async () => {
     addFiles(key, "m", [file("a.pdf"), file("b.pdf")]);
     await settle();

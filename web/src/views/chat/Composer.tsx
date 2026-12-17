@@ -35,7 +35,7 @@ import { FollowUpModeToggle, type FollowUpModeToggleProps } from "./FollowUpMode
 import { INPUT_MAX } from "./dock";
 import { ComposerStagedArea } from "./ComposerStagedArea";
 import { imageLimitsFor, MAX_PICTURE_SOURCE, pictureRoom } from "../../lib/image-limits";
-import { filesBusy, getComposerFiles, readyFiles, removeFile, restoreFiles, splitFileTags, takeReadyFiles, useComposerFiles, withFiles } from "../../lib/composer-files";
+import { filesBusy, getComposerFiles, readyFiles, removeFile, restoreFiles, splitFileTags, takeReadyFiles, useComposerFiles, withFiles } from "../../lib/composer-file-drafts";
 import {
   cancelPreparingComposerImage,
   composerImageOrder,
@@ -1355,11 +1355,12 @@ function ComposerBody({
     }
   };
 
-  const sendFromKeyboard = (e: React.KeyboardEvent<HTMLElement>) => {
+  const canSendNow = Boolean(canSteer || onSendNow);
+  const allowKeyboardSend = (e: React.KeyboardEvent<HTMLElement>) => {
     e.preventDefault();
     // Any Enter while blocked says why, even for an empty draft or attachments alone.
     if (blocked) nudgeBlocked(e.repeat);
-    else void submit(doc, (e.ctrlKey || e.metaKey) && (Boolean(canSteer) || Boolean(onSendNow)));
+    return !blocked;
   };
 
   const paste = (e: React.ClipboardEvent<HTMLElement>) => {
@@ -1754,7 +1755,7 @@ function ComposerBody({
             if (send && (slashOpen || mOpen) && e.altKey && !modEnter) return;
             // a touch keyboard's return is a new line there; the send button sends (a hardware keyboard with a
             // trackpad, an iPad's, sends on Enter)
-            if (send) sendFromKeyboard(e);
+            if (send && allowKeyboardSend(e)) void submit(doc, modEnter && canSendNow);
           }}
           placeholder={pill && hasFinePointer() ? t("chat-composer.suggestion", { suggestion: pill }) : placeholder}
           label={editor?.label ?? t("chat-composer.message")}
@@ -1767,7 +1768,10 @@ function ComposerBody({
         />
         {showPreview && previewTools && (
           <previewTools.DraftPreview key={draftKey} preview={previewing} input={input} ime={ime} showExpand={showExpand}
-            mid={machineId} cwd={mention?.cwd} onSend={sendFromKeyboard} onPaste={paste}
+            mid={machineId} cwd={mention?.cwd} onPaste={paste}
+            onSend={(e) => {
+              if (allowKeyboardSend(e)) void submit(doc, canSendNow);
+            }}
             draft={previewing ? messageDocument(doc, pastedBlocks) : doc} onPreview={() => {
               setDismissed(true);
               setPlusOpen(false);
