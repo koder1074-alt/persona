@@ -19,6 +19,7 @@ import { placeBeside } from "../../ui/place-beside";
 import { useHoverPopover } from "../../ui/useHoverPopover";
 import { useModalFocus } from "../../ui/overlay";
 import { ComposerField } from "./ComposerField";
+import { ComposerDraftPreview } from "../../ui/reply-pictures-context";
 import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
 import { INPUT_MAX } from "./dock";
 import { ComposerImageStage, type ComposerImageStageProps } from "./ComposerImageStage";
@@ -392,7 +393,9 @@ export function DraftPreview({ preview, input, ime, showExpand, draft, mid, cwd,
         <div ref={pane} id={id} data-composer-input="" role="region" aria-label={t("chat-composeroverlays.message_preview")}
           tabIndex={0} onKeyDown={onKeyDown} onPaste={paste} style={{ maxHeight: INPUT_MAX }}
           className="mr-10 overflow-auto overscroll-contain px-2 py-1.5 text-ink [overflow-wrap:anywhere]">
-          <MarkdownOnDemand text={visibleInlineText(draft)} mid={mid} cwd={cwd} readOnly sharePreview="draft" />
+          <ComposerDraftPreview.Provider value>
+            <MarkdownOnDemand text={visibleInlineText(draft)} mid={mid} cwd={cwd} readOnly sharePreview />
+          </ComposerDraftPreview.Provider>
         </div>
       )}
       <button type="button" disabled={ime.composing} aria-expanded={preview} aria-controls={preview ? id : undefined}

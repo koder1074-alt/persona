@@ -3,6 +3,9 @@
 // First-screen code: only a context, the runs themselves load with a reply's first picture.
 import { createContext } from "react";
 
+/** Only the composer's preview may open authored app links. Shared previews default to web links. */
+export const ComposerDraftPreview = createContext(false);
+
 export interface ReplyPictures {
   text: string;
   ask: boolean;

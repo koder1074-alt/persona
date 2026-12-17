@@ -12,6 +12,7 @@ import { applyCompleteSessions, getState, updateTodoCache } from "../lib/store";
 import type { Todo } from "../lib/todos";
 import type { Session } from "../lib/types";
 import { Markdown } from "./Markdown";
+import { ComposerDraftPreview } from "./reply-pictures-context";
 
 const api = vi.hoisted(() => vi.fn());
 vi.mock("../lib/api", async (original) => ({
@@ -59,10 +60,12 @@ describe("inline Markdown links", () => {
     vi.unstubAllGlobals();
   });
 
-  async function draw(text: string, opts: { manager?: string; mid?: string; outward?: boolean; sharePreview?: boolean | "draft" } = {}) {
+  async function draw(text: string, opts: { manager?: string; mid?: string; outward?: boolean; sharePreview?: boolean; draft?: boolean } = {}) {
     await act(async () => root.render(
       <LinkManager.Provider value={opts.manager}>
-        <Markdown text={text} mid={opts.mid} outward={opts.outward} sharePreview={opts.sharePreview} />
+        <ComposerDraftPreview.Provider value={Boolean(opts.draft)}>
+          <Markdown text={text} mid={opts.mid} outward={opts.outward} sharePreview={opts.sharePreview} />
+        </ComposerDraftPreview.Provider>
       </LinkManager.Provider>,
     ));
     return [...host.querySelectorAll<HTMLAnchorElement>("a")];
@@ -334,9 +337,9 @@ describe("inline Markdown links", () => {
     setLinkPrefetcher(prefetch);
     updateTodoCache(() => ({ todos: [todo("Private title")] }));
     const text = `[Chat](${sessionURL}) [${id}](${taskPath}) [Doc](${docURL}) ![Photo](https://example.com/photo.png)`;
-    for (const sharePreview of [true, "draft", true, "draft"] as const) {
-      const links = await draw(text, { sharePreview });
-      expect(links.map((a) => a.textContent)).toEqual(sharePreview === "draft" ? ["Chat", id, "Doc"] : ["Doc"]);
+    for (const draft of [false, true, false, true]) {
+      const links = await draw(text, { sharePreview: true, draft });
+      expect(links.map((a) => a.textContent)).toEqual(draft ? ["Chat", id, "Doc"] : ["Doc"]);
       expect(host.innerHTML).not.toContain("Private title");
       expect(host.querySelector("img,iframe")).toBeNull();
       act(() => links.at(-1)!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
@@ -346,10 +349,21 @@ describe("inline Markdown links", () => {
     }
   });
 
+  it("keeps long draft links scoped to the composer across public and outward previews", async () => {
+    const text = "x".repeat(250_001) + `\n\n[Chat](${sessionURL}) [Doc](${docURL}) ![Photo](https://example.com/photo.png)`;
+    const shared = { mid: "computer", sharePreview: true };
+    for (const mode of [{ draft: true }, { draft: true, outward: true }, { draft: false }]) {
+      const links = await draw(text, { ...shared, ...mode });
+      expect(links.map((link) => link.textContent)).toEqual(mode.draft && !mode.outward ? ["Chat", "Doc"] : ["Doc"]);
+      expect(host.querySelector("img,iframe")).toBeNull();
+    }
+    expect(api).not.toHaveBeenCalled();
+  });
+
   it("opens draft paths on the current machine and leaves app routes with the in-app reader", async () => {
     const text = `[File](./report.md#L3) [Task](${taskPath}) [Doc](${docURL})`;
     for (const mid of ["first", "second"]) {
-      const [file, task, doc] = await draw(text, { mid, sharePreview: "draft", manager: "editor" });
+      const [file, task, doc] = await draw(text, { mid, sharePreview: true, draft: true, manager: "editor" });
       expect(task.getAttribute("href")).toBe(`/todos?id=${id}`);
       expect(getPanel()).toBeNull();
       act(() => file.click());
