@@ -14,7 +14,7 @@ import { lazyDialog } from "./LazyOverlay";
 import type { SidebarUsageVariant } from "./sidebar-placements";
 import { UsageUnconnectedLoader } from "./UsageUnconnectedLoader";
 
-const UsagePopover = lazyDialog<{ open: boolean; now?: number; accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; anchor?: HTMLElement | null; fitAnchor?: boolean; onClose: () => void }>(
+const UsagePopover = lazyDialog<{ open: boolean; accounts: UsageAccount[]; unconnected?: readonly UnconnectedProvider[]; anchor?: HTMLElement | null; fitAnchor?: boolean; onClose: () => void }>(
   () => import("./UsagePopover").then((m) => m.UsagePopover),
 );
 
@@ -212,6 +212,17 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
     ]);
   }
 
+  const popoverProps = {
+    open,
+    accounts: live,
+    now: fixed,
+    unconnected,
+    anchor: triggerRef.current,
+    fitAnchor: true,
+    onClose: () => setOpen(false),
+  } satisfies Parameters<typeof import("./UsagePopover").UsagePopover>[0];
+  const popover = <UsagePopover {...popoverProps} />;
+
   if (variant === "compact" || variant === "icon") {
     const primary = items[0];
     const primaryNotice = !primary ? notices[0] : undefined;
@@ -321,7 +332,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
         data-usage-variant={variant}
         data-ui-placement="core/navigation.sidebar-usage"
       >
-        <UsagePopover open={open} now={fixed} accounts={live} unconnected={unconnected} anchor={triggerRef.current} fitAnchor onClose={() => setOpen(false)} />
+        {popover}
         <button
           ref={triggerRef}
           type="button"
@@ -353,7 +364,7 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
 
   return (
     <div className="relative shrink-0 px-2.5 pb-2 pt-1" data-usage-bars data-ui-placement="core/navigation.sidebar-usage">
-      <UsagePopover open={open} now={fixed} accounts={live} unconnected={unconnected} anchor={triggerRef.current} fitAnchor onClose={() => setOpen(false)} />
+      {popover}
       <button
         ref={triggerRef}
         type="button"
