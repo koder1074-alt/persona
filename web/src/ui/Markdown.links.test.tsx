@@ -360,6 +360,19 @@ describe("inline Markdown links", () => {
     expect(api).not.toHaveBeenCalled();
   });
 
+  it("resolves a relative draft link only while its machine is available", async () => {
+    const draft = { sharePreview: true, draft: true };
+    const text = "[Notes](./notes.md)";
+    expect(await draw(text, draft)).toHaveLength(0);
+    expect(host.textContent).toContain("Notes");
+    const [file] = await draw(text, { ...draft, mid: "computer" });
+    act(() => file.click());
+    expect(getPanel()).toMatchObject({ kind: "file", mid: "computer", path: "notes.md", readOnly: true });
+    act(() => closePanel());
+    expect(await draw(text, draft)).toHaveLength(0);
+    expect(api).not.toHaveBeenCalled();
+  });
+
   it("opens draft paths on the current machine and leaves app routes with the in-app reader", async () => {
     const text = `[File](./report.md#L3) [Task](${taskPath}) [Doc](${docURL})`;
     for (const mid of ["first", "second"]) {

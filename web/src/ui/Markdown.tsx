@@ -402,6 +402,7 @@ const ENTITY_GLYPHS: Partial<Record<LinkRoute["kind"], IconName>> = {
 // `line`: a path a message names at a line (src/a.ts:12, PathLinks.tsx, or `#L12` in a Markdown link) opens there.
 function Link({ href, children, mid, cwd, line, title: hover, detected, readOnly, draft }: { href?: string; children?: React.ReactNode; mid?: string; cwd?: string; line?: number; title?: string; detected?: boolean; readOnly?: boolean; draft?: boolean }) {
   const viewer = useContext(MarkdownFileLinks);
+  const sourceCtx = useReviewSourceContext();
   const openFile = draft ? null : viewer;
   const manager = useLinkManager();
   if (!mid && openFile && href && isMachineRef(href)) {
@@ -424,7 +425,6 @@ function Link({ href, children, mid, cwd, line, title: hover, detected, readOnly
       </a>
     );
   }
-  const sourceCtx = useReviewSourceContext();
   const activeAssistantSid = sourceCtx.assistant ? sourceCtx.sid : undefined;
   const route = href ? linkRoute(href) : undefined;
   const sessionLink = !detected && isSessionLink(route) ? route : undefined;
@@ -710,13 +710,17 @@ function renderPre(children: React.ReactNode, pending = false) {
   return <CodeBlock lang={lang}>{children}</CodeBlock>;
 }
 
-export const markdownComponents: Components = {
-  a: function Anchor({ href, title, children }) {
-    // A cached draft may be drawn in more than one chat. Use the current machine and folder.
+// Cached drafts can appear in different chats. Only their anchors use the current machine and folder.
+function markdownAnchor(draft: boolean): Components["a"] {
+  return function Anchor({ href, title, children }) {
     const block = useContext(ReplyPicturesContext);
-    const draft = block.draftLinks ? block : undefined;
-    return <Link href={href} mid={draft?.mid} cwd={draft?.cwd} title={draft ? title : undefined} readOnly={!!draft} draft={!!draft}>{children}</Link>;
-  },
+    const source = draft ? block : undefined;
+    return <Link href={href} mid={source?.mid} cwd={source?.cwd} title={draft ? title : undefined} readOnly={draft} draft={draft}>{children}</Link>;
+  };
+}
+
+export const markdownComponents: Components = {
+  a: markdownAnchor(false),
   // third-party images stay unloaded until tapped (#8162); the hub's own images render inline
   img: (props) => <ExternalImage {...props} />,
   pre: ({ children, ...props }) => renderPre(children, "data-assistant-card-pending" in props),
@@ -1326,7 +1330,7 @@ function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, skipFad
   const wantsReplyImages = useMemo(() => !sharePreview && !outward && (mid ? /!\[[^\]\n]*\]\(/.test(text) : /!\[[^\]\n]*\]\(\s*<?https?:/i.test(text)), [text, mid, outward, sharePreview]);
   const images = useReplyImages(wantsReplyImages)?.rehypeReplyImages;
   const wantsAgentEmbed = useMemo(() => !sharePreview && !outward && Boolean(mid) && /<agent-embed\b/i.test(text), [text, mid, outward, sharePreview]);
-  const picturesContext = useMemo(() => ({ text, ask: Boolean(askImages), mid, cwd, replyItem, draftLinks }), [text, askImages, mid, cwd, replyItem, draftLinks]);
+  const picturesContext = useMemo(() => ({ text, ask: Boolean(askImages), mid, cwd, replyItem }), [text, askImages, mid, cwd, replyItem]);
   // Keep file labels intact while the message is being written. Reuse the plugin list when there are no paths.
   const compactFileLinks = Boolean(key && !streaming);
   const rehypePlugins = useMemo<PluggableList>(
@@ -1403,7 +1407,7 @@ const PUBLIC_PREVIEW = {
   REMARK_SHARE_PREVIEW: [remarkGfm, remarkCjkFriendly] as PluggableList,
 };
 const DRAFT_PREVIEW = {
-  components: { ...SHARE_PREVIEW_COMPONENTS, a: markdownComponents.a } satisfies Components,
+  components: { ...SHARE_PREVIEW_COMPONENTS, a: markdownAnchor(true) } satisfies Components,
   sharePreviewUrl: markdownUrl,
   REMARK_SHARE_PREVIEW: [...PUBLIC_PREVIEW.REMARK_SHARE_PREVIEW],
 };

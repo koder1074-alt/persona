@@ -45,6 +45,29 @@ const key = (el: Element, k: string) => act(() => el.dispatchEvent(new KeyboardE
 const settle = () => act(() => new Promise((r) => setTimeout(r, 0)));
 
 describe("QueuePanel row actions", () => {
+  it("returns to its own preview editor after deleting a queued message", async () => {
+    const { registerPreviewEditor } = await import("../../lib/dock-focus");
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("fine"), addEventListener() {} }));
+    vi.mocked(api).mockResolvedValue({ queue: session.queued });
+    render(<>
+      <textarea data-composer-input="" />
+      <div>
+        <div data-composer-top=""><QueuePanel session={session} draftKey="qp-preview" canEdit /></div>
+        <div data-composer-input="" tabIndex={0} />
+      </div>
+    </>);
+    const edit = vi.fn();
+    const unregister = registerPreviewEditor(host.querySelector<HTMLElement>("div[data-composer-input]")!, edit);
+    try {
+      click(within(0, "[data-queue-delete]"));
+      await settle();
+      expect(edit).toHaveBeenCalledTimes(1);
+    } finally {
+      unregister();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps unconfirmed rows reviewable and hides only the next unsent input on Send now", async () => {
     const runtime: Session = {
       ...session, agent: "agy", source_kind: "runtime", capabilities: { queue_edit: true, queue_send_now: true },

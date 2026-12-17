@@ -122,6 +122,45 @@ describe("Markdown drafts in Assistant conversations", () => {
   const preview = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composeroverlays.message_preview")}"]`);
   const pane = () => host.querySelector<HTMLElement>(`[role="region"][aria-label="${t("chat-composeroverlays.message_preview")}"]`);
 
+  it("returns to the selected draft after a waiting card loses its focused answer", async () => {
+    const { getState } = await import("../../lib/store");
+    const state = getState();
+    const previous = state.interactions;
+    viewport.fine = true;
+    answering(ok);
+    Object.assign(captured.session, { assistant: true, status: "working", state: "needs_you" });
+    state.interactions = [{
+      id: "ix_draft", machine_id: "hub", session_id: "c1", kind: "question", tool_name: "AskUserQuestion",
+      questions: [{ header: "Review", question: "Which version?", options: [{ label: "First version" }] }],
+      created_at: "2020-01-01T00:00:00Z",
+    } as (typeof previous)[number]];
+    const show = () => root.render(<ChatView mid="hub" sid="c1" assistant />);
+    try {
+      await act(async () => show());
+      const field = host.querySelector<HTMLTextAreaElement>("textarea[data-composer-input]")!;
+      typeInto("**selected** draft");
+      field.setSelectionRange(2, 10);
+      await act(async () => vi.dynamicImportSettled());
+      await act(async () => preview()!.click());
+      await act(async () => vi.dynamicImportSettled());
+      const answer = [...host.querySelectorAll<HTMLButtonElement>("[data-pending-card] button")]
+        .find((b) => b.textContent?.includes("First version"))!;
+      act(() => answer.focus());
+      expect(document.activeElement).toBe(answer);
+      act(() => answer.click());
+      state.interactions = [];
+      await act(async () => show());
+      await flush();
+      expect(pane()).toBeNull();
+      expect(document.activeElement).toBe(field);
+      expect([field.selectionStart, field.selectionEnd]).toEqual([2, 10]);
+      expect(field.value).toBe("**selected** draft");
+      expect(posts()).toHaveLength(0);
+    } finally {
+      state.interactions = previous;
+    }
+  });
+
   it.each(["Mod+I", "card Escape", "Mod+I after collapse"])("returns from a focused preview to its editor on %s", async (command) => {
     function Shell() {
       useShortcuts({ route: { name: "split" }, narrow: false, toggleDrawer: vi.fn() });

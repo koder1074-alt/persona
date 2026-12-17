@@ -31,10 +31,11 @@ export function registerPreviewEditor(pane: HTMLElement, edit: () => void) {
   return () => { previewEditors.delete(pane); };
 }
 
-export function focusComposerInput(target: HTMLElement) {
+export function focusComposerInput(target: HTMLElement | null | undefined, options?: FocusOptions) {
+  if (!target) return;
   const edit = previewEditors.get(target);
   if (edit) edit();
-  else target.focus();
+  else target.focus(options);
 }
 
 const EDITABLE = "input, textarea, select, [contenteditable=''], [contenteditable='true']";

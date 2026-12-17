@@ -3849,7 +3849,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // the banner's buttons go with it: the keyboard goes back to the composer, not on a touch screen alone (that would raise
   // the keyboard). Called on a press, by when the composer's box (declared below) is there.
   const backToComposer = () => {
-    if (fine) composerBox.current?.querySelector<HTMLElement>(COMPOSER_INPUT)?.focus({ preventScroll: true });
+    if (fine) focusComposerInput(composerBox.current?.querySelector<HTMLElement>(COMPOSER_INPUT), { preventScroll: true });
   };
   // gone at once; a retry that did not go brings it back, as nothing else on the page could retry then
   const retryError = () => {
@@ -3941,7 +3941,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (!dockFocus.current || !lostWith(dockFocus.current, document.activeElement, document.body)) return;
     dockFocus.current = null;
     setCardField(false);
-    if (fine) composerBox.current?.querySelector<HTMLElement>(COMPOSER_INPUT)?.focus({ preventScroll: true });
+    if (!fine) return;
+    const field = composerBox.current?.querySelector<HTMLElement>(COMPOSER_INPUT);
+    // A preview switches to its editor synchronously. Leave the effect first and respect any intervening focus.
+    if (field) queueMicrotask(() => {
+      if (field.isConnected && document.activeElement === document.body) focusComposerInput(field, { preventScroll: true });
+    });
   });
   // the run's time counts from the turn's start, as its "Working…" does (not from the session's last state change)
   const stateSince = session?.state_since;
