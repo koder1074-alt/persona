@@ -27,9 +27,13 @@
   "source_local": "电脑",
   "sources_title": "来源：{sources}",
   "problem_unreachable": "暂时无法连接网关，当前显示的是上次获取的数据。",
+  "problem_unreachable_no_quota": "暂时无法连接网关。",
   "problem_rejected": "网关拒绝了当前 Key，请前往「管理界面 → 用量来源」更新。当前显示的是上次获取的数据。",
+  "problem_rejected_no_quota": "网关拒绝了当前 Key，请前往「管理界面 → 用量来源」更新。",
   "problem_failed": "读取网关数据失败，当前显示的是上次获取的数据。",
+  "problem_failed_no_quota": "读取网关数据失败。",
   "problem_error": "网关刚才未能读取此账号的数据，当前显示的是已缓存的记录。",
+  "problem_error_no_quota": "网关刚才未能读取此账号的数据。",
   "window_model_remaining_label": "{name} {window}（{model}）：剩余 {percent}",
   "window_model_used_label": "{name} {window}（{model}）：已用 {percent}",
   "unconnected_title": "未接入额度",
@@ -104,6 +108,7 @@
   "refresh_success": "已刷新",
   "refresh_partial": "部分额度未能更新",
   "refresh_error": "刷新失败，仍显示上次的额度",
+  "refresh_error_no_quota": "刷新失败",
   "details_unavailable": "暂时无法读取账号资料，仍可查看额度",
   "view_in_resources": "在资源中查看"
 }

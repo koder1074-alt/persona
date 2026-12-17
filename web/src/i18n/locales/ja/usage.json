@@ -27,9 +27,13 @@
   "source_local": "コンピューター",
   "sources_title": "取得元：{sources}",
   "problem_unreachable": "ゲートウェイに接続できません。前回の数値を表示しています",
+  "problem_unreachable_no_quota": "ゲートウェイに接続できません。",
   "problem_rejected": "ゲートウェイがキーを拒否しました。管理画面 → 使用量ソースで更新してください。前回の数値を表示しています",
+  "problem_rejected_no_quota": "ゲートウェイがキーを拒否しました。管理画面 → 使用量ソースで更新してください。",
   "problem_failed": "ゲートウェイを読み取れませんでした。前回の数値を表示しています",
+  "problem_failed_no_quota": "ゲートウェイからデータを取得できませんでした。",
   "problem_error": "ゲートウェイがこのアカウントを読めませんでした。保存済みの数値を表示しています",
+  "problem_error_no_quota": "ゲートウェイがこのアカウントのデータを取得できませんでした。",
   "window_model_remaining_label": "{name} {window}（{model}）：残り {percent}",
   "window_model_used_label": "{name} {window}（{model}）：使用済み {percent}",
   "unconnected_title": "未連携",
@@ -104,6 +108,7 @@
   "refresh_success": "更新しました",
   "refresh_partial": "一部の利用枠を更新できませんでした。",
   "refresh_error": "更新できませんでした。前回の数値を表示しています。",
+  "refresh_error_no_quota": "更新できませんでした。",
   "details_unavailable": "アカウント情報を取得できません。使用量は引き続き表示されます。",
   "view_in_resources": "リソースで見る"
 }

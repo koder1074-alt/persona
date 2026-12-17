@@ -229,6 +229,30 @@ describe("a prepaid balance in the sidebar (#11825)", () => {
     expect(html).toMatch(/text-orange[^>]*>CNY 0\.00/);
     expect(html).not.toContain("无法读取余额");
   });
+  it("reports a partial refresh for a stale prepaid balance and success for a fresh zero", async () => {
+    const kept = balanceAccount("ds", "12.34", { stale: true, problem: "unreachable" });
+    const zero = balanceAccount("ds", "0.00");
+    const history = account("old", 10, 20, { stale: true, reading_source: "rollout" });
+    const fetcher = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ accounts: [kept, account("current", 10, 20)] }))
+      .mockResolvedValueOnce(Response.json({ accounts: [zero, history] }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<UsagePopover accounts={[kept]} now={NOW} refreshable />));
+      const refresh = host.querySelector<HTMLButtonElement>("[data-usage-refresh] button")!;
+      const status = () => host.querySelector("[data-usage-refresh-status]")?.textContent;
+      await act(async () => refresh.click());
+      expect(status()).toBe(t("usage.refresh_partial"));
+      await act(async () => root.render(<UsagePopover accounts={[zero]} now={NOW} refreshable />));
+      await act(async () => refresh.click());
+      expect(status()).toBe(t("usage.refresh_success"));
+      expect(host.textContent).toContain("CNY 0.00");
+    } finally {
+      await act(async () => root.unmount());
+      fetcher.mockRestore();
+    }
+  });
   it("shows a failed read as no amount and keeps healthy window accounts", () => {
     const failed = balanceAccount("ds", "12.34", { balance: undefined, problem: "unreachable", stale: true });
     const html = renderToStaticMarkup(<UsageBars accounts={[failed, account("a", 10, 20)]} now={NOW} />);
@@ -3203,6 +3227,23 @@ describe("Antigravity account freshness", () => {
     expect([...host.querySelectorAll("[data-usage-percent]")].map((el) => el.textContent)).toContain("0%");
   });
 
+  it.each([
+    ["rejected", "管理界面 → 用量来源"],
+    ["unreachable", "暂时无法连接网关"],
+    ["failed", "读取网关数据失败"],
+    ["error", "网关刚才未能读取此账号的数据"],
+  ])("explains the gateway problem %s without claiming to show hidden values", (problem, reason) => {
+    const gateway = { ...old, local: false, machines: [], sources: ["Relay"], problem };
+    for (const view of ["cards", "table"] as const) {
+      const host = document.createElement("div");
+      host.innerHTML = renderToStaticMarkup(<UsagePopover accounts={[gateway]} now={NOW} defaultViewMode={view} />);
+      expect(host.textContent).toContain(t("usage.stale_quota"));
+      expect(host.textContent).toContain(reason);
+      expect(host.textContent).not.toContain("当前显示的是");
+      expect(host.querySelector("[data-usage-percent]")).toBeNull();
+    }
+  });
+
   it.each(["icon", "compact", "summary"] as const)("keeps expired values out of the %s sidebar and its accessible label", (variant) => {
     const markup = renderToStaticMarkup(<UsageBars accounts={[{ ...old, stale: true }]} variant={variant} now={NOW} />);
     expect(markup).toContain(t("usage.stale_quota"));
@@ -3259,6 +3300,25 @@ describe("Antigravity account freshness", () => {
       expect(host.querySelector("[data-usage-refresh-status]")?.textContent).toBe(
         t(failure === "both" ? "usage.refresh_error" : "usage.refresh_partial"),
       );
+    } finally {
+      await act(async () => root.unmount());
+      fetcher.mockRestore();
+    }
+  });
+
+  it("does not promise last numbers after a failed refresh with only hidden quota", async () => {
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}, { status: 503 }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<UsagePopover accounts={[old]} now={NOW} refreshable />));
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-usage-refresh] button")!.click());
+      const status = () => host.querySelector("[data-usage-refresh-status]")?.textContent;
+      expect(host.textContent).toContain(t("usage.stale_quota"));
+      expect(status()).toBe("刷新失败");
+      await act(async () => root.render(<UsagePopover accounts={[empty]} now={NOW} refreshable />));
+      expect(status()).toBe(t("usage.refresh_error"));
+      expect(host.textContent).toContain("0%");
     } finally {
       await act(async () => root.unmount());
       fetcher.mockRestore();

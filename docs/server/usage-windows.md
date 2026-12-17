@@ -308,6 +308,9 @@ The manager shows gateway accounts alongside each computer's samples using "Coll
   - `unreachable` (`unreachable`, `timeout`): "The gateway can't be reached; these are its last numbers";
   - `failed` (any other code: `not_found`, `server_error`, `bad_response`, `too_large`, `redirect`, `bad_config`): "Couldn't read the gateway; these are its last numbers".
 
+  For stale Antigravity accounts, the web hides the stored numbers. It still explains the gateway failure, including
+  where to update a rejected key.
+
   The source failing replaces a relay's own per-account `error` (it is the newer news). Clients show no text for a value they don't know, but still fade the account.
 - Sorting is unchanged: by the fullest of the account's plan windows, highest first, out-of-date ones last. With no data at all (and no sources), the whole block is not drawn.
 
@@ -435,6 +438,9 @@ immediately. A launcher reporting `quota_refreshed` invalidates the manager's me
 already in flight. Once both operations settle, the web reads the collected snapshots once without running another
 collector or model check. It reports an incomplete refresh if only part succeeded, the readback failed after a
 successful collection, or a current reading is still missing. A stale local Codex session in history does not count.
+If the only readings are hidden Antigravity quotas, the failure message simply says "Couldn't refresh."
+
+A stale prepaid balance also makes the refresh incomplete, even without any quota windows. A fresh zero is a valid balance.
 
 ## Provider cards and the reset timeline (#13173)
 

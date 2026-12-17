@@ -27,9 +27,13 @@
   "source_local": "Computer",
   "sources_title": "From: {sources}",
   "problem_unreachable": "The gateway can't be reached; these are its last numbers",
+  "problem_unreachable_no_quota": "The gateway can't be reached.",
   "problem_rejected": "The gateway turned the key away; update it in Admin → Usage sources. These are its last numbers",
+  "problem_rejected_no_quota": "The gateway rejected the key. Update it in Admin → Usage sources.",
   "problem_failed": "Couldn't read the gateway; these are its last numbers",
+  "problem_failed_no_quota": "Couldn't read the gateway.",
   "problem_error": "The gateway couldn't read this account just now; these are the numbers it had stored",
+  "problem_error_no_quota": "The gateway couldn't read this account just now.",
   "window_model_remaining_label": "{name} {window} ({model}): {percent} remaining",
   "window_model_used_label": "{name} {window} ({model}): {percent} used",
   "unconnected_title": "Not connected",
@@ -107,6 +111,7 @@
   "refresh_success": "Refreshed",
   "refresh_partial": "Some quotas couldn’t be updated.",
   "refresh_error": "Couldn't refresh. Showing the last numbers.",
+  "refresh_error_no_quota": "Couldn't refresh.",
   "details_unavailable": "Account details aren't available. Usage is still shown.",
   "view_in_resources": "View in Resources"
 }

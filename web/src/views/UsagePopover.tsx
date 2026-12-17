@@ -417,16 +417,21 @@ export function compactResetText(resetsAt: string | undefined, now: number): str
   return remainingText(at - now, true);
 }
 
+function hasHiddenQuota(a: UsageAccount): boolean {
+  return Boolean(a.stale) && !a.windows.length && canonicalUsageProvider(a.provider) === "antigravity";
+}
+
 function problemText(a: UsageAccount): string {
+  const hidden = hasHiddenQuota(a);
   switch (a.problem) {
     case "rejected":
-      return tr("usage.problem_rejected");
+      return hidden ? tr("usage.problem_rejected_no_quota") : tr("usage.problem_rejected");
     case "unreachable":
-      return tr("usage.problem_unreachable");
+      return hidden ? tr("usage.problem_unreachable_no_quota") : tr("usage.problem_unreachable");
     case "failed":
-      return tr("usage.problem_failed");
+      return hidden ? tr("usage.problem_failed_no_quota") : tr("usage.problem_failed");
     case "error":
-      return tr("usage.problem_error");
+      return hidden ? tr("usage.problem_error_no_quota") : tr("usage.problem_error");
     default:
       return "";
   }
@@ -599,7 +604,7 @@ function useUsageDialogDetails(
       if (!current()) return;
       const live = liveAccounts(readings, options.fixed);
       const missing = options.checkAGY && !live.some((a) => canonicalUsageProvider(a.provider) === "antigravity" && a.windows.length);
-      const stale = live.some((a) => a.stale && a.windows.length && !isHistoricalCodexReading(a));
+      const stale = live.some((a) => a.stale && (a.windows.length > 0 || isBalanceAccount(a)) && !isHistoricalCodexReading(a));
       setRefresh({ owner: mine, status: failed || missing || stale ? "partial" : "success" });
     };
     const run = async () => {
@@ -669,11 +674,14 @@ function useUsageDialogDetails(
   };
 }
 
-function refreshText(status: RefreshStatus | undefined): string {
+function refreshText(status: RefreshStatus | undefined, accounts: UsageAccount[]): string {
   if (status === "loading") return tr("usage.refresh_loading");
   if (status === "success") return tr("usage.refresh_success");
   if (status === "partial") return tr("usage.refresh_partial");
-  if (status === "error") return tr("usage.refresh_error");
+  if (status === "error") {
+    const hiddenOnly = accounts.some(hasHiddenQuota) && !accounts.some((a) => a.windows.length || a.balance);
+    return hiddenOnly ? tr("usage.refresh_error_no_quota") : tr("usage.refresh_error");
+  }
   return "";
 }
 
@@ -988,7 +996,7 @@ export function UsagePopover({
                       </p>
                     )}
                     <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" || refreshStatus === "partial" ? "text-orange" : "text-ink-3")}>
-                      {refreshText(refreshStatus)}
+                      {refreshText(refreshStatus, accounts)}
                     </p>
                     {detailsUnavailable && (
                       <p data-usage-details-unavailable className="text-submeta text-ink-3">
@@ -1054,7 +1062,7 @@ export function UsagePopover({
                   </div>
                 </div>
                 <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" || refreshStatus === "partial" ? "text-orange" : "text-ink-3")}>
-                  {refreshText(refreshStatus)}
+                  {refreshText(refreshStatus, accounts)}
                 </p>
               </header>
             ) : null}
@@ -1460,7 +1468,7 @@ export function UsagePanel({
           {(refreshStatus || detailsUnavailable) && (
             <div className="flex flex-col gap-0.5">
               <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" || refreshStatus === "partial" ? "text-orange" : "text-ink-3")}>
-                {refreshText(refreshStatus)}
+                {refreshText(refreshStatus, accounts)}
               </p>
               {detailsUnavailable && (
                 <p data-usage-details-unavailable className="text-submeta text-ink-3">
