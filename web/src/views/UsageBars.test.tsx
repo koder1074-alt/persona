@@ -13,7 +13,7 @@ import { openFirstScreenGateForRoute } from "../lib/first-screen-gate";
 import { closePanel } from "../lib/panel";
 import { remainingText, timelinePosition } from "../lib/usage-popover";
 import { createUsageAliasStore, resetUsageTimelineOpen, resetUsageViewMode, USAGE_TIMELINE_OPEN_KEY, USAGE_VIEW_MODE_KEY } from "../lib/usage-popover-model";
-import { PINNED_USAGE_ACCOUNTS_KEY, remainingTone, resetPinnedUsageAccounts, resetUsagePercentScale, setUsagePercentScale, USAGE_PERCENT_SCALE_KEY, usageWindowPinId, type UsageAccount, type UnconnectedProvider } from "../lib/usage-windows";
+import { displayUsageAccounts, PINNED_USAGE_ACCOUNTS_KEY, remainingTone, resetPinnedUsageAccounts, resetUsagePercentScale, setUsagePercentScale, USAGE_PERCENT_SCALE_KEY, usageWindowPinId, type UsageAccount, type UnconnectedProvider } from "../lib/usage-windows";
 import { SidePanel } from "./SidePanel";
 import { UsageBars } from "./UsageBars";
 import { compactResetText, computeUsagePopoverLayout, packedColumnHeight, POPOVER_HYSTERESIS_PX, providerHue, UsagePanel, UsagePopover, visibleTimelineTickHours } from "./UsagePopover";
@@ -3207,6 +3207,35 @@ describe("Antigravity account freshness", () => {
   const pro = seat("Pro", 27, 0);
   const old = seat("Ultra", 37, 20 * H);
   const empty = seat("Ultra", 100, 0);
+
+  it.each(["cards", "table"] as const)("keeps only matching private identity on stale Antigravity rows in %s", async (view) => {
+    const shared = { ...old, has_account_details: true, problem: "unreachable" };
+    const detail = { ...empty, sampled_at: old.sampled_at, name: "Private seat", account_label: "seat@example.com", plan: "Plus" };
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ accounts: [detail] }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      const hidden = displayUsageAccounts([shared], NOW)[0];
+      for (const row of [shared, hidden, { ...shared, stale: true }]) {
+        await act(async () => root.render(<UsagePopover accounts={[row]} now={NOW} defaultViewMode={view} />));
+        expect(host.textContent).toContain("Private seat");
+        expect(host.textContent).toContain("seat@example.com");
+        expect(host.textContent).toContain("Plus");
+        expect(host.textContent).toContain(t("usage.problem_unreachable_no_quota"));
+        expect(host.textContent).toContain(t("usage.stale_quota"));
+        expect(host.querySelector("[data-usage-stale]")?.textContent).toContain("20");
+        expect(host.querySelector("[data-usage-percent]")).toBeNull();
+        expect(row.account_label).toBeUndefined();
+      }
+      for (const row of [{ ...shared, sampled_at: iso(-19 * H) }, { ...shared, id: "other" }]) {
+        await act(async () => root.render(<UsagePopover accounts={[row]} now={NOW} defaultViewMode={view} />));
+        expect(host.textContent).not.toContain("seat@example.com");
+      }
+    } finally {
+      await act(async () => root.unmount());
+      fetcher.mockRestore();
+    }
+  });
 
   it.each(["cards", "table"] as const)("shows only current windows and resets in %s, including zero on recovery", (view) => {
     const host = document.createElement("div");

@@ -654,14 +654,19 @@ function useUsageDialogDetails(
   };
 
   const rows = reply?.owner === owner && reply.ids === key ? reply.rows : undefined;
-  // An account with details is drawn whole from the details answer, so its email and plan never sit on numbers of
-  // another read. Never put an earlier Antigravity sample back over the native readback.
+  // Antigravity details can identify a matching sample, but must never revive a stale quota.
   const accounts = useMemo(() => {
     if (!rows) return displayUsageAccounts(given, options.now);
     const byId = new Map(rows.map((r) => [r.id, r]));
     const resolved = given.map((a) => {
       const row = a.has_account_details && byId.get(a.id);
-      if (!row || (canonicalUsageProvider(a.provider) === "antigravity" && (a.stale || a.sampled_at !== row.sampled_at))) return a;
+      if (!row) return a;
+      if (canonicalUsageProvider(a.provider) === "antigravity") {
+        if (a.sampled_at !== row.sampled_at) return a;
+        if (a.stale || (a.stale_at && Date.parse(a.stale_at) <= options.now)) {
+          return { ...a, name: row.name, account_label: row.account_label, plan: row.plan };
+        }
+      }
       return row;
     });
     return displayUsageAccounts(resolved, options.now);
