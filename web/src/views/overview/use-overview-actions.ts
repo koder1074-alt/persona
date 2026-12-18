@@ -6,10 +6,6 @@ import { useStore } from "../../lib/store";
 import { useTodoMinute } from "../../lib/todo-owner-needs";
 import { pendingWork, usePendingWorkSessions } from "../sidebar-pending-sessions";
 
-export function useOverviewCounts() {
-  return { badge: useOverviewActions()?.count ?? 0 };
-}
-
 /** Home has the projection already. On other routes defer even its code until the first messages. */
 export function useOverviewActions(projection?: typeof import("./overview-actions")) {
   const lazy = pendingWork.useModule(!projection);
@@ -23,8 +19,7 @@ export function useOverviewActions(projection?: typeof import("./overview-action
   const pending = usePendingWorkSessions(source?.manager, !!source?.missing);
   const todos = useScopedTodos();
   const interactions = useScopedInteractions();
-  const answers = useStore((s) => s.answered);
-  const mutes = useStore((s) => s.mutes);
+  const [answers, mutes] = useStore((s) => [s.answered, s.mutes] as const);
   const now = useTodoMinute();
   return useMemo(() => source?.project(todos, interactions, answers, mutes, now, pending),
     [source, todos, interactions, answers, mutes, now, pending]);

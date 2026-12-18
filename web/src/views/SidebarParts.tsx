@@ -24,7 +24,7 @@ import { NavPageIcon } from "./extensions/NavPageIcon";
 import { href, inWorkView, navigate, parse, type Route } from "../lib/router";
 import { scoped, useScope } from "../lib/current-assistant";
 import { useChosenManager, useShownManager } from "../lib/manager-choice";
-import { useOverviewCounts as useScopedCounts } from "./overview/use-overview-actions";
+import { useOverviewActions as useScopedCounts } from "./overview/use-overview-actions";
 import { useOwnerNeeds, useTodoRead } from "../lib/todo-owner-needs";
 import { PERSONAL_TODOS_PAGE, useTodosSplit } from "../lib/todos-split";
 import { runtimeIdentity } from "../lib/runtime-list";
@@ -236,7 +236,7 @@ export function useNavPages() {
   useModuleStates();
   const all = buildSidebarPages({
     modules: enabledNavItems(), extensionPages, shown, colored, split, todosSupported, messagesHome, stars, board, artifactsEnabled,
-    homeBadge: counts.badge, inbox, todosBadge, reviewsUnread, online, total,
+    homeBadge: counts?.count, inbox, todosBadge, reviewsUnread, online, total,
   });
 
   // as arranged in Settings › General › Sidebar pages: the list, and the pages that wait under More (docs/web/web.md "The sidebar's pages")
