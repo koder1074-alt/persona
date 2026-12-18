@@ -20,8 +20,9 @@ import { OVERVIEW_FOLLOW_ALL } from "../overview-header-placements";
 import { Rule } from "./MorningParts";
 import type { useOverviewActions } from "./use-overview-actions";
 
-function cardDestination(ix: Interaction, assistant: AssistantInfo | null): Route {
-  const target = requestRoute(ix);
+function cardDestination(ix: Interaction, assistant: AssistantInfo | null, standalone: boolean): Route {
+  // A plain child URL redirects to its parent. Open the issuer directly when that parent is hidden.
+  const target: Route = standalone ? { name: "session", mid: ix.machine_id, sid: ix.session_id } : requestRoute(ix);
   if (target.name !== "session") return target;
   const { mid, sid } = target;
   const row = cardSessionRow(mid, sid);
@@ -31,7 +32,7 @@ function cardDestination(ix: Interaction, assistant: AssistantInfo | null): Rout
   const page = mid === ix.machine_id && sid === ix.session_id && readMemoryPage(feedCacheScope(), mid, sid);
   const items = page && sameManager(page.manager, ix.manager) ? page.items : [];
   const at = ix.kind === "permission" ? permissionContext(ix, items)?.sourceItemId : decisionSource(ix, items, false);
-  if (to.name === "session") return { ...to, view: "chat", at };
+  if (to.name === "session") return { ...to, view: "chat", at, standalone: standalone || undefined };
   return to.name === "persona" || to.name === "track" ? { ...to, at } : to;
 }
 
@@ -106,7 +107,7 @@ export default function OverviewRequests({ overview, showFollowAll, children }: 
             : preview(realInteractionTitle(ix.session_title) || fallback) || detail || interactionTitle(ix);
           return (
             <RequestLine key={ix.id} title={title} detail={detail} action={cardAction(ix, session, readOnly)}
-              card={ix} to={cardDestination(ix, own)} />
+              card={ix} to={cardDestination(ix, own, overview.standaloneCards.has(ix.id))} />
           );
         })}
         {dialogs.map((s) => (

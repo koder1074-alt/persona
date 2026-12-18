@@ -32,9 +32,13 @@ const attentionRead = "/api/v1/inbox?sources=all&folded=omit&since=0";
 const renderSidebar = (route: Route) => root.render(<sidebar.Sidebar route={route} onSearch={() => {}} onNewAgent={() => {}} />);
 async function openColdApp(path: string) {
   history.replaceState(null, "", path);
+  store.getState().loaded = false; // the assistant and its first messages are still on the way
+  await renderApp();
+}
+
+async function renderApp() {
   const { setToken } = await import("../lib/api");
   setToken("jd_example_first");
-  store.getState().loaded = false; // the assistant and its first messages are still on the way
   vi.spyOn(store, "connect").mockImplementation(() => {});
   const { App } = await import("../App");
   await act(async () => root.render(<App />));
@@ -276,6 +280,46 @@ describe("Overview action list and navigation badge", () => {
     state.answered = { time: { ix: question, resolution: {}, at: Date.now() } };
     await draw();
     expectActions(0);
+  });
+
+  it("opens a visible child's card on its own when the parent is hidden and folds it again when visible", async () => {
+    const parent = { ...agent, title: "Hidden parent title", hidden_by_directory: true };
+    const child = { ...agent, machine_id: "box", session_id: "child", title: "Museum visit",
+      folded_under: parent.session_id, folded_under_machine_id: parent.machine_id };
+    const question = { id: "visit", kind: "question", machine_id: child.machine_id, session_id: child.session_id,
+      folded_under: child.folded_under, folded_under_machine_id: child.folded_under_machine_id,
+      questions: [{ question: "Morning or afternoon?" }] };
+    const earlier = { ...question, id: "earlier", questions: [{ question: "Which day?" }] };
+    const state = store.getState();
+    Object.assign(state, { sessions: { mac: [parent], box: [child] }, interactions: [earlier, question] });
+    await draw();
+    expectActions(2);
+    expect(request("visit").textContent).toContain("Museum visit");
+    expect(host.textContent).not.toContain(parent.title);
+    act(() => request("visit").click());
+    expect(location.pathname + location.search).toBe("/s/box/child?view=chat&standalone=1");
+    expect(history.state.card).toBe("visit");
+
+    await renderApp();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flush();
+    expect(location.pathname).toBe("/s/box/child");
+    expect(host.querySelector("[data-card]")?.getAttribute("data-card")).toBe("visit");
+    expect(host.textContent).not.toContain(parent.title);
+
+    state.sessions = { mac: [agent], box: [child] };
+    await draw();
+    expectActions(2);
+    expect(request("visit").getAttribute("href")).toBe("/s/mac/waiting?view=chat");
+    act(() => request("visit").click());
+    expect(history.state.card).toBe("visit");
+
+    state.sessions = { mac: [agent], box: [{ ...child, hidden_by_directory: true }] };
+    await draw();
+    expectActions(1);
+    expect(request("visit")).toBeNull();
+    expect(host.textContent).not.toContain("Morning or afternoon?");
+    expect(request("terminal").getAttribute("href")).toBe("/s/mac/waiting?view=term");
   });
 
   it("opens the correct parent, standalone request or terminal without exposing private content or offering blocked actions", async () => {

@@ -46,35 +46,46 @@ export function overviewActions(
   mutes: State["mutes"], now: number, terminals?: ReadonlySet<string>,
 ) {
   const lookup = makeSessionLookup(sessions);
+  const sessionFor = (ix: Interaction, mid = ix.machine_id, sid = ix.session_id) => {
+    const row = lookup(mid, sid) ?? cardSessionRow(mid, sid);
+    return row && sameManager(row.manager, ix.manager) ? row : undefined;
+  };
   const occupied = new Set<string>();
   const byId = new Map<string, Interaction>();
+  const standaloneCards = new Set<string>();
   for (const ix of interactions) {
     if (ix.mirror_of) continue;
+    // Apply directory visibility to the issuing session before folding. A hidden child
+    // must not claim a visible parent's independent terminal wait.
+    const issuer = sessionFor(ix);
+    if (issuer?.hidden_by_directory) continue;
     // Even a held or queued card should not appear again as an uncarded wait.
     occupied.add(homeKey(ix));
     occupied.add(agentKey(ix));
     if (!ix.id || notYetTheUsers(ix) || !needsAnswer(ix)) continue;
     const machine_id = requestHomeMachine(ix);
     const session_id = requestHome(ix);
-    const home = lookup(machine_id, session_id) ?? cardSessionRow(machine_id, session_id);
-    const own = home && sameManager(home.manager, ix.manager) ? home : undefined;
-    if (own?.hidden_by_directory || isMuted({ machine_id, session_id, space_name: own?.space_name }, mutes)) continue;
-    const source = cardSessionRow(ix.machine_id, ix.session_id);
-    if (source && sameManager(source.manager, ix.manager) && isMuted(source, mutes)) continue;
+    const home = sessionFor(ix, machine_id, session_id);
+    if (isMuted(home ?? { machine_id, session_id }, mutes) || isMuted(issuer ?? ix, mutes)) continue;
+    if (home?.hidden_by_directory) standaloneCards.add(ix.id);
     byId.set(ix.id, ix);
   }
   const cards = [...byId.values()];
-  const waiting = answeredSessions(sessions, cards, answered);
+  // A recent answer also folds into the parent's row. Ignore hidden children here too.
+  const visibleAnswers = Object.fromEntries(Object.entries(answered).filter(
+    ([, { ix }]) => !ix.folded_under || !sessionFor(ix)?.hidden_by_directory,
+  ));
+  const waiting = answeredSessions(sessions, cards, visibleAnswers);
   const dialogs = waiting.filter((s, index) => {
     // A locally answered copy overrides even a stale counted view until the next session update.
-    if (s !== sessions[index] || !runtimeNeedsYou(s) || s.quiet || isMuted(s, mutes)) return false;
+    if (s.hidden_by_directory || s !== sessions[index] || !runtimeNeedsYou(s) || s.quiet || isMuted(s, mutes)) return false;
     if (s.view?.reason?.kind === "cards" || occupied.has(agentKey(s)) || occupied.has(homeKey(s))) return false;
     return !terminals || terminals.has(agentKey(s));
   });
   // The agent_asks evidence belongs to the live card itself, never a second decision row.
   const decisions = homeNeedsYouDecisions(todos);
   const { current, recheck } = partitionDecisionTodos(decisions, now);
-  return { cards, dialogs, current, recheck, count: cards.length + dialogs.length + current.length };
+  return { cards, standaloneCards, dialogs, current, recheck, count: cards.length + dialogs.length + current.length };
 }
 
 export function missingWaits(page: Session[], terminals?: ReadonlySet<string>) {

@@ -42,6 +42,21 @@ describe("Overview owner actions", () => {
     expect(overviewActions([], [], listedAgents([waiting]), {}, mutes, now).dialogs).toHaveLength(1);
   });
 
+  it("checks the source directory before a folded card can occupy its parent's independent wait", () => {
+    const child = { ...waiting, session_id: "child", folded_under: waiting.session_id, space_name: "Crafts" };
+    const ask = { ...card, session_id: child.session_id, folded_under: child.folded_under };
+    const hidden = { ...child, hidden_by_directory: true };
+    const rows = overviewActions([], [ask], [waiting, hidden], {}, mutes, now);
+    expect(rows.cards).toEqual([]);
+    expect(rows.dialogs).toEqual([waiting]);
+    const answered = { [ask.id]: { ix: ask, at: now, resolution: {} } };
+    expect(overviewActions([], [], [waiting, hidden], answered, mutes, now).dialogs).toEqual([waiting]);
+    const parent = { ...waiting, hidden_by_directory: true };
+    expect(overviewActions([], [ask, ask], [parent, child], {}, mutes, now).cards).toEqual([ask]);
+    expect(overviewActions([], [ask], [parent, child], {}, { sessions: [], spaces: ["studio/Crafts"] }, now).count).toBe(0);
+    expect(overviewActions([], [ask], [waiting, { ...hidden, manager: "other" }], {}, mutes, now).cards).toEqual([ask]);
+  });
+
   it("respects a muted home or space and keeps a quiet task's owner card once", () => {
     const child = { ...card, session_id: "child", folded_under: "s3" };
     const home = { ...waiting, space_name: "Crafts" };
