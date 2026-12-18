@@ -20,22 +20,31 @@ import { OVERVIEW_FOLLOW_ALL } from "../overview-header-placements";
 import { Rule } from "./MorningParts";
 import type { useOverviewActions } from "./use-overview-actions";
 
-// cardSessionRow can return the assistant's conversation even when the agent list is empty.
-// An unstamped conversation belongs to that assistant, including during a manager switch.
-function requestSession(ix: Interaction, assistant: AssistantInfo | null, mid = ix.machine_id, sid = ix.session_id) {
-  const row = cardSessionRow(mid, sid);
-  if (!row) return;
-  const manager = row.manager ?? (assistant?.manager && assistant.conversations.includes(row) ? assistant.manager : undefined);
-  return sameManager(manager, ix.manager) ? row : undefined;
+function resolvedSession(
+  ix: Pick<Interaction, "machine_id" | "session_id" | "manager">,
+  sessions: Session[],
+  assistant: AssistantInfo | null,
+) {
+  const fromOverview = sessions.find((candidate) => candidate.machine_id === ix.machine_id
+    && candidate.session_id === ix.session_id && sameManager(candidate.manager, ix.manager));
+  if (fromOverview) return fromOverview;
+  const hinted = cardSessionRow(ix.machine_id, ix.session_id);
+  // Unstamped assistant conversations belong to their assistant record; an explicitly stamped
+  // foreign manager must not leak its privacy state to this interaction.
+  if (!hinted) return undefined;
+  if (hinted.manager) return sameManager(hinted.manager, ix.manager) ? hinted : undefined;
+  if (assistant?.manager && assistant.conversations.includes(hinted) && !sameManager(assistant.manager, ix.manager)) return undefined;
+  return hinted;
 }
 
-function cardDestination(ix: Interaction, assistant: AssistantInfo | null, standalone: boolean): Route {
+function cardDestination(ix: Interaction, assistant: AssistantInfo | null, standalone: boolean, sessions: Session[]): Route {
   // A plain child URL redirects to its parent. Open the issuer directly when that parent is hidden.
   const target: Route = standalone ? { name: "session", mid: ix.machine_id, sid: ix.session_id } : requestRoute(ix);
   if (target.name !== "session") return target;
   const { mid, sid } = target;
   const own = assistant && sameManager(assistant.manager, ix.manager) ? assistant : null;
-  const to = conversationRoute(mid, sid, {}, own, requestSession(ix, assistant, mid, sid));
+  const row = resolvedSession({ machine_id: mid, session_id: sid, manager: ix.manager }, sessions, assistant);
+  const to = conversationRoute(mid, sid, {}, own, row);
   // A transcript item belongs only to the exact session that issued the request. Never put a
   // child's message id in the parent's URL or load transcripts just to populate Overview.
   const page = mid === ix.machine_id && sid === ix.session_id && readMemoryPage(feedCacheScope(), mid, sid);
@@ -93,6 +102,9 @@ export default function OverviewRequests({ overview, showFollowAll, children }: 
   children: React.ReactNode;
 }) {
   const { cards, dialogs, todos, current, count, loading, error, retry } = overview;
+  // Bump on mutable card-row hints as well as immutable state. This selector changes whenever an
+  // exact/off-page lookup resolves privacy metadata that the pending-work projection did not carry.
+  useStore((s) => s.cardRowVersion);
   const sources = useStore((s) => ({ assistant: s.assistant, sessions: s.sessions, sessionSummaries: s.sessionSummaries }));
   const { assistant } = sources;
   const readOnly = useStore((s) => s.readOnlySession);
@@ -106,7 +118,7 @@ export default function OverviewRequests({ overview, showFollowAll, children }: 
       />
       <div className="flex flex-col gap-1.5">
         {cards.map((ix) => {
-          const session = requestSession(ix, assistant);
+          const session = resolvedSession(ix, overview.actionSessions, assistant);
           const { isolated } = interactionTitleSources(ix, { ...sources, session });
           // Only preview question text. Permission summaries and even the generic ask line can be shell input.
           const detail = !isolated && ix.kind === "question" ? preview(ix.questions?.[0]?.question) : undefined;
@@ -115,13 +127,13 @@ export default function OverviewRequests({ overview, showFollowAll, children }: 
               || detail || interactionTitle(ix);
           return (
             <RequestLine key={ix.id} title={title} detail={detail} action={cardAction(ix, session, readOnly)}
-              card={ix} to={cardDestination(ix, assistant, overview.standaloneCards.has(ix.id))} />
+              card={ix} to={cardDestination(ix, assistant, overview.standaloneCards.has(ix.id), overview.actionSessions)} />
           );
         })}
         {dialogs.map((s) => (
           <RequestLine
             key={agentKey(s)}
-            title={(!interactionTitleSources(s, sources).isolated && preview(s.title)) || t("home.session")}
+            title={(!interactionTitleSources(s, { ...sources, session: s }).isolated && preview(s.title)) || t("home.session")}
             detail={t("lib-state-labels.terminal_dialog")}
             action={sessionCan(s, "terminal") ? t("overview-morning.open_terminal") : t("overview-morning.open_session")}
             to={{ name: "session", mid: s.machine_id, sid: s.session_id, view: sessionCan(s, "terminal") ? "term" : "chat" }}

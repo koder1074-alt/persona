@@ -427,6 +427,40 @@ describe("Overview action list and navigation badge", () => {
     expect(link("/s/mac/notes?view=term")).toBeTruthy();
   });
 
+  it("uses off-page pending-work rows before rendering private titles", async () => {
+    const card = {
+      id: "offpage-health", machine_id: "mac", session_id: "health-offpage", kind: "question" as const,
+      session_title: "Violet off-page title", questions: [{ question: "Violet off-page question?" }],
+    };
+    const pendingRow: Session = {
+      ...agent,
+      assistant: true,
+      session_id: "health-offpage",
+      title: "Violet pending health title",
+      space: "health",
+      cwd: "/sample/.persona/health",
+    };
+    const api = vi.spyOn(await import("../lib/api"), "api");
+    api.mockImplementation(async (path: string) => {
+      if (path.startsWith("/sessions?")) {
+        return { sessions: [pendingRow], has_more: false, next_cursor: undefined, revision: "pending-1", total: 1 };
+      }
+      return { tasks: [], items: [], machines: [], sessions: [], revision: "empty", has_more: false };
+    });
+    Object.assign(store.getState(), {
+      features: ["sessions_list", "sessions_page_counts"],
+      sessions: { mac: [agent] },
+      sessionSummaries: [agent],
+      interactions: [card],
+    });
+    await draw();
+
+    expectActions(1);
+    expect(request(card.id).textContent).toContain("Private request");
+    expect(host.innerHTML).not.toMatch(/violet/i);
+    expect(request(card.id).getAttribute("href")).toBe("/tracks/health/health-offpage");
+  });
+
   it("waits for first messages and skips pagination for a complete index with standalone cards", async () => {
     const { currentCountsHub } = await import("../lib/counts-view");
     const home = { id: "home", name: "Home", online: true, counts_view: true, inbox_unread_needs_you: 0 };

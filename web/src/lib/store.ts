@@ -163,6 +163,8 @@ export interface State {
   todoGone: Record<string, true>;
   todosError: string | null;
   spacesSupported: boolean;
+  /** Revision of card-only session hints that are not part of the immutable state snapshots. */
+  cardRowVersion: number;
 }
 
 function currentAssistantSnapshot(page: string) {
@@ -201,6 +203,7 @@ function emptyTodoRead(supported = true, loaded = false) {
     todoGone: {},
     todosError: null,
     spacesSupported: supported,
+  cardRowVersion: 0,
   };
 }
 
@@ -569,7 +572,10 @@ function cardRowsChanged(upsert: Session[], remove: string[]) {
     if (known?.fresh) cardRows.set(id, { ...known, fresh: false });
     if (known?.fresh || cardInFlight.has(id)) moved(id);
   }
-  if (changed) lookUpCardSessions(true);
+  if (changed) {
+    set({ cardRowVersion: state.cardRowVersion + 1 });
+    lookUpCardSessions(true);
+  }
 }
 
 function forgetCardRows(stale: boolean) {
@@ -630,7 +636,6 @@ async function lookUpCardSession(id: string, mid: string, sid: string) {
     cardRetries.delete(id);
     if (row) {
       rememberSessionRow(row);
-      notify(); // what reads the card's row (can it be answered, is its folder hidden) reads it again
     }
   } catch {
     if (!current()) return;
@@ -657,6 +662,9 @@ export function rememberSessionRow(row: Session) {
   if (!availableConversation(row)) return;
   const id = runtimeIdentity(row);
   rememberLatest(rowHints, id, row, ROW_HINT_LIMIT);
+  // rowHints is mutable and may not change any State snapshot. Revise the selector so Overview
+  // privacy resolution can observe metadata that arrived through an exact or off-page lookup.
+  set({ cardRowVersion: state.cardRowVersion + 1 });
   if (!state.features.includes(SESSIONS_LOOKUP_FEATURE) && typeof row.waiting !== "boolean") applyCompleteSessions([row]);
 }
 
@@ -3125,6 +3133,7 @@ export function reset() {
     readOnlySession: isTemporaryViewSession(),
     readOnlyExpiresAt: "",
     sandboxOrigin: "",
+    cardRowVersion: 0,
     conn: "connecting",
     link: { ...NO_LINK, networkUp: networkUp() },
   });

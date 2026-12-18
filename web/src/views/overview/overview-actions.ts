@@ -44,8 +44,11 @@ export function terminalKeys(count?: CountsViewCount) {
 export function overviewActions(
   todos: Todo[], interactions: Interaction[], sessions: Session[], answered: State["answered"],
   mutes: State["mutes"], now: number, terminals?: ReadonlySet<string>,
+  resolvedSessions: readonly Session[] = [],
 ) {
-  const lookup = makeSessionLookup(sessions);
+  // Pending-work rows are read separately from the bounded Agent page. Keep display/count filtering
+  // on `sessions`, but let privacy and routing resolve off-page metadata from the raw pending read.
+  const lookup = makeSessionLookup([...sessions, ...resolvedSessions]);
   const sessionFor = (ix: Interaction, mid = ix.machine_id, sid = ix.session_id) => {
     const row = lookup(mid, sid) ?? cardSessionRow(mid, sid);
     return row && sameManager(row.manager, ix.manager) ? row : undefined;
@@ -85,7 +88,8 @@ export function overviewActions(
   // The agent_asks evidence belongs to the live card itself, never a second decision row.
   const decisions = homeNeedsYouDecisions(todos);
   const { current, recheck } = partitionDecisionTodos(decisions, now);
-  return { cards, standaloneCards, dialogs, current, recheck, count: cards.length + dialogs.length + current.length };
+  const actionSessions = [...sessions, ...resolvedSessions];
+  return { cards, standaloneCards, dialogs, current, recheck, actionSessions, count: cards.length + dialogs.length + current.length };
 }
 
 export function missingWaits(page: Session[], terminals?: ReadonlySet<string>) {
@@ -107,8 +111,9 @@ export function overviewSource(scope: Scope, rows: Session[], whole: boolean, co
       pending?: Snapshot) {
       const answered = scope.several
         ? Object.fromEntries(Object.entries(answers).filter(([, a]) => scope.has(a.ix.manager))) : answers;
-      const waits = pending?.loaded ? listedAgents(scoped(pending.sessions, scope), cards, mutes) : page;
-      const items = overviewActions(todos, cards, waits, answered, mutes, now, terminals);
+      const pendingRows = pending?.loaded ? scoped(pending.sessions, scope) : [];
+      const waits = pending?.loaded ? listedAgents(pendingRows, cards, mutes) : page;
+      const items = overviewActions(todos, cards, waits, answered, mutes, now, terminals, pendingRows);
       return { ...items, todos, sessions: page, now, loading: missing && !pending?.loaded, error: pending?.error === true, retry: pending?.retry ?? (() => {}) };
     },
   };

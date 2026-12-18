@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { countsCardID, countsRowKey } from "../../lib/counts-wire";
 import { listedAgents } from "../../lib/sessions";
 import type { Interaction, Session } from "../../lib/types";
-import { missingWaits, overviewActions, terminalKeys } from "./overview-actions";
+import { missingWaits, overviewActions, overviewSource, terminalKeys } from "./overview-actions";
 
 const waiting: Session = { machine_id: "studio", session_id: "s3", title: "Print preview", cwd: "", status: "blocked", state: "needs_you" };
 const card: Interaction = { id: "ix-a", machine_id: "studio", session_id: "s3", kind: "permission" };
@@ -10,6 +10,33 @@ const mutes = { sessions: [], spaces: [] };
 const now = Date.now();
 
 describe("Overview owner actions", () => {
+  it("carries off-page pending-work rows for privacy and routing without changing the visible agent page", () => {
+    const offPageHealth: Session = {
+      ...waiting,
+      session_id: "health-off-page",
+      title: "Violet health notes",
+      space: "health",
+      cwd: "/sample/.persona/health",
+    };
+    const isolatedCard: Interaction = {
+      ...card,
+      id: "health-card",
+      session_id: offPageHealth.session_id,
+      session_title: "Violet health question",
+      questions: [{ question: "Violet private question" }],
+    };
+    const source = overviewSource({ several: false, id: "default", manager: null, has: () => true }, [], false);
+    const projected = source.project(
+      [], [isolatedCard], {}, mutes, now,
+      { sessions: [offPageHealth], loaded: true, error: false, retry: () => {} },
+    );
+
+    expect(projected.cards).toEqual([isolatedCard]);
+    expect(projected.actionSessions).toContain(offPageHealth);
+    const direct = overviewActions([], [isolatedCard], [], {}, mutes, now, undefined, [offPageHealth]);
+    expect(direct.actionSessions).toContain(offPageHealth);
+  });
+
   it("keeps only uncarded agent keys from a complete mixed index and pages only for missing waits", () => {
     const keys = [
       { id: countsRowKey("agent:studio/s3") },
