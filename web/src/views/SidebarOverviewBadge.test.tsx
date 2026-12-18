@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Overview and Inbox badges say what they count in their tooltip and to a screen reader in every shipped language.
-import { act } from "react";
+import { act, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
@@ -104,15 +104,15 @@ afterEach(async () => {
 
 describe("sidebar count explanations", () => {
   it.each([
-    { lang: "en", page: "Overview", said: "1 agent needs you" },
-    { lang: "zh-Hans", page: "总览", said: "有 1 个 Agent 需要你处理" },
-    { lang: "ja", page: "概要", said: "あなたの対応が必要なエージェント 1件" },
+    { lang: "en", page: "Overview", said: "1 item needs your attention" },
+    { lang: "zh-Hans", page: "总览", said: "有 1 件事等你处理" },
+    { lang: "ja", page: "概要", said: "対応が必要な項目 1 件" },
   ] as const)("explains Overview and Inbox in $lang", async ({ lang, page, said }) => {
     const { initI18n, t } = i18n;
     await initI18n(lang);
     expect(t("sidebar.home_badge_title", { count: 1 })).toBe(said);
     act(() => renderSidebar({ name: "home" }));
-    await flush();
+    await act(async () => { await vi.dynamicImportSettled(); });
 
     // the page list's row: the count at its end in the attention tone (the digit hidden from a screen reader), its words
     // in the tooltip and, unseen, after the page's name, so the row is spoken as the name and what the count means
@@ -212,5 +212,180 @@ describe("the Inbox baseline and badge on first paint", () => {
     act(() => managerChoice.chooseManager(work.id));
     expect(link("/inbox").title).toBe(badgeTitle(1));
     expect(inboxPaths).toEqual([]);
+  });
+});
+
+describe("Overview action list and navigation badge", () => {
+  const request = (id: string) => host.querySelector<HTMLAnchorElement>(`[data-overview-request="${id}"]`)!;
+  const expectActions = (count: number) => {
+    expect(host.querySelectorAll("[data-overview-request], [data-decision-freshness=current]")).toHaveLength(count);
+    if (count) {
+      expect(host.querySelector("h1")?.textContent).toContain(i18n.t("overview-morning.needs", { count }));
+      expect(link("/overview").getAttribute("aria-label")).toContain(i18n.t("sidebar.home_badge_title", { count }));
+    } else {
+      expect(host.querySelector("[data-overview-needs-you]")).toBeNull();
+      expect(link("/overview").getAttribute("aria-label")).toBe(i18n.t("sidebar.nav_home"));
+    }
+  };
+  async function draw() {
+    await i18n.initI18n("en");
+    const { Home } = await import("./Home");
+    await act(async () => root.render(<><DrawerPages /><Home onToggleSidebar={() => {}} /></>));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flush();
+  }
+
+  it("opens each card in the same chat, targets a known message, and drops closed rows immediately", async () => {
+    const cache = await import("../lib/feed-cache");
+    vi.spyOn(cache, "readMemoryPage").mockImplementation((_, machineID, sessionID) => ({
+      machineID, sessionID, hasMore: false, items: [
+        { id: "source", role: "assistant", kind: "text", seq: 1, text: "Choose a time" },
+        { id: "ask", role: "assistant", kind: "tool_use", seq: 2, tool_use_id: "time" },
+      ],
+    }));
+    const question = { id: "time", machine_id: "mac", session_id: "waiting", kind: "question" as const,
+      tool_use_id: "time", questions: [{ question: "Morning or afternoon?" }] };
+    const permission = { id: "print", machine_id: "mac", session_id: "waiting", kind: "permission" as const,
+      tool_input: { command: "synthetic-command --file /sample/private" } };
+    const state = store.getState();
+    Object.assign(state, {
+      interactions: [question, permission, question, { ...permission, id: "mirror", mirror_of: "print" }],
+      todos: [
+        { id: "linked", title: "Linked task", created_at: at, due_at: new Date().toISOString(), agents: [{ machine_id: "mac", session_id: "waiting" }] },
+        { id: "other", title: "Send a postcard", created_at: at, due_at: new Date().toISOString() },
+      ],
+    });
+    await draw();
+    expectActions(2);
+    expect(host.querySelector("h1")?.textContent).toContain("1 to follow up");
+    expect(request("time").textContent).toContain("Answer question");
+    expect(request("time").textContent).toContain("Morning or afternoon?");
+    expect(request("print").textContent).toContain("Review permission");
+    expect(host.textContent).not.toContain("synthetic-command");
+    for (const id of ["time", "print"]) {
+      act(() => request(id).click());
+      expect(location.pathname).toBe("/s/mac/waiting");
+      expect(new URL(location.href).searchParams.get("at")).toBe(id === "time" ? "source" : null);
+      expect(history.state.card).toBe(id);
+    }
+    state.interactions = [question];
+    await draw();
+    expectActions(1);
+    expect(request("print")).toBeNull();
+    state.interactions = [];
+    state.answered = { time: { ix: question, resolution: {}, at: Date.now() } };
+    await draw();
+    expectActions(0);
+  });
+
+  it("opens the correct parent, standalone request or terminal without exposing private content or offering blocked actions", async () => {
+    const child = { id: "child", machine_id: "worker", session_id: "sub", folded_under: "parent",
+      folded_under_machine_id: "desk", kind: "screen", terminal_only: true, session_title: "Print layout", screen: "raw screen" };
+    Object.assign(store.getState(), {
+      interactions: [child, { id: "script", machine_id: "mac", session_id: "", kind: "plan", plan: "raw plan" },
+        { ...child, id: "private", private: true, session_title: "hidden title", context_view: { fallback: "hidden data" } },
+        { ...child, id: "path", session_title: "Open /sample/secret", kind: "question", questions: [{ question: "password=sample-secret" }] }],
+    });
+    await draw();
+    expectActions(5);
+    expect(request("child").getAttribute("href")).toBe("/s/desk/parent?view=chat");
+    expect(request("child").textContent).toContain("View request");
+    expect(request("script").getAttribute("href")).toBe("/requests/script");
+    expect(request("script").textContent).toContain("View plan");
+    expect(request("private").textContent).toContain("Private request");
+    expect(request("terminal").getAttribute("href")).toBe("/s/mac/waiting?view=term");
+    expect(host.innerHTML).not.toMatch(/raw screen|raw plan|hidden title|hidden data|sample.secret/);
+    expect(host.querySelector('[data-overview-needs-you] a[href="/persona"]')).toBeNull();
+  });
+
+  it("waits for first messages and skips pagination for a complete index with standalone cards", async () => {
+    const { currentCountsHub } = await import("../lib/counts-view");
+    const home = { id: "home", name: "Home", online: true, counts_view: true, inbox_unread_needs_you: 0 };
+    managers.watchRoster();
+    await managers.initialRosterRead();
+    managers.setRoster({ default: home.id, managers: [home] });
+    const count = { n: 2, keys: [{ id: "agent:mac/waiting" }, { id: "card:script", cards: ["script"] }] };
+    Object.assign(store.getState(), { sessions: {}, sessionSummaries: [agent], features: ["sessions_list", "counts_view"],
+      interactions: [{ id: "script", machine_id: "mac", session_id: "", kind: "question" }],
+      countsViews: { [currentCountsHub()]: { home: { counts: { agents_needs_you: count } } } },
+    });
+    const api = vi.spyOn(await import("../lib/api"), "api");
+    gate.openFirstScreenGateForRoute({ name: "persona" });
+    await act(async () => root.render(<DrawerPages />));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(link("/overview").getAttribute("aria-label")).toBe(i18n.t("sidebar.nav_home"));
+    await act(async () => gate.openFirstScreenGate());
+    await draw();
+    expectActions(2);
+    expect(api.mock.calls.some(([path]) => path.startsWith("/sessions?"))).toBe(false);
+  });
+
+  it("redraws memoized sidebar rows when the module arrives before the first work page", async () => {
+    const { usePendingWorkSessions } = await import("./sidebar-pending-sessions");
+    const { sidebarPending } = await import("./sidebar-pending");
+    const card = { id: "print", machine_id: "mac", session_id: "print", kind: "question" } as const;
+    const serve = fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      new URL(String(input), "http://localhost").pathname.endsWith("/sessions")
+        ? new Promise<Response>(() => {}) : serve(input, init));
+    function Pending() {
+      const { sessions, loaded } = usePendingWorkSessions(undefined);
+      const rows = useMemo(() => sidebarPending(sessions, [card], {}), [sessions]);
+      return <div>{loaded ? "loaded" : "loading"} {rows.length}</div>;
+    }
+    gate.openFirstScreenGateForRoute({ name: "persona" });
+    act(() => root.render(<Pending />));
+    expect(host.textContent).toBe("loading 0");
+    await act(async () => gate.openFirstScreenGate());
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(host.textContent).toBe("loading 1");
+  });
+
+  it("shares the filtered cursor read, isolates assistants, and aborts on the last unmount", async () => {
+    const home = { id: "home", name: "Home", online: true, inbox_unread_needs_you: 0 };
+    const work = { id: "work", name: "Work", online: true, inbox_unread_needs_you: 0 };
+    managers.watchRoster();
+    await managers.initialRosterRead();
+    managers.setRoster({ default: home.id, managers: [home, work] });
+    Object.assign(store.getState(), { sessions: {}, features: ["sessions_list"], interactions: [
+      { id: "home-card", manager: "home", machine_id: "mac", session_id: "", kind: "question" },
+      { id: "work-card", manager: "work", machine_id: "mac", session_id: "", kind: "plan" },
+    ] });
+    const reads: URLSearchParams[] = [];
+    const api = vi.spyOn(await import("../lib/api"), "api");
+    const serve = fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), "http://localhost");
+      if (!url.pathname.endsWith("/sessions")) return serve(input, init);
+      const q = url.searchParams;
+      reads.push(q);
+      const manager = q.get("manager");
+      if (manager === work.id) return new Promise<Response>(() => {});
+      const older = !!q.get("cursor");
+      const row = { ...agent, manager, session_id: older ? "older" : "first", title: older ? "Old print preview" : "First preview" };
+      return Promise.resolve(Response.json({ sessions: [row], has_more: !older, next_cursor: "older", revision: "1" }));
+    });
+    await draw();
+    expectActions(3);
+    expect(request("work-card")).toBeNull();
+    expect(host.textContent).toContain("Old print preview");
+    expect(reads.map((q) => q.get("cursor"))).toEqual([null, "older"]);
+    for (const q of reads) {
+      expect(Object.fromEntries(q)).toMatchObject({ manager: "home", scope: "work", state: "needs_you", summary: "1", limit: "50" });
+    }
+    await act(async () => managerChoice.chooseManager(work.id));
+    expectActions(1);
+    expect(request("home-card")).toBeNull();
+    expect(host.textContent).not.toContain("Old print preview");
+    expect(reads.map((q) => q.get("manager"))).toEqual(["home", "home", "work"]);
+    // The transport detaches a completed fetch from its outer signal. Inspect the subscriptions' own signals.
+    const signals = api.mock.calls.filter(([path]) => path.startsWith("/sessions?")).map(([, init]) => init!.signal!);
+    expect(signals).toHaveLength(3);
+    expect(signals[0]).toBe(signals[1]);
+    expect(signals[0].aborted).toBe(true);
+    act(() => root.render(<DrawerPages />));
+    expect(signals[2].aborted).toBe(false);
+    act(() => root.render(null));
+    expect(signals[2].aborted).toBe(true);
   });
 });

@@ -1,0 +1,104 @@
+import { answeredSessions } from "../../lib/answered-lookup";
+import { notYetTheUsers } from "../../lib/attention-reads";
+import { requestHome, requestHomeMachine } from "../../lib/child-sessions";
+import { agentsNeedsYouCountState, currentCountsHub } from "../../lib/counts-view";
+import { scoped, type Scope } from "../../lib/current-assistant";
+import type { CountsViewCount } from "../../lib/counts-wire";
+import { homeKey } from "../../lib/folded-rows";
+import { needsAnswer } from "../../lib/format";
+import { homeNeedsYouDecisions, partitionDecisionTodos } from "../../lib/home-needs-you";
+import { sameManager } from "../../lib/manager-choice";
+import type { ManagerList } from "../../lib/managers";
+import { agentKey } from "../../lib/pins";
+import { runtimeNeedsYou } from "../../lib/runtime-list";
+import { isMuted } from "../../lib/session-actions";
+import { listedAgents } from "../../lib/sessions";
+import { cardSessionRow, type State } from "../../lib/store";
+import { makeSessionLookup, type Todo } from "../../lib/todos";
+import type { Interaction, Session } from "../../lib/types";
+import type { Snapshot } from "../pending-work-source";
+
+export function agentCount(s: State, roster: ManagerList | null, manager: string) {
+  const hub = currentCountsHub();
+  if (s.readOnlySession || typeof agentsNeedsYouCountState(s.countsViews, hub, s.features, roster, manager) !== "number") return;
+  return s.countsViews[hub]?.[manager]?.counts.agents_needs_you;
+}
+
+// Standalone card keys are valid alongside session keys. Only an uncarded Agent adds a wait.
+// When the view is incomplete, the pending work pages supply the missing rows.
+export function terminalKeys(count?: CountsViewCount) {
+  if (!count || count.more || count.n !== (count.keys?.length ?? 0)) return;
+  if (count.keys && !Array.isArray(count.keys)) return;
+  const waits = new Set<string>();
+  for (const row of count.keys ?? []) {
+    if (typeof row?.id !== "string") return;
+    if (row.id.startsWith("card:")) continue;
+    if (!row.id.startsWith("agent:") || (row.cards && !Array.isArray(row.cards))) return;
+    if (!row.cards?.length) waits.add(row.id.slice("agent:".length));
+  }
+  return waits;
+}
+
+/** One item per live request, uncarded terminal wait or current owner decision. The same request
+ *  can be visible in a conversation, several tasks and both of the manager's counts. */
+export function overviewActions(
+  todos: Todo[], interactions: Interaction[], sessions: Session[], answered: State["answered"],
+  mutes: State["mutes"], now: number, terminals?: ReadonlySet<string>,
+) {
+  const lookup = makeSessionLookup(sessions);
+  const occupied = new Set<string>();
+  const byId = new Map<string, Interaction>();
+  for (const ix of interactions) {
+    if (ix.mirror_of) continue;
+    // Even a held or queued card should not appear again as an uncarded wait.
+    occupied.add(homeKey(ix));
+    occupied.add(agentKey(ix));
+    if (!ix.id || notYetTheUsers(ix) || !needsAnswer(ix)) continue;
+    const machine_id = requestHomeMachine(ix);
+    const session_id = requestHome(ix);
+    const home = lookup(machine_id, session_id) ?? cardSessionRow(machine_id, session_id);
+    const own = home && sameManager(home.manager, ix.manager) ? home : undefined;
+    if (own?.hidden_by_directory || isMuted({ machine_id, session_id, space_name: own?.space_name }, mutes)) continue;
+    const source = cardSessionRow(ix.machine_id, ix.session_id);
+    if (source && sameManager(source.manager, ix.manager) && isMuted(source, mutes)) continue;
+    byId.set(ix.id, ix);
+  }
+  const cards = [...byId.values()];
+  const waiting = answeredSessions(sessions, cards, answered);
+  const dialogs = waiting.filter((s, index) => {
+    // A locally answered copy overrides even a stale counted view until the next session update.
+    if (s !== sessions[index] || !runtimeNeedsYou(s) || s.quiet || isMuted(s, mutes)) return false;
+    if (s.view?.reason?.kind === "cards" || occupied.has(agentKey(s)) || occupied.has(homeKey(s))) return false;
+    return !terminals || terminals.has(agentKey(s));
+  });
+  // The agent_asks evidence belongs to the live card itself, never a second decision row.
+  const decisions = homeNeedsYouDecisions(todos);
+  const { current, recheck } = partitionDecisionTodos(decisions, now);
+  return { cards, dialogs, current, recheck, count: cards.length + dialogs.length + current.length };
+}
+
+export function missingWaits(page: Session[], terminals?: ReadonlySet<string>) {
+  if (!terminals) return true;
+  const listed = new Set(page.map(agentKey));
+  return [...terminals].some((key) => !listed.has(key));
+}
+
+// A single assistant's inputs, including the page used for ordinary follow-ups. A filtered read
+// can replace the waiting rows, but it must never replace the regular task lookup.
+export function overviewSource(scope: Scope, rows: Session[], whole: boolean, count?: CountsViewCount) {
+  const page = scoped(rows, scope);
+  const terminals = terminalKeys(count);
+  const missing = !whole && missingWaits(page, terminals);
+  return {
+    missing,
+    manager: scope.several ? scope.id : undefined,
+    project(todos: Todo[], cards: Interaction[], answers: State["answered"], mutes: State["mutes"], now: number,
+      pending?: Snapshot) {
+      const answered = scope.several
+        ? Object.fromEntries(Object.entries(answers).filter(([, a]) => scope.has(a.ix.manager))) : answers;
+      const waits = pending?.loaded ? listedAgents(scoped(pending.sessions, scope), cards, mutes) : page;
+      const items = overviewActions(todos, cards, waits, answered, mutes, now, terminals);
+      return { ...items, todos, sessions: page, now, loading: missing && !pending?.loaded, error: pending?.error === true, retry: pending?.retry ?? (() => {}) };
+    },
+  };
+}

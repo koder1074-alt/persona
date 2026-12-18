@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { countsCardID, countsRowKey } from "../../lib/counts-wire";
+import { listedAgents } from "../../lib/sessions";
+import type { Interaction, Session } from "../../lib/types";
+import { missingWaits, overviewActions, terminalKeys } from "./overview-actions";
+
+const waiting: Session = { machine_id: "studio", session_id: "s3", title: "Print preview", cwd: "", status: "blocked", state: "needs_you" };
+const card: Interaction = { id: "ix-a", machine_id: "studio", session_id: "s3", kind: "permission" };
+const mutes = { sessions: [], spaces: [] };
+const now = Date.now();
+
+describe("Overview owner actions", () => {
+  it("keeps only uncarded agent keys from a complete mixed index and pages only for missing waits", () => {
+    const keys = [
+      { id: countsRowKey("agent:studio/s3") },
+      { id: countsRowKey("card:ix-a"), cards: [countsCardID("ix-a")] },
+      { id: countsRowKey("agent:studio/s4"), cards: [countsCardID("ix-b")] },
+    ];
+    const terminals = terminalKeys({ n: 3, keys });
+    expect(terminals).toEqual(new Set(["studio/s3"]));
+    expect(missingWaits([waiting], terminals)).toBe(false);
+    expect(missingWaits([], terminals)).toBe(true);
+    expect(missingWaits([], terminalKeys({ n: 0 }))).toBe(false);
+    expect(terminalKeys({ n: 4, keys, more: 1 })).toBeUndefined();
+    expect(terminalKeys({ n: 1, keys: [{ id: countsRowKey("unknown") }] })).toBeUndefined();
+    const rows = [waiting, { ...waiting, session_id: "s4" }];
+    expect(overviewActions([], [{ ...card, session_id: "" }], rows, {}, mutes, now, terminals).count).toBe(2);
+  });
+
+  it("removes held, queued and answered cards without turning a stale row into a terminal prompt", () => {
+    for (const ix of [
+      { ...card, delegating: true }, { ...card, kind: "question" as const, delegating: true },
+      { ...card, answer_delivery: "queued" as const }, { ...card, answer_delivery: "unconfirmed" as const },
+      { ...card, kind: "question" as const, question_source_unavailable: true },
+    ]) {
+      expect(overviewActions([], [ix], [waiting], {}, mutes, now).count).toBe(0);
+    }
+    const answered = { "ix-a": { ix: card, at: now, resolution: {} } };
+    expect(overviewActions([], [], [waiting], answered, mutes, now).count).toBe(0);
+    const stale = listedAgents([{ ...waiting, pending_interactions: 1 }], [card]);
+    expect(overviewActions([], [], stale, {}, mutes, now).count).toBe(0);
+    expect(overviewActions([], [], listedAgents([waiting]), {}, mutes, now).dialogs).toHaveLength(1);
+  });
+
+  it("respects a muted home or space and keeps a quiet task's owner card once", () => {
+    const child = { ...card, session_id: "child", folded_under: "s3" };
+    const home = { ...waiting, space_name: "Crafts" };
+    const muted = { spaces: ["studio/Crafts"], sessions: [] };
+    expect(overviewActions([], [child], [home], {}, muted, now).count).toBe(0);
+    expect(overviewActions([], [], [home], {}, muted, now).count).toBe(0);
+    expect(overviewActions([], [child, child], [{ ...home, quiet: true }], {}, mutes, now).count).toBe(1);
+    expect(overviewActions([], [], [{ ...home, quiet: true }], {}, mutes, now).count).toBe(0);
+  });
+});
