@@ -5,7 +5,7 @@ import { decisionSource } from "../../lib/decision-details";
 import { feedCacheScope, readMemoryPage } from "../../lib/feed-cache";
 import { interactionCanAnswer, sessionCan } from "../../lib/format";
 import { interactionTitle } from "../../lib/inbox";
-import { realInteractionTitle, resolveInteractionFallbackTitle } from "../../lib/interaction-title";
+import { interactionTitleSources, realInteractionTitle, resolveInteractionFallbackTitle } from "../../lib/interaction-title";
 import { sameManager } from "../../lib/manager-choice";
 import { permissionContext } from "../../lib/permission-context";
 import { agentKey } from "../../lib/pins";
@@ -20,13 +20,22 @@ import { OVERVIEW_FOLLOW_ALL } from "../overview-header-placements";
 import { Rule } from "./MorningParts";
 import type { useOverviewActions } from "./use-overview-actions";
 
+// cardSessionRow can return the assistant's conversation even when the agent list is empty.
+// An unstamped conversation belongs to that assistant, including during a manager switch.
+function requestSession(ix: Interaction, assistant: AssistantInfo | null, mid = ix.machine_id, sid = ix.session_id) {
+  const row = cardSessionRow(mid, sid);
+  if (!row) return;
+  const manager = row.manager ?? (assistant?.manager && assistant.conversations.includes(row) ? assistant.manager : undefined);
+  return sameManager(manager, ix.manager) ? row : undefined;
+}
+
 function cardDestination(ix: Interaction, assistant: AssistantInfo | null, standalone: boolean): Route {
   // A plain child URL redirects to its parent. Open the issuer directly when that parent is hidden.
   const target: Route = standalone ? { name: "session", mid: ix.machine_id, sid: ix.session_id } : requestRoute(ix);
   if (target.name !== "session") return target;
   const { mid, sid } = target;
-  const row = cardSessionRow(mid, sid);
-  const to = conversationRoute(mid, sid, {}, assistant, row && sameManager(row.manager, ix.manager) ? row : undefined);
+  const own = assistant && sameManager(assistant.manager, ix.manager) ? assistant : null;
+  const to = conversationRoute(mid, sid, {}, own, requestSession(ix, assistant, mid, sid));
   // A transcript item belongs only to the exact session that issued the request. Never put a
   // child's message id in the parent's URL or load transcripts just to populate Overview.
   const page = mid === ix.machine_id && sid === ix.session_id && readMemoryPage(feedCacheScope(), mid, sid);
@@ -84,7 +93,8 @@ export default function OverviewRequests({ overview, showFollowAll, children }: 
   children: React.ReactNode;
 }) {
   const { cards, dialogs, todos, current, count, loading, error, retry } = overview;
-  const assistant = useStore((s) => s.assistant);
+  const sources = useStore((s) => ({ assistant: s.assistant, sessions: s.sessions, sessionSummaries: s.sessionSummaries }));
+  const { assistant } = sources;
   const readOnly = useStore((s) => s.readOnlySession);
   return (
     <section data-overview-needs-you>
@@ -96,24 +106,22 @@ export default function OverviewRequests({ overview, showFollowAll, children }: 
       />
       <div className="flex flex-col gap-1.5">
         {cards.map((ix) => {
-          const own = assistant && sameManager(assistant.manager, ix.manager) ? assistant : null;
-          const row = cardSessionRow(ix.machine_id, ix.session_id);
-          const session = row && sameManager(row.manager, ix.manager) ? row : undefined;
-          const hidden = ix.private || ix.secret || session?.space === "health";
+          const session = requestSession(ix, assistant);
+          const { isolated } = interactionTitleSources(ix, { ...sources, session });
           // Only preview question text. Permission summaries and even the generic ask line can be shell input.
-          const detail = !hidden && ix.kind === "question" ? preview(ix.questions?.[0]?.question) : undefined;
-          const fallback = resolveInteractionFallbackTitle(ix, { assistant: own, session, todos });
-          const title = hidden ? t("overview-morning.private_request")
-            : preview(realInteractionTitle(ix.session_title) || fallback) || detail || interactionTitle(ix);
+          const detail = !isolated && ix.kind === "question" ? preview(ix.questions?.[0]?.question) : undefined;
+          const title = isolated ? t("overview-morning.private_request")
+            : preview(realInteractionTitle(ix.session_title) || resolveInteractionFallbackTitle(ix, { assistant, session, todos }))
+              || detail || interactionTitle(ix);
           return (
             <RequestLine key={ix.id} title={title} detail={detail} action={cardAction(ix, session, readOnly)}
-              card={ix} to={cardDestination(ix, own, overview.standaloneCards.has(ix.id))} />
+              card={ix} to={cardDestination(ix, assistant, overview.standaloneCards.has(ix.id))} />
           );
         })}
         {dialogs.map((s) => (
           <RequestLine
             key={agentKey(s)}
-            title={preview(s.title) || t("home.session")}
+            title={(!interactionTitleSources(s, sources).isolated && preview(s.title)) || t("home.session")}
             detail={t("lib-state-labels.terminal_dialog")}
             action={sessionCan(s, "terminal") ? t("overview-morning.open_terminal") : t("overview-morning.open_session")}
             to={{ name: "session", mid: s.machine_id, sid: s.session_id, view: sessionCan(s, "terminal") ? "term" : "chat" }}

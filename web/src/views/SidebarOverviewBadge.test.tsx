@@ -342,6 +342,91 @@ describe("Overview action list and navigation badge", () => {
     expect(host.querySelector('[data-overview-needs-you] a[href="/persona"]')).toBeNull();
   });
 
+  it("keeps isolated requests actionable without previewing titles, questions or fallback names", async () => {
+    const ask = (id: string) => ({ id, session_id: id, machine_id: "mac", kind: "question" as const,
+      session_title: "Violet title", questions: [{ question: "Which violet day?" }] });
+    const cards = [
+      { ...ask("private"), private: true },
+      { ...ask("secret"), secret: true },
+      { ...ask("missing"), cwd: "/sample/.persona/health-notes" },
+      ask("session"),
+      ask("space"),
+      { ...ask("conversation"), session_title: "", task_title: "Violet task" },
+      { ...ask("folder"), session_title: "" },
+      ask("summary"),
+    ];
+    Object.assign(store.getState(), {
+      interactions: cards,
+      sessions: { mac: [
+        { ...agent, session_id: "session", cwd: "C:\\sample\\.persona-demo\\tracks\\violet" },
+        { ...agent, session_id: "space", space: "health" },
+        { ...agent, session_id: "conversation", space: "studio", title: "" },
+        { ...agent, session_id: "folder", title: "", cwd: "/sample/violet-folder" },
+        { ...agent, session_id: "summary" },
+      ] },
+      sessionSummaries: [{ ...agent, session_id: "summary", space: "health" }],
+      assistant: { machine_id: "mac", conversations: [
+        { ...agent, session_id: "conversation", space: "health", title: "" },
+        { ...agent, session_id: "folder", cwd: "/sample/.persona/health", title: "" },
+      ] },
+    });
+    await draw();
+    expectActions(cards.length);
+    expect(host.innerHTML).not.toMatch(/violet/i);
+    for (const card of cards) expect(request(card.id).textContent).toContain("Private request");
+    act(() => request("missing").click());
+    expect(location.pathname).toBe("/s/mac/missing");
+    expect(history.state.card).toBe("missing");
+  });
+
+  it("keeps an ordinary card visible when another machine or manager has the same session id", async () => {
+    const question = { id: "visit", machine_id: "mac", session_id: "waiting", kind: "question",
+      questions: [{ question: "Which museum?" }] };
+    Object.assign(store.getState(), {
+      interactions: [question],
+      assistant: { machine_id: "box", conversations: [
+        { ...agent, machine_id: "", space: "health", title: "Other machine" },
+        { ...agent, machine_id: "box", space: "health", title: "Other computer" },
+      ] },
+      sessionSummaries: [{ ...agent, manager: "other", space: "health", title: "Other manager" }],
+    });
+    await draw();
+    expectActions(1);
+    expect(request("visit").textContent).toContain(agent.title);
+    expect(request("visit").textContent).toContain("Which museum?");
+    expect(request("visit").getAttribute("href")).toBe("/s/mac/waiting?view=chat");
+  });
+
+  it("ignores a different assistant's conversation with an unstamped session row", async () => {
+    const question = { id: "visit", machine_id: "mac", session_id: "waiting", kind: "question",
+      session_title: "Museum tickets", questions: [{ question: "Which museum?" }] };
+    await draw();
+    Object.assign(store.getState(), {
+      sessions: {}, interactions: [question],
+      assistant: { machine_id: "mac", manager: "other", conversations: [
+        { ...agent, assistant: true, space: "health", title: "Other assistant" },
+      ] },
+    });
+    await draw();
+    expect(store.getState().assistant?.manager).toBe("other");
+    expectActions(1);
+    expect(request("visit").textContent).toContain("Museum tickets");
+    expect(request("visit").textContent).toContain("Which museum?");
+    expect(request("visit").getAttribute("href")).toBe("/s/mac/waiting?view=chat");
+  });
+
+  it("keeps an isolated terminal wait and its link without displaying its session title", async () => {
+    Object.assign(store.getState(), { sessions: { mac: [
+      { ...agent, title: "Violet journal", cwd: "/sample/.persona/tracks/journal" },
+      { ...agent, session_id: "notes", title: "Violet notes", space: "health" },
+    ] } });
+    await draw();
+    expectActions(2);
+    expect(host.innerHTML).not.toMatch(/violet/i);
+    expect(link("/s/mac/waiting?view=term")).toBeTruthy();
+    expect(link("/s/mac/notes?view=term")).toBeTruthy();
+  });
+
   it("waits for first messages and skips pagination for a complete index with standalone cards", async () => {
     const { currentCountsHub } = await import("../lib/counts-view");
     const home = { id: "home", name: "Home", online: true, counts_view: true, inbox_unread_needs_you: 0 };
