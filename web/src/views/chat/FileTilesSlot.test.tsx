@@ -42,7 +42,7 @@ describe("the composer's file tiles slot", () => {
     const staticImport = (from: string) => new RegExp(`^import[^;]*from\\s+["']${from}["']`, "m");
     expect(read("./FileTiles.tsx")).not.toMatch(staticImport("\\./FileTilesBody"));
     expect(read("./FileTiles.tsx")).toMatch(/lazyPage\(\(\) => import\("\.\/FileTilesBody"\)\.then\(\(m\) => m\.FileTiles\)\)/);
-    expect(read("./Composer.tsx")).not.toMatch(staticImport("\\./FileTilesBody"));
+    expect(read("../shell/chat/Composer.tsx")).not.toMatch(staticImport("\\.\\./\\.\\./chat/FileTilesBody"));
   });
 
   it("keeps upload scheduling out of both composer entry points", () => {

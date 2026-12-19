@@ -27,7 +27,7 @@ import { isSessionReview } from "../../lib/types";
 import type { Interaction } from "../../lib/types";
 import type { TurnAsk } from "../../lib/turn-asks";
 import { answerLines } from "../../lib/answered";
-import { answerBlock, safeWebURL, sessionCan } from "../../lib/format";
+import { answerBlock, isNativeAsyncQuestion, safeWebURL, sessionCan } from "../../lib/format";
 import { modeTitle, PERMISSION_MODE_IDS } from "../../lib/session-actions";
 import { interactionAskLine } from "../../lib/inbox";
 import { plainMarkdown } from "../../lib/plain-markdown";
@@ -59,7 +59,8 @@ import { href, navigate, onLinkClick, type Route } from "../../lib/router";
 import { clickLink, linkHref } from "../../lib/links";
 import { t } from "../../i18n";
 import { StatusMark } from "../../ui/StatusMark";
-import { InteractionMarks, ModuleCard, useCardRenderer } from "../../core/ChatSlots";
+import { useChatSlotSurface } from "../../core/chat-slot-surface";
+import { ModuleCard, useCardRenderer } from "../../core/ModuleCard";
 import { useComposition } from "../../lib/ime";
 import { ContextView } from "../../ui/ContextView";
 import { ErrorNotice } from "../../ui/ErrorNotice";
@@ -293,7 +294,7 @@ export function Card({ title, titleContent, subtitle, subtitleRole, subtitleTone
     </>
   );
   return (
-    <div {...(cardKeys?.root ?? { tabIndex: -1 })} ref={tapGuard ? mergeRefs(tapGuard.ref, cardKeys?.root?.ref) : cardKeys?.root?.ref} data-pending-card aria-label={title} className="shrink-0 overflow-clip rounded-card bg-surface shadow-card outline-none dark:border dark:border-line dark:shadow-none focus-visible:ring-2 focus-visible:ring-accent" style={{ animation: `fade-up 350ms ${EASE} both` }}>
+    <div {...(cardKeys?.root ?? { tabIndex: -1 })} ref={tapGuard ? mergeRefs(tapGuard.ref, cardKeys?.root?.ref) : cardKeys?.root?.ref} data-pending-card aria-label={title} className="shrink-0 overflow-clip rounded-card bg-surface shadow-card outline-none dark:border dark:border-line dark:shadow-none focus-visible:ring-2 focus-visible:ring-accent" style={{ animation: `fade-up 150ms ${EASE} both` }}>
       <div className={compact ? "px-3.5 pt-3 pb-2" : "px-3.5 pt-3 pb-2.5"}>
         <div className="flex items-start justify-between gap-2.5">
           <div className="min-w-0 flex-1">
@@ -1710,6 +1711,7 @@ function QueuedAnswerAction({ ix }: { ix: Interaction }) {
 }
 
 export function InteractionCard({ ix }: { ix: Interaction }) {
+  const { InteractionMarks } = useChatSlotSurface();
   // a child session's card on its parent's page (#5120): its row is the one the parent's chat holds (a paging hub's
   // summary, which the store's complete rows never have)
   const child = useChildRow(ix.machine_id, ix.session_id);
@@ -1728,7 +1730,7 @@ export function InteractionCard({ ix }: { ix: Interaction }) {
   const screenClose = !held && !renderer && !["question", "plan", "permission", "elicitation"].includes(ix.kind) && !ix.dialog?.held && !ix.dialog?.multi;
   const closeBelow = blockedReason !== null && screenClose;
   const decision = useContext(DecisionCardContext);
-  const submittedQuestion = ix.kind === "question" && ix.agent === "codex" && ix.tool_name === "request_user_input_async" &&
+  const submittedQuestion = isNativeAsyncQuestion(ix, child ?? getSession(ix.machine_id, ix.session_id)) &&
     (ix.answer_delivery === "queued" || ix.answer_delivery === "unconfirmed");
   const card = submittedQuestion ? (
     <div className="rounded-control border border-line bg-surface px-3 py-2">
