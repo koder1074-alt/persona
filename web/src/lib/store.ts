@@ -1,4 +1,4 @@
-import { refreshAgentsDisplay, resetAgentsDisplay } from "./agents-display";
+import { onQuietSettingsSaved, refreshAgentsDisplay, resetAgentsDisplay } from "./agents-display";
 import { setPublishedImageLimits } from "./image-limits";
 import { forgetSentHistory } from "./send-history";
 import { availableConversation, clearConversationDeletions, conversationDeleted, conversationKeyDeleted, deletedConversation, hasDeletedConversations, rememberConversationDeleted } from "./conversation-deleted";
@@ -1367,14 +1367,15 @@ function applyCountsView(event: CountsViewEvent) {
   set({ countsViews });
 }
 
+const conversationCapabilities = ["assistant_segments", "assistant_direction_clear", "assistant_new_segment"] as const;
+
 // The socket may get its hello before the default manager connects (#30069).
-// Only the live roster can refresh these two flags. An older hub omits them.
-export function syncConversationFeatures(expected: string[], manager?: {
-  online: boolean; assistant_segments?: boolean; assistant_direction_clear?: boolean;
-}) {
+// Only the live roster can refresh these conversation flags. An older hub omits them.
+export function syncConversationFeatures(expected: string[], manager?: { online: boolean } &
+  Partial<Record<typeof conversationCapabilities[number], boolean>>) {
   if (!manager || expected !== state.features || !appSocketReady()) return;
   let features = expected;
-  for (const key of ["assistant_segments", "assistant_direction_clear"] as const) {
+  for (const key of conversationCapabilities) {
     if (typeof manager[key] !== "boolean") continue;
     const supported = manager.online && manager[key];
     if (supported === features.includes(key)) continue;
@@ -1804,6 +1805,17 @@ export function putLaunch(launch: AgentLaunch) {
   set({ launches: { ...state.launches, [launch.id]: launch } });
 }
 
+/** Forget one launch this device kept (a failed start the person discarded): nothing is sent, retried or acknowledged. */
+export function dropLaunch(id: string) {
+  const { launches } = state;
+  const launch = launches[id];
+  if (!launch) return;
+  releaseAttachments(launch.attachments);
+  const next = { ...launches };
+  delete next[id];
+  set({ launches: next });
+}
+
 export function setOutbox(key: string, list: OutboxEntry[]) {
   if (conversationKeyDeleted(key)) list = [];
   const next = { ...state.outbox };
@@ -1879,6 +1891,8 @@ export function upsertSession(s: Session, opts: { undelivered?: boolean } = {}) 
       if (s.queued === undefined) delete merged.queued;
       else merged.queued = s.queued;
       if (s.queued_unconfirmed === undefined) delete merged.queued_unconfirmed;
+      if (s.withdrawn_queued_ids === undefined) delete merged.withdrawn_queued_ids;
+      else merged.withdrawn_queued_ids = s.withdrawn_queued_ids;
       if (s.queued_relayed === undefined) delete merged.queued_relayed;
       else merged.queued_relayed = s.queued_relayed;
     } else {
@@ -1995,6 +2009,8 @@ function syncAssistant(mid: string, list: Session[]): Partial<State> {
       if (s.queued === undefined) delete next.queued;
       else next.queued = s.queued;
       if (s.queued_unconfirmed === undefined) delete next.queued_unconfirmed;
+      if (s.withdrawn_queued_ids === undefined) delete next.withdrawn_queued_ids;
+      else next.withdrawn_queued_ids = s.withdrawn_queued_ids;
       if (s.queued_relayed === undefined) delete next.queued_relayed;
       else next.queued_relayed = s.queued_relayed;
     }
@@ -2522,7 +2538,13 @@ let pushedHidden = false; // only a failed hidden import; the loaded loop owns i
 let resetPushedTodos: () => void = () => {};
 
 export function todosPushed() {
+  // Detach in-flight reads on both prefixes. The /todos invalidation covers the list backbone; the /tasks one covers
+  // every migrated and upcoming Core twin GET (deliverables, pipeline, decisions, timeline, reports, handoffs, …).
+  // Without it a push that lands while a /tasks sub-resource GET is dedupe-shared can reuse the hub's 409 from the
+  // changed updated_at and swallow the refresh (#34522 ARK P2). Deleting the entry lets the next read open a fresh
+  // request; the old request is not aborted here, so its own waiter still gets its answer.
   invalidateInFlightGets("/todos");
+  invalidateInFlightGets("/tasks");
   const epoch = pushedEpoch;
   void import("./todo-pushes").catch(() => null).then((m) => {
     if (epoch !== pushedEpoch) return;
@@ -2807,7 +2829,7 @@ async function readAssistant(from: string, coalesce: boolean, reconcile?: Assist
     defaultAssistantRetry = "";
     const scope = feedCacheScope();
     const cached = readFeedCache(scope);
-    if (cached && (cached.manager ?? "") === from && (cached.machineID !== mainConversationMachine(assistant) || cached.sessionID !== assistant.main)) discardFeedCache(scope);
+    if (cached && (cached.manager ?? "") === from && (cached.machineID !== mainConversationMachine(assistant) || cached.sessionID !== assistant.main)) discardFeedCache(scope, cached.machineID, cached.sessionID);
     restoredAssistant = null;
     cacheAssistant(manager, assistant);
     // its conversations' own requests (feed, stop…) go to it, whichever manager the page shows later
@@ -2897,7 +2919,9 @@ export function markSeenLocally(mid: string, sid: string, manual = false) {
   // Manual mark as read (#7356): looking is not reading, only markRead is
   if (!manual && manualRead()) return;
   const s = getSession(mid, sid);
-  if (!s || !markSingleSeen(s, undefined, manual)) send({ type: "seen", machine_id: mid, session_id: sid, ...(manual ? { manual: true } : {}) });
+  if (s && markSingleSeen(s, undefined, manual)) return;
+  if (!s && !manual) return;
+  send({ type: "seen", machine_id: mid, session_id: sid, ...(manual ? { manual: true } : {}), ...(s?.updated_at ? { observed_at: s.updated_at } : {}) });
 }
 
 /** `manual`: the user's own Mark as read, which counts while Manual mark as read is on (#7356). */
@@ -2922,6 +2946,8 @@ function markSingleSeen(s: Session, updatedDetail?: Session, manual = false): bo
 export function markRead(mid: string, sid: string) {
   markSeenLocally(mid, sid, true);
 }
+
+onQuietSettingsSaved(() => { void refresh(); if (supportsPagedAgents(state.features)) runtimeAgents.invalidate(); });
 
 // The switch turned on: what this page marked by looking, and the hub may not have recorded yet, no longer holds its
 // rows seen (the hub ignores such a mark now). Turned off: the chats on screen are seen, as opening them would.
@@ -3001,15 +3027,24 @@ if (typeof document !== "undefined") {
 /** Over the socket while it is open, else over HTTP, which answers. Returns the mark as it was sent. */
 function deliverSeen(mid: string, sid: string, mark: SeenMark, overHTTP = false): SeenMark {
   const at = Date.now();
+  const payload = { ...(mark.manual ? { manual: true } : {}), ...(mark.observedAt ? { observed_at: mark.observedAt } : {}) };
   if (!overHTTP && isOpen()) {
-    send({ type: "seen", machine_id: mid, session_id: sid, ...(mark.manual ? { manual: true } : {}) });
+    send({ type: "seen", machine_id: mid, session_id: sid, ...payload });
     return { ...mark, sentAt: at, route: "socket", answered: false };
   }
   const id = runtimeIdentity({ machine_id: mid, session_id: sid } as Session);
-  void api(`${sessionPath(mid, sid)}/seen`, { method: "POST", ...(mark.manual ? { json: { manual: true } } : {}) }).then(
-    () => {
+  void api<{ ok?: boolean; recorded?: boolean }>(`${sessionPath(mid, sid)}/seen`, { method: "POST", ...(Object.keys(payload).length ? { json: payload } : {}) }).then(
+    (res) => {
       const m = state.seen[id];
-      if (m && m.sentAt === at) set({ seen: { ...state.seen, [id]: { ...m, answered: true } } });
+      if (!m || m.sentAt !== at) return;
+      if (res?.recorded === false) {
+        const seen = { ...state.seen };
+        delete seen[id];
+        set({ seen });
+        void refresh();
+        return;
+      }
+      set({ seen: { ...state.seen, [id]: { ...m, answered: true } } });
     },
     () => {}, // waits for the socket to come back (hello)
   );
