@@ -183,14 +183,6 @@ func adminCookiePathFor(secure bool, name string) string {
 	return adminCookiePath
 }
 
-// AdminCookiePathForExported is the root wrapper for the cookie-path rule.
-func AdminCookiePathForExported(secure bool, name string) string {
-	return adminCookiePathFor(secure, name)
-}
-
-// ClearAdminCookie expires both current/legacy admin cookie names.
-func ClearAdminCookie(w http.ResponseWriter, r *http.Request) { clearCookie(w, r) }
-
 // CompatibleAdminCookie returns the highest-precedence admin session cookie (same semantics as the root helper).
 func CompatibleAdminCookie(r *http.Request) (*http.Cookie, error) {
 	for _, name := range compat.AdminCookieNames(r.TLS != nil) {

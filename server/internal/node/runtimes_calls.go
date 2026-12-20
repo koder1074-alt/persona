@@ -666,7 +666,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		var out json.RawMessage
-		err := h.peer.Call(ctx, m, arg, &out)
+		err := h.peer.Call(runtimeextras.PropagateRuntimeTrace(ctx), m, arg, &out)
 		if err != nil && !isRPCError(err) {
 			err = fmt.Errorf("%s: %w", label, err)
 		}

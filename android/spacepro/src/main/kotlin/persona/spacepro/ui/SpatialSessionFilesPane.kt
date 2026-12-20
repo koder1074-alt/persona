@@ -112,13 +112,48 @@ internal fun SpatialSessionFilesPane(
         runCatching { SessionGitMergeMethod.valueOf(mergeMethodName) }.getOrDefault(SessionGitMergeMethod.SQUASH)
     }
 
+    var submittedCommitDraft by remember(sessionKey) { mutableStateOf<String?>(null) }
+    var submittedBranchDraft by remember(sessionKey) { mutableStateOf<String?>(null) }
+    var submittedPrTitleDraft by remember(sessionKey, branchKey) { mutableStateOf<String?>(null) }
+
+    val trackedGitWriteActions = remember(actions?.gitWrite, sessionKey, branchKey) {
+        val base = actions?.gitWrite ?: return@remember null
+        base.copy(
+            onCommit = { key, msg ->
+                submittedCommitDraft = msg
+                base.onCommit(key, msg)
+            },
+            onSwitchOrCreateBranch = { key, branch, create ->
+                if (create) submittedBranchDraft = branch
+                base.onSwitchOrCreateBranch(key, branch, create)
+            },
+            onCreatePullRequest = { key, title, body, draft ->
+                submittedPrTitleDraft = title
+                base.onCreatePullRequest(key, title, body, draft)
+            },
+        )
+    }
+
     LaunchedEffect(filesState?.gitWriteFeedback) {
         when (filesState?.gitWriteFeedback?.noticeKind) {
-            SpatialGitWriteNoticeKind.Committed -> commitMessage = ""
-            SpatialGitWriteNoticeKind.CreatedBranch -> newBranchName = ""
+            SpatialGitWriteNoticeKind.Committed -> {
+                if (submittedCommitDraft != null && commitMessage == submittedCommitDraft) {
+                    commitMessage = ""
+                }
+                submittedCommitDraft = null
+            }
+            SpatialGitWriteNoticeKind.CreatedBranch -> {
+                if (submittedBranchDraft != null && newBranchName == submittedBranchDraft) {
+                    newBranchName = ""
+                }
+                submittedBranchDraft = null
+            }
             SpatialGitWriteNoticeKind.CreatedPullRequest -> {
-                createPrTitle = ""
-                createPrDraft = false
+                if (submittedPrTitleDraft != null && createPrTitle == submittedPrTitleDraft) {
+                    createPrTitle = ""
+                    createPrDraft = false
+                }
+                submittedPrTitleDraft = null
             }
             else -> Unit
         }
@@ -214,7 +249,7 @@ internal fun SpatialSessionFilesPane(
                 mergeMethod = mergeMethod,
                 onMergeMethodChange = { mergeMethodName = it.name },
                 onToggleDiff = { path, staged -> actions?.onToggleDiff?.invoke(sessionKey, path, staged) },
-                gitWriteActions = actions?.gitWrite,
+                gitWriteActions = trackedGitWriteActions,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
             SpatialSessionFilesTab.Browse -> SpatialSessionBrowseBody(

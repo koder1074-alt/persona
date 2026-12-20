@@ -231,6 +231,103 @@ class SpatialAppController(
         isCurrentHubGen = runtime::isCurrentHubGen,
     )
 
+    private val knowledgeCoordinator: SpatialKnowledgeCoordinator = SpatialKnowledgeCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        activeHubScopeLocked = { runtime.activeHubScope },
+        activeTokenLocked = { runtime.activeToken },
+        activeHubUrlLocked = { runtime.activeHubUrl },
+        isCurrentLiveConnection = runtime::isCurrentLiveConnection,
+    )
+
+    private val extensionsCoordinator: SpatialExtensionsCoordinator = SpatialExtensionsCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        activeExtensionManagementLocked = { runtime.activeExtensionManagement },
+        onRequestExtensionsListRefresh = { hubGen ->
+            if (runtime.isCurrentHubGen(hubGen)) refreshHubParity()
+        },
+    )
+
+    private val extensionMarketsCoordinator: SpatialExtensionMarketsCoordinator = SpatialExtensionMarketsCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        activeExtensionManagementLocked = { runtime.activeExtensionManagement },
+        onExtensionsChanged = { hubGen ->
+            if (runtime.isCurrentHubGen(hubGen)) refreshHubParity()
+        },
+        onExtensionMutated = { hubGen, extId ->
+            if (runtime.isCurrentHubGen(hubGen) && _state.value.extensions.selectedExtensionId == extId) {
+                extensionsCoordinator.reloadSelectedExtension(expectedHubGen = hubGen)
+            }
+        },
+        onExtensionUninstalled = { hubGen, extId ->
+            if (runtime.isCurrentHubGen(hubGen) && _state.value.extensions.selectedExtensionId == extId) {
+                extensionsCoordinator.closeExtension(expectedHubGen = hubGen)
+            }
+        },
+    )
+
+    private val todosCoordinator: SpatialTodosCoordinator = SpatialTodosCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        activeTasksApiLocked = { runtime.activeTasksApi },
+        onTodosChanged = { hubGen ->
+            if (runtime.isCurrentHubGen(hubGen)) refreshHubParity()
+        },
+    )
+
+    private val inboxCoordinator: SpatialInboxCoordinator = SpatialInboxCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        activeInboxTransportLocked = { runtime.activeInboxTransport },
+        activeInboxActionsLocked = { runtime.activeInboxActionsTransport },
+        onInboxChanged = { hubGen ->
+            if (runtime.isCurrentHubGen(hubGen)) refreshHubParity()
+        },
+        onInboxAndTodosChanged = { hubGen ->
+            if (runtime.isCurrentHubGen(hubGen)) refreshHubParity()
+        },
+    )
+
+    private val worktreesCoordinator: SpatialWorktreesCoordinator = SpatialWorktreesCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        activeHubScopeLocked = { runtime.activeHubId },
+        activeTokenLocked = { runtime.activeToken },
+        activeHubUrlLocked = { runtime.activeHubUrl },
+    )
+
     private val starredMessagesCoordinator = SpatialStarredMessagesCoordinator(
         hubStorageLock = runtime.hubStorageLock,
         state = _state,
@@ -688,12 +785,18 @@ class SpatialAppController(
         terminalCoordinator = terminalCoordinator,
         parityCoordinator = parityCoordinator,
         knowledgeAndFilesCoordinator = knowledgeAndFilesCoordinator,
+        knowledgeCoordinator = knowledgeCoordinator,
+        extensionsCoordinator = extensionsCoordinator,
+        extensionMarketsCoordinator = extensionMarketsCoordinator,
+        todosCoordinator = todosCoordinator,
+        inboxCoordinator = inboxCoordinator,
         sessionGitWriteCoordinator = sessionGitWriteCoordinator,
         savedPromptsCoordinator = savedPromptsCoordinator,
         starredMessagesCoordinator = starredMessagesCoordinator,
         agentLifecycleCoordinator = agentLifecycleCoordinator,
         agentModesCoordinator = agentModesCoordinator,
         terminalPanesCoordinator = terminalPanesCoordinator,
+        worktreesCoordinator = worktreesCoordinator,
         swarmBoardCoordinator = swarmBoardCoordinator,
         machineMetricsCoordinator = machineMetricsCoordinator,
         serverSettingsCoordinator = serverSettingsCoordinator,
@@ -800,20 +903,291 @@ class SpatialAppController(
         swarmBoardCoordinator.reconcileVisibility()
         if (destination != null && !forceWeb && destination in NativeSpatialWorkbenchDestinations) {
             if (destination == HubWebDestination.Knowledge) {
-                knowledgeAndFilesCoordinator.refreshKnowledge()
+                knowledgeCoordinator.refreshKnowledge()
             } else {
                 refreshHubParity()
+                if (destination == HubWebDestination.Extensions) {
+                    extensionsCoordinator.refreshGlobalAutoUpgrades(expectedHubGen = capturedHubGen)
+                }
             }
         }
     }
 
     // ---- Knowledge, Files, and Hub Parity Workbenches ----
 
-    fun selectKnowledgeKind(kind: KnowledgeKind) = knowledgeAndFilesCoordinator.selectKnowledgeKind(kind)
-    fun refreshKnowledge() = knowledgeAndFilesCoordinator.refreshKnowledge()
-    fun updateKnowledgeSearch(query: String) = knowledgeAndFilesCoordinator.updateKnowledgeSearch(query)
-    fun openKnowledgeEntry(kind: KnowledgeKind, id: String) = knowledgeAndFilesCoordinator.openKnowledgeEntry(kind, id)
-    fun closeKnowledgeEntry() = knowledgeAndFilesCoordinator.closeKnowledgeEntry()
+    fun selectKnowledgeKind(kind: KnowledgeKind, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.selectKnowledgeKind(kind, expectedHubGen)
+    fun selectKnowledgeTag(tag: String?, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.selectKnowledgeTag(tag, expectedHubGen)
+    fun refreshKnowledge(expectedHubGen: Long? = null) =
+        knowledgeCoordinator.refreshKnowledge(expectedHubGen = expectedHubGen)
+    fun updateKnowledgeSearch(query: String, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.updateKnowledgeSearch(query, expectedHubGen)
+    fun openKnowledgeEntry(kind: KnowledgeKind, id: String, query: String? = null, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.openKnowledgeEntry(kind, id, query, expectedHubGen)
+    fun closeKnowledgeEntry(expectedHubGen: Long? = null) =
+        knowledgeCoordinator.closeKnowledgeEntry(expectedHubGen)
+    fun dismissKnowledgeFeedback(expectedHubGen: Long? = null) =
+        knowledgeCoordinator.dismissFeedback(expectedHubGen)
+    fun dismissKnowledgeLessonConflictDraft(expectedHubGen: Long? = null) =
+        knowledgeCoordinator.dismissLessonConflictDraft(expectedHubGen)
+    fun saveKnowledgeEntryMetadata(
+        kind: KnowledgeKind,
+        id: String,
+        draft: SpatialKnowledgeEditDraft,
+        expectedHubGen: Long? = null,
+    ) = knowledgeCoordinator.saveEntryMetadata(kind, id, draft, expectedHubGen)
+    fun mutateProjectMilestone(
+        projectId: String,
+        edit: persona.core.contracts.api.KnowledgeMilestoneEdit,
+        expectedHubGen: Long? = null,
+    ) = knowledgeCoordinator.mutateProjectMilestone(projectId, edit, expectedHubGen)
+    fun undoProjectTreeEdit(projectId: String, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.undoProjectTreeEdit(projectId, expectedHubGen)
+    fun removeKnowledgeRelatedLink(
+        entryKind: KnowledgeKind,
+        entryId: String,
+        linkKind: KnowledgeKind,
+        linkId: String,
+        lockLists: Boolean,
+        expectedHubGen: Long? = null,
+    ) = knowledgeCoordinator.removeRelatedLink(entryKind, entryId, linkKind, linkId, lockLists, expectedHubGen)
+    fun restoreKnowledgeRelatedLink(
+        entryKind: KnowledgeKind,
+        entryId: String,
+        linkKind: KnowledgeKind,
+        linkId: String,
+        expectedHubGen: Long? = null,
+    ) = knowledgeCoordinator.restoreRelatedLink(entryKind, entryId, linkKind, linkId, expectedHubGen)
+    fun reloadProjectLessons(projectId: String, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.loadProjectLessons(projectId, expectedHubGen)
+    fun editProjectLesson(projectId: String, lessonId: String, text: String, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.editProjectLesson(projectId, lessonId, text, expectedHubGen)
+    fun deleteProjectLesson(projectId: String, lessonId: String, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.deleteProjectLesson(projectId, lessonId, expectedHubGen)
+    fun setKnowledgeTopicsCurationEnabled(enabled: Boolean, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.setTopicsCurationEnabled(enabled, expectedHubGen)
+
+    // ---- Native Extensions Manager (Wave 33) ----
+
+    fun refreshGlobalExtensionAutoUpgrades(expectedHubGen: Long? = null) =
+        extensionsCoordinator.refreshGlobalAutoUpgrades(expectedHubGen)
+    fun setGlobalExtensionAutoUpgrades(auto: Boolean, expectedHubGen: Long? = null) =
+        extensionsCoordinator.setGlobalAutoUpgrades(auto, expectedHubGen)
+    fun openExtensionDetail(id: String, expectedHubGen: Long? = null) =
+        extensionsCoordinator.openExtension(id, expectedHubGen)
+    fun reloadExtensionDetail(expectedHubGen: Long? = null) =
+        extensionsCoordinator.reloadSelectedExtension(expectedHubGen)
+    fun closeExtensionDetail(expectedHubGen: Long? = null) =
+        extensionsCoordinator.closeExtension(expectedHubGen)
+    fun dismissExtensionFeedback(expectedHubGen: Long? = null) =
+        extensionsCoordinator.dismissFeedback(expectedHubGen)
+    fun dismissExtensionCascadePrompt(expectedHubGen: Long? = null) =
+        extensionsCoordinator.dismissCascadePrompt(expectedHubGen)
+    fun setExtensionEnabled(
+        id: String,
+        enabled: Boolean,
+        cascade: Boolean = false,
+        packConfirmed: Boolean = false,
+        expectedHubGen: Long? = null,
+    ) = extensionsCoordinator.requestSetEnabled(id, enabled, cascade, packConfirmed, expectedHubGen)
+    fun setExtensionAutoUpgrade(id: String, auto: Boolean, expectedHubGen: Long? = null) =
+        extensionsCoordinator.setAutoUpgrade(id, auto, expectedHubGen)
+    fun setExtensionContribution(
+        id: String,
+        point: String,
+        contributionId: String,
+        enabled: Boolean,
+        expectedHubGen: Long? = null,
+    ) = extensionsCoordinator.setContribution(id, point, contributionId, enabled, expectedHubGen)
+    fun updateExtensionDraftField(
+        path: List<String>,
+        value: kotlinx.serialization.json.JsonElement?,
+        expectedHubGen: Long? = null,
+    ) = extensionsCoordinator.updateDraftField(path, value, expectedHubGen)
+    fun saveExtensionConfigFieldImmediately(
+        id: String,
+        path: List<String>,
+        value: kotlinx.serialization.json.JsonElement?,
+        expectedHubGen: Long? = null,
+    ) = extensionsCoordinator.saveConfigFieldImmediately(id, path, value, expectedHubGen)
+    fun updateExtensionDraftNumber(
+        path: List<String>,
+        rawText: String,
+        integer: Boolean,
+        expectedHubGen: Long? = null,
+    ) = extensionsCoordinator.updateDraftNumber(path, rawText, integer, expectedHubGen)
+    fun resetExtensionDraft(expectedHubGen: Long? = null) =
+        extensionsCoordinator.resetDraftToSaved(expectedHubGen)
+    fun saveExtensionConfig(id: String, expectedHubGen: Long? = null) =
+        extensionsCoordinator.saveConfig(id, expectedHubGen)
+    fun discardExtensionConflictDraftAndReload(id: String, expectedHubGen: Long? = null) =
+        extensionsCoordinator.discardConflictDraftAndLoadLatest(id, expectedHubGen)
+    fun setExtensionSecret(
+        id: String,
+        name: String,
+        value: String,
+        isReference: Boolean = false,
+        expectedHubGen: Long? = null,
+    ) = extensionsCoordinator.setSecret(id, name, value, isReference, expectedHubGen)
+    fun clearExtensionSecret(id: String, name: String, expectedHubGen: Long? = null) =
+        extensionsCoordinator.clearSecret(id, name, expectedHubGen)
+    fun removeExtensionHandoffRule(id: String, ruleId: String, expectedHubGen: Long? = null) =
+        extensionsCoordinator.removeHandoffRule(id, ruleId, expectedHubGen)
+
+    // ---- Native Extension Markets & Catalog (Wave 34) ----
+
+    fun selectExtensionsTab(tab: SpatialExtensionsTab, expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.selectTab(tab, expectedHubGen)
+    fun setExtensionMarketsRegistryOpen(open: Boolean, expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.setMarketsRegistryOpen(open, expectedHubGen)
+    fun dismissExtensionMarketFeedback(expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.dismissFeedback(expectedHubGen)
+    fun dismissExtensionPartialUninstall(expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.dismissPartialUninstall(expectedHubGen)
+    fun dismissExtensionRemovalWarnings(expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.dismissRemovalWarnings(expectedHubGen)
+    fun updateExtensionCatalogQuery(query: String, expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.updateCatalogQuery(query, expectedHubGen)
+    fun selectExtensionCatalogMarket(marketId: String?, expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.selectCatalogMarket(marketId, expectedHubGen)
+    fun refreshExtensionCatalog(forceRefresh: Boolean = false, expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.refreshCatalog(forceRefresh = forceRefresh, debounce = false, expectedHubGen = expectedHubGen)
+    fun addExtensionMarket(spec: String, token: String? = null, expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.addMarket(spec, token, expectedHubGen)
+    fun refreshExtensionMarket(marketId: String, expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.refreshMarket(marketId, expectedHubGen)
+    fun setExtensionMarketToken(marketId: String, token: String, expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.setMarketToken(marketId, token, expectedHubGen)
+    fun removeExtensionMarket(marketId: String, expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.removeMarket(marketId, expectedHubGen)
+    fun startExtensionMarketPreview(
+        market: String,
+        extensionId: String,
+        upgradeOf: String? = null,
+        expectedHubGen: Long? = null,
+    ) = extensionMarketsCoordinator.startPreview(market, extensionId, upgradeOf, expectedHubGen)
+    fun confirmExtensionMarketPreview(expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.confirmPreview(expectedHubGen)
+    fun dismissExtensionMarketPreview(expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.dismissPreview(expectedHubGen)
+    fun retryExtensionMarketOperation(expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.retryActiveOperation(expectedHubGen)
+    fun cancelExtensionMarketOperation(expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.cancelActiveOperation(expectedHubGen)
+    fun openExtensionUninstallPrompt(
+        extensionId: String,
+        extensionName: String,
+        isPack: Boolean? = null,
+        expectedHubGen: Long? = null,
+    ) = extensionMarketsCoordinator.openUninstallPrompt(extensionId, extensionName, isPack, expectedHubGen)
+    fun updateExtensionUninstallOptions(
+        keepData: Boolean,
+        includeMembers: Boolean,
+        expectedHubGen: Long? = null,
+    ) = extensionMarketsCoordinator.updateUninstallOptions(keepData, includeMembers, expectedHubGen)
+    fun dismissExtensionUninstallPrompt(expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.dismissUninstallPrompt(expectedHubGen)
+    fun confirmExtensionUninstall(cascade: Boolean = false, expectedHubGen: Long? = null) =
+        extensionMarketsCoordinator.confirmUninstall(cascade, expectedHubGen)
+
+    // ---- Native Deep Todos Workbench (Wave 35) ----
+
+    fun dismissTodosFeedback(expectedHubGen: Long? = null) =
+        todosCoordinator.dismissFeedback(expectedHubGen)
+    fun updateTodoDetails(todoId: String, title: String, notes: String, expectedHubGen: Long? = null) =
+        todosCoordinator.updateTodoDetails(todoId, title, notes, expectedHubGen)
+    fun setTodoPriority(todoId: String, priority: String, expectedHubGen: Long? = null) =
+        todosCoordinator.setTodoPriority(todoId, priority, expectedHubGen)
+    fun setTodoDueDay(todoId: String, day: java.time.LocalDate, expectedHubGen: Long? = null) =
+        todosCoordinator.setTodoDueDay(todoId, day, expectedHubGen)
+    fun clearTodoDue(todoId: String, expectedHubGen: Long? = null) =
+        todosCoordinator.clearTodoDue(todoId, expectedHubGen)
+    fun setTodoSeen(todoId: String, seen: Boolean, expectedHubGen: Long? = null) =
+        todosCoordinator.setTodoSeen(todoId, seen, expectedHubGen)
+    fun deleteTodo(todoId: String, expectedHubGen: Long? = null) =
+        todosCoordinator.deleteTodo(todoId, expectedHubGen)
+    fun loadMoreDoneTodoHistory(expectedHubGen: Long? = null) =
+        todosCoordinator.loadMoreDoneHistory(expectedHubGen)
+    fun loadTodoDecisions(todoId: String, force: Boolean = false, expectedHubGen: Long? = null) =
+        todosCoordinator.loadTodoDecisions(todoId, force, expectedHubGen)
+    fun addTodoDecision(
+        todoId: String,
+        question: String,
+        choice: String,
+        reason: String = "",
+        supersedesId: String = "",
+        expectedHubGen: Long? = null,
+    ) = todosCoordinator.addTodoDecision(todoId, question, choice, reason, supersedesId, expectedHubGen)
+    fun setTodoBatchQueueOpen(open: Boolean, expectedHubGen: Long? = null) =
+        todosCoordinator.setBatchQueueOpen(open, expectedHubGen)
+    fun stageTodoBatchDecisionOption(roundKey: String, option: String?, expectedHubGen: Long? = null) =
+        todosCoordinator.stageBatchDecisionOption(roundKey, option, expectedHubGen)
+    fun stageTodoBatchDecisionReply(roundKey: String, reply: String, expectedHubGen: Long? = null) =
+        todosCoordinator.stageBatchDecisionReply(roundKey, reply, expectedHubGen)
+    fun submitStagedTodoBatchDecisions(expectedHubGen: Long? = null) =
+        todosCoordinator.submitStagedBatchDecisions(expectedHubGen)
+    fun checkTaskWatch(todoId: String, parkAt: String, expectedHubGen: Long? = null) =
+        todosCoordinator.checkTaskWatch(todoId, parkAt, expectedHubGen)
+    fun stopTaskWatch(todoId: String, parkAt: String, expectedHubGen: Long? = null) =
+        todosCoordinator.stopTaskWatch(todoId, parkAt, expectedHubGen)
+
+    // ---- Native Deep Inbox Workbench (Wave 36) ----
+
+    fun dismissInboxFeedback(expectedHubGen: Long? = null) =
+        inboxCoordinator.dismissFeedback(expectedHubGen)
+    fun collectInboxNow(expectedHubGen: Long? = null) =
+        inboxCoordinator.collectNow(expectedHubGen)
+    fun loadInboxFolders(force: Boolean = false, expectedHubGen: Long? = null) =
+        inboxCoordinator.loadFolders(force, expectedHubGen)
+    fun setInboxFolderFilter(filter: String, expectedHubGen: Long? = null) =
+        inboxCoordinator.setFolderFilter(filter, expectedHubGen)
+    fun moveInboxItemFolder(itemId: String, move: persona.core.contracts.InboxFolderMove, expectedHubGen: Long? = null) =
+        inboxCoordinator.moveItemFolder(itemId, move, expectedHubGen)
+    fun draftInboxReply(itemId: String, instruction: String = "", expectedHubGen: Long? = null) =
+        inboxCoordinator.draftReply(itemId, instruction, expectedHubGen)
+    fun clearInboxGeneratedDraft(itemId: String, expectedHubGen: Long? = null) =
+        inboxCoordinator.clearGeneratedDraft(itemId, expectedHubGen)
+    fun actOnInboxSuggestion(
+        itemId: String,
+        version: Long,
+        action: String,
+        text: String? = null,
+        expectedHubGen: Long? = null,
+    ) = inboxCoordinator.actOnSuggestion(itemId, version, action, text, expectedHubGen)
+    fun bulkActOnInboxItems(
+        itemIds: List<String>,
+        action: persona.core.contracts.api.InboxBulkAction,
+        expectedHubGen: Long? = null,
+    ) = inboxCoordinator.bulkActOnItems(itemIds, action, expectedHubGen)
+    fun undoLastInboxBulk(expectedHubGen: Long? = null) =
+        inboxCoordinator.undoLastBulk(expectedHubGen)
+    fun setInboxMutesPanelOpen(open: Boolean, expectedHubGen: Long? = null) =
+        inboxCoordinator.setMutesPanelOpen(open, expectedHubGen)
+    fun loadInboxMutes(force: Boolean = false, expectedHubGen: Long? = null) =
+        inboxCoordinator.loadMutes(force, expectedHubGen)
+    fun muteInboxItem(itemId: String, tag: String, expectedHubGen: Long? = null) =
+        inboxCoordinator.muteItem(itemId, tag, expectedHubGen)
+    fun unmuteInboxSource(muteId: String, manager: String? = null, expectedHubGen: Long? = null) =
+        inboxCoordinator.unmute(muteId, manager, expectedHubGen)
+    fun createTaskFromInboxItem(
+        itemId: String,
+        title: String,
+        notes: String = "",
+        markDone: Boolean = false,
+        expectedHubGen: Long? = null,
+    ) = inboxCoordinator.createTaskFromItem(itemId, title, notes, markDone, expectedHubGen)
+    fun loadPersonalTodoSections(manager: String? = null, expectedHubGen: Long? = null) =
+        inboxCoordinator.loadPersonalTodoSections(manager, expectedHubGen)
+    fun createPersonalTodoFromInboxItem(
+        itemId: String,
+        title: String,
+        dueDate: String? = null,
+        section: String? = null,
+        expectedHubGen: Long? = null,
+    ) = inboxCoordinator.createPersonalTodoFromItem(itemId, title, dueDate, section, expectedHubGen)
+    fun handOffInboxItem(itemId: String, text: String, expectedHubGen: Long? = null) =
+        inboxCoordinator.handOffItem(itemId, text, expectedHubGen)
     fun refreshSessionFiles(sessionKey: SessionKey, expectedHubGen: Long? = null) =
         knowledgeAndFilesCoordinator.refreshSessionFiles(sessionKey, expectedHubGen)
     fun toggleSessionFileDiff(sessionKey: SessionKey, path: String, staged: Boolean, expectedHubGen: Long? = null) =
@@ -1851,7 +2225,17 @@ class SpatialAppController(
         cwd: String? = null,
         launcherName: String? = null,
         expectedHubGen: Long? = null,
-    ) = messageSendCoordinator.startQuickAgentSession(machineId, agent, cwd, launcherName, expectedHubGen)
+        workspaceId: String? = null,
+        host: String? = null,
+    ) = messageSendCoordinator.startQuickAgentSession(
+        machineId = machineId,
+        agent = agent,
+        cwd = cwd,
+        launcherName = launcherName,
+        expectedHubGen = expectedHubGen,
+        workspaceId = workspaceId,
+        host = host,
+    )
     fun interruptSession(sessionKey: SessionKey, expectedHubGen: Long? = null) =
         messageSendCoordinator.interruptSession(sessionKey, expectedHubGen)
 
@@ -1888,6 +2272,73 @@ class SpatialAppController(
         agentLifecycleCoordinator.dismissError(sessionKey)
 
     // ---- Native Standalone Terminal Panes & Home Shell (Wave 16) ----
+
+    // ---- Native Worktree Manager (Wave 31) ----
+
+    fun refreshMachineWorktrees(machineId: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.refreshMachineWorktrees(machineId, expectedHubGen)
+
+    fun dismissWorktreeMachineFeedback(machineId: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.dismissMachineFeedback(machineId, expectedHubGen)
+
+    fun openCreateWorktree(target: SpatialWorktreeTarget, expectedHubGen: Long? = null) =
+        worktreesCoordinator.openCreateWorktree(target, expectedHubGen)
+
+    fun closeCreateWorktree(expectedHubGen: Long? = null) =
+        worktreesCoordinator.closeCreateWorktree(expectedHubGen)
+
+    fun prepareCreateWorktree(sourceKey: String, force: Boolean = true, expectedHubGen: Long? = null) =
+        worktreesCoordinator.prepareCreateWorktree(sourceKey, force, expectedHubGen)
+
+    fun switchToBasicCreateWorktree(sourceKey: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.switchToBasicCreate(sourceKey, expectedHubGen)
+
+    fun updateCreateWorktreeDraft(
+        sourceKey: String,
+        expectedHubGen: Long? = null,
+        transform: (SpatialWorktreeDraft, persona.core.contracts.api.WorktreePrepare?) -> SpatialWorktreeDraft,
+    ) = worktreesCoordinator.updateCreateDraft(sourceKey, expectedHubGen, transform)
+
+    fun searchWorktreeSources(sourceKey: String, query: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.searchWorktreeSources(sourceKey, query, expectedHubGen)
+
+    fun saveWorktreePreset(
+        sourceKey: String,
+        name: String,
+        directories: String,
+        expectedHubGen: Long? = null,
+    ) = worktreesCoordinator.saveWorktreePreset(sourceKey, name, directories, expectedHubGen)
+
+    fun submitCreateWorktree(sourceKey: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.submitCreateWorktree(sourceKey, expectedHubGen)
+
+    fun resetCreatedWorktree(sourceKey: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.resetCreatedWorktree(sourceKey, expectedHubGen)
+
+    fun openRenameWorktree(target: SpatialWorktreeTarget, expectedHubGen: Long? = null) =
+        worktreesCoordinator.openRenameWorktree(target, expectedHubGen)
+
+    fun closeRenameWorktree(expectedHubGen: Long? = null) =
+        worktreesCoordinator.closeRenameWorktree(expectedHubGen)
+
+    fun renameWorktree(target: SpatialWorktreeTarget, newName: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.renameWorktree(target, newName, expectedHubGen)
+
+    fun openAndPreviewDeleteWorktree(target: SpatialWorktreeTarget, expectedHubGen: Long? = null) =
+        worktreesCoordinator.openAndPreviewDeleteWorktree(target, expectedHubGen)
+
+    fun closeDeleteWorktree(expectedHubGen: Long? = null) =
+        worktreesCoordinator.closeDeleteWorktree(expectedHubGen)
+
+    fun confirmDeleteWorktree(
+        target: SpatialWorktreeTarget,
+        discardChanges: Boolean,
+        deleteBranch: Boolean,
+        expectedHubGen: Long? = null,
+    ) = worktreesCoordinator.confirmDeleteWorktree(target, discardChanges, deleteBranch, expectedHubGen)
+
+    fun reconcileDeleteWorktree(target: SpatialWorktreeTarget, expectedHubGen: Long? = null) =
+        worktreesCoordinator.reconcileDeleteWorktree(target, expectedHubGen)
 
     internal var terminalPanesOverrideForTest: persona.core.contracts.api.TerminalPanes?
         get() = terminalPanesCoordinator.terminalPanesOverride

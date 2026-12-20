@@ -116,6 +116,8 @@ func usageText() string {
   personad update-watch <pending>
                            the watchdog the hub starts over its own update (docs/operations/hub-update.md "Updating")
   personad upgrade check   check this build against the local Hub databases (read only)
+  personad trace [<id> | --recent] [--nodes] [--limit N] [--json]
+                           inspect causal trace spans across the hub, connected managers, and optionally nodes (read only)
   personad version [-v]     the version; -v adds the channel and build number`
 }
 
@@ -159,6 +161,9 @@ func main() {
 		return
 	case "quota":
 		finish(quotacli.Run(ctx, os.Args[2:], os.Stdout))
+		return
+	case "trace":
+		finish(hubcli.TraceTopLevel(ctx, os.Args[2:], os.Stdout))
 		return
 	}
 	selfprofile.Start(os.Args[1]) // only with PERSONA_PROFILE_DIR (docs/operations/profiling.md)

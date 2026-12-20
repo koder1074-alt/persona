@@ -917,7 +917,7 @@ so the extension does not need to read the hub's or the manager's data directory
 
 | Method | Parameters | Returns | Scope |
 | --- | --- | --- | --- |
-| `kb.list` | `{kind?,tag?,limit?,offset?,since?,bodyless_only?,observed_since?,exclude_source?}` | `{items,tags,total,next_offset?,bodyless_only?}`: one kind's ranked entities; with `bodyless_only: true`, `kind` may be empty for docs and meetings or name docs/meetings/events, untitled link-only stubs are included, hidden sensitive entries are omitted before paging, `limit` defaults to 500 and may be up to 2000, `observed_since` filters on `max(at, seen)` inclusively, and `exclude_source` optionally skips a source; `bodyless_only` cannot be combined with `body_state`, `tag` or `since`, and `exclude_source` is valid only with `bodyless_only` | `kb.read` |
+| `kb.list` | `{kind?,tag?,limit?,offset?,since?,bodyless_only?,observed_since?,exclude_source?}` | `{items,tags,total,next_offset?,bodyless_only?}`: one kind's ranked entities; with `bodyless_only: true`, `kind` may be empty for docs and meetings or name docs/meetings/events, untitled link-only stubs are included, hidden sensitive entries are omitted before paging, `limit` defaults to 500 and may be up to 2000, and `exclude_source` optionally skips a source. In both modes `observed_since` includes entries with `updated` (event or update time) or `seen` (first discovery in the KB) at or after the cutoff. Repeat sightings can leave both unchanged. Periodically page without time filters and deduplicate by kind and ID to reconcile current state; `bodyless_only` cannot be combined with `body_state`, `tag` or `since`, and `exclude_source` is valid only with `bodyless_only` | `kb.read` |
 | `kb.recent` | `{since,until?,kinds?,limit?,offset?,by_modified?}` | `{items,total,next_offset?}`: what came in from every source, newest first (`by_modified: true` filters and sorts by `modified_at`, falling back to `updated`) | `kb.read` |
 | `kb.get` | `{kind,id,recent_chars?}` or `{kind:"docs",ids,include_body?}` | `{detail,documents?}` | `kb.read` |
 | `kb.day` | `{id,day}`, day is `YYYY-MM-DD` | `{day,messages,prev,next,sent_origin}`; `messages[].n` is the 1-based line number in the source file | `kb.read`; `sent.read` adds origin marks |
@@ -993,10 +993,19 @@ instead of writing the hub's data directory. The manager forwards it as the call
 - An optional `idempotency_key` (up to 256 characters, trimmed) binds the last material write to its normalized payload.
   Only its digest is stored. Reusing that key with different content returns `invalid_params`. Equal content with any key or no key
   keeps both versions and the stored key unchanged and emits no changes. Restoring a trimmed transcript within retention is a material change.
+- **Date-only minutes** use the source date at exactly UTC midnight with no end or timed transcript. The hub keeps the date in `when` and detail metadata `date_only`,
+  omits the minutes span and excludes the recording from clock matches. A recent query must cover the whole archive day to select it by occurrence.
+  Send `YYYY-MM-DDT00:00:00Z` (or offset `+00:00`). Local midnight with a nonzero offset converts to a different UTC time.
+  Never invent an end time or a positive segment length for an unknown time. Either makes the import appear timed.
+  The hub stores `minutes.markdown` verbatim, so write the date there without a projected clock time.
+  For a real midnight meeting, supply its later `ended_at`. To correct a date later, reuse the recording ID with the actual times and a fresh idempotency key.
+  Supply `meeting` when the corresponding calendar item is known. The link alone does not establish a start time.
 - **The minutes** (`minutes: {markdown, title?, where?, attendees?, points?, decisions?, actions?, open?, language?}`) become `minutes.json` (`recordingwire.Minutes`; the hub sets `version`, `revision`,
   `generated_at`, `when`, `start` and `end`) and `minutes.md` (the Markdown as given: what searches and `kb.get` read). Each action needs an `id` (at most 64 characters) that stays the same across writes:
   a to-do the user made of an action keeps its `todo_id` when the minutes are written again. `meta.minutes_rev` is the revision written, so `minutes_state` is `ready` and the recording module makes no
   minutes of its own. Minutes or a transcript is required.
+  Points and decisions accept an optional string `who` when the source names the speaker or decision maker. Open questions omit it.
+  The hub preserves the supplied Markdown, so include attribution there too if it should appear in search and `kb.get`.
 - **Retention**: the recording is a meeting (`kind: meeting`, complete). Its text follows `recording_text_days` like the phone's (forever by default, #16412). Past a finite one a
   recording with minutes is trimmed to them and kept until `minutes_days` (forever by default, `docs/assistant/meeting-minutes.md` "Privacy"); one with only a transcript goes. A recording
   older than a finite `recording_text_days` is accepted (an extension may write old meetings), but without minutes the next retention round deletes it.
@@ -2204,11 +2213,21 @@ extensions configured in `manager.json`, and `trust: owner` extensions included 
   - **Extension-created rules**: mutes and policies created or edited by an extension record `created_by_extension` and only
     apply to AI-visible rows—never to quarantined rows, hidden chats, undeclared connectors, or merge survivors carrying
     hidden members—both immediately and on later owner edits or new arrivals.
+    - A policy belongs to whoever edited it last. An extension's `PATCH /api/v1/inbox/policies/{id}`, or its
+      `POST /api/v1/inbox/policies` on a target that already has a policy, makes the policy that extension's, including
+      one the owner created: from then on it no longer applies to hidden rows, which keep the tier they last had. The
+      owner's next `PATCH`, or `POST` on the same target, makes it the owner's again, and it covers hidden rows as before.
+    - A mute does not change hands that way: an extension's `POST /api/v1/inbox/mutes` on a target that is already muted
+      leaves the existing mute as it is, while the owner muting a target an extension muted makes that mute the owner's.
+    - `GET /api/v1/inbox/mutes`, `GET /api/v1/inbox/policies` and the `mute` / `policy` in a write's response show an
+      extension `created_by_extension` only when it names that extension; the owner sees every creator.
   - **Done-history scan limit**: `GET /api/v1/inbox/done` and `GET /api/v1/inbox/done/days` scan at most 200 raw database
-    pages per extension request. If the scan stops at that limit before reaching the end of history, the response sets
-    `"truncated": true` (and omits `next` on `/done` so no hidden item ID is exposed).
+    pages per extension request. If the scan stops at that limit while more history exists past its last page, the
+    response sets `"truncated": true` (and omits `next` on `/done` so no hidden item ID is exposed); a scan whose last
+    page ends the history is not truncated.
   - **Confirm-only reply drafts**: `POST /api/v1/inbox/{id}/draft` with `{"publish_suggestion": true}` creates a
-    confirm-only reply suggestion carrying `published_by_extension` (and `published_by_extension_name` when known) and records
+    confirm-only reply suggestion carrying `published_by_extension` (and `published_by_extension_name` when known, on one
+    line and cut to 64 characters with an ellipsis) and records
     the extension in the handling chain instead of attributing the suggestion to the assistant. Extensions cannot confirm
     suggestions (`403 extension_confirm_forbidden`).
 

@@ -363,14 +363,14 @@ func (s *Service) readNotedSpaces(ctx context.Context, ids []string) (map[string
 	return out, nil
 }
 
-// notedRefSpaces reads exact (machine, session) notes: the pair book first, one batch DB read for misses.
-func (s *Service) notedRefSpaces(ctx context.Context, refs [][2]string) map[[2]string]string {
+// notedRefSpaces reads exact (machine, session) notes: the pair book first, one batch DB read for misses; it returns the read error so ResolveHandoffs fails closed rather than treating a failed read as no note.
+func (s *Service) notedRefSpaces(ctx context.Context, refs [][2]string) (map[[2]string]string, error) {
 	reader, _ := s.store().(spacework.RefNoteReader)
 	out, err := spacework.RefNotes(ctx, refs, &s.convSpaces.noted, &s.convSpaces.mu, reader)
 	if err != nil {
 		s.logf("conversation spaces: read %d refs: %v", len(refs), err)
 	}
-	return out
+	return out, err
 }
 
 type spaceTold struct {

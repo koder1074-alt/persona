@@ -971,6 +971,7 @@ export function applyOptimisticPlacementEdits(
   };
 
   for (const op of operations) {
+    if (op.op === "undo_grouped_adoption") continue;
     if (op.op === "adopt_recommendation") {
       for (const conf of op.confirmed) {
         if (conf.leaf !== "binding" || !conf.target.id) continue;

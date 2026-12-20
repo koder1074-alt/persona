@@ -732,7 +732,7 @@ struct PlanTaskRow: View {
             FlowLayoutRow(spacing: Theme.Space.xs) {
                 Chip(text: machineName, symbol: Theme.Icon.laptop)
                 Chip(text: task.project, symbol: Theme.Icon.folder)
-                if let role = permission?.roleLabel, !role.isEmpty {
+                if let role = permission?.role, !role.isEmpty {
                     Chip(text: role, symbol: Theme.Icon.agents, look: .outline)
                 }
                 Chip(text: modelLabel, symbol: Theme.Icon.cpu)
@@ -751,6 +751,13 @@ struct PlanTaskRow: View {
                 if let ultra {
                     UltracodeChip(on: ultra.on, blocked: ultra.blocked, change: onUltra)
                 }
+            }
+            if !task.isReadOnly, let summary = task.rolePipeline?.summaryText, !summary.isEmpty {
+                Text(summary)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("plan.task.pipeline.summary")
             }
             if let preview = permission {
                 if let reason = preview.reason, !reason.isEmpty {

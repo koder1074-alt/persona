@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec"
 	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/agentexec/remotedriver"
+	"github.com/nwverse/persona/server/internal/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/errreport"
 	"github.com/nwverse/persona/server/internal/node/bridgehub"
@@ -711,7 +712,7 @@ func (rh *RuntimeHost) attachRuntimeDriver(h *runtimeConn, hello runtimeHello) {
 		return
 	}
 	if _, err := rh.remoteBridge.AttachNode(remotedriver.NewNodeHello(h.peer, hello.Runtime, hello.Agent, hello.Name, hello.Caps.Start, hello.Caps.Send, hello.Caps.Interrupt, hello.Caps.Close, hello.Caps.DriverSPI, hello.Driver, h.serial)); err != nil {
-		rh.logger.Printf("runtime %s #%d driver registry failed: %v", hello.Runtime, h.serial, err)
+		runtimeextras.LogRuntime(rh.logger.Printf, "driver_attach_failed", hello.Runtime, h.serial, "", err)
 	}
 }
 
@@ -753,8 +754,7 @@ func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daem
 	}
 	h := rh.reg.add(peer)
 	h.mu.Lock()
-	h.drop, h.daemon, h.relayExt = cancel, daemon, relayExt
-	h.pid, h.procID, h.sameUser = pid, procID, sameUser
+	h.drop, h.daemon, h.relayExt, h.pid, h.procID, h.sameUser = cancel, daemon, relayExt, pid, procID, sameUser
 	h.mu.Unlock()
 	peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		return rh.request(ctx, h, method, params)
@@ -798,7 +798,7 @@ func (rh *RuntimeHost) serveConn(ctx context.Context, c io.ReadWriteCloser, daem
 		if relaunched && rh.autoCompanions { // its bridge brings it back: it is restarting, not away (runtime_away)
 			rh.reg.rejoins.Left(time.Now(), id, h.label())
 		}
-		rh.logger.Printf("runtime %s #%d left: %v", id, h.serial, err)
+		runtimeextras.LogRuntime(rh.logger.Printf, "left", id, h.serial, "", err)
 	}
 	clearedLive := rh.reg.reconcileLive()
 	if n := rh.current(); n != nil {
@@ -845,11 +845,11 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 					}
 					h.mu.Unlock()
 					if !alreadyReady {
-						rh.logger.Printf("agy runtime: accepting outdated external companion #%d (hash %s) in update-only mode to self-update to %s", h.serial, hello.CompanionHash, builtinHash)
+						runtimeextras.LogRuntime(rh.logger.Printf, "update_only_accept", hello.Runtime, h.serial, hello.CompanionHash, nil)
 						return true, nil
 					}
 				}
-				rh.logger.Printf("agy runtime: preempting outdated external companion (hash %s) with builtin %s", hello.CompanionHash, builtinHash)
+				runtimeextras.LogRuntime(rh.logger.Printf, "preempt_outdated", hello.Runtime, h.serial, hello.CompanionHash, nil)
 				return false, &rpc.Error{Code: "runtime_conflict", Message: "outdated external agy companion; builtin takes precedence"}
 			}
 		}
@@ -1111,7 +1111,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		updateOnly, err := rh.registerRuntime(ctx, h, hello)
 		if err != nil {
 			rh.releaseHubAfterHello(h)
-			rh.logger.Printf("runtime %s #%d refused: %v", hello.Runtime, h.serial, err)
+			runtimeextras.LogRuntime(rh.logger.Printf, "refused", hello.Runtime, h.serial, "", err)
 			return nil, err
 		}
 		// Features this node speaks beyond the first protocol; each maps to its handler file:
@@ -1150,7 +1150,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 			return res, nil
 		}
 		rh.attachRuntimeDriver(h, hello)
-		rh.logger.Printf("runtime %s %s #%d connected", hello.Runtime, hello.Version, h.serial)
+		runtimeextras.LogRuntime(rh.logger.Printf, "connected", hello.Runtime, h.serial, hello.Version, nil)
 		rh.claimCodex(h, hello.CodexClaims)
 		if rh.autoCompanions && (hello.Launcher != "" || len(hello.Launchers) > 0) {
 			if n := rh.current(); n != nil && n.runtimePeer() != nil {
@@ -1343,7 +1343,7 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 			Pools []runtimePoolReport `json:"pools"`
 		}
 		if !h.isDaemon() && json.Unmarshal(params, &p) == nil {
-			h.setPools(cleanRuntimePools(p.Pools))
+			h.setPools(runtimereg.CleanPoolReports(p.Pools))
 		}
 		return
 	}

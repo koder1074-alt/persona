@@ -2,16 +2,16 @@ package assistant
 
 import (
 	"context"
-	"errors"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // Stopping the agents of finished tasks (docs/assistant/todos.md "Stop Agents of completed tasks"). Once a task opened from an
@@ -279,12 +279,9 @@ func (s *Service) doneTaskAgentStillLinked(a doneTaskAgent) bool {
 	if open || t == nil || t.Origin == "" || t.DoneAt == nil || !sameTaskCompletion(*t.DoneAt, a.doneAt) {
 		return false
 	}
-	for _, link := range t.Agents {
-		if link.MachineID == a.machine && link.SessionID == a.session && link.ReleasedAt == nil && link.DismissedAt == nil {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(t.Agents, func(link TodoAgent) bool {
+		return link.MachineID == a.machine && link.SessionID == a.session && link.ReleasedAt == nil && link.DismissedAt == nil
+	})
 }
 
 // taskStartupScreenCards requires positive evidence of a startup screen and preserves work or sensitive cards.
@@ -297,7 +294,7 @@ func (s *Service) taskStartupScreenCards(machine, session string) []string {
 		if ix.SessionID != session || !s.sameMachine(ix.MachineID, machine) {
 			continue
 		}
-		if ix.Kind != proto.IxScreen || ix.Private || ix.Secret || len(ix.Fields) > 0 || p.claimed || p.prepared != nil {
+		if !idleclose.StartupScreenCard(ix, p.claimed, p.prepared != nil) {
 			return nil
 		}
 		ids = append(ids, id)
@@ -317,6 +314,7 @@ func (s *Service) stopTaskStartup(ctx context.Context, refused taskCloseRefused,
 		return false
 	}
 	delete(refused, [2]string{a.machine, a.session})
+	s.tasks.softFail.Load().Reset(s.canonical(a.machine), a.session)
 	s.endSessionCards(a.machine, a.session, cards...)
 	s.logf("task %s: stopped agent %s/%s at its startup screen", a.todo, a.machine, a.session)
 	return true
@@ -350,10 +348,7 @@ func (s *Service) doneTaskAgentRow(ctx context.Context, lists map[string]map[str
 		if err != nil {
 			return proto.Session{}, false
 		}
-		list = make(map[string]proto.Session, len(got))
-		for _, c := range got {
-			list[c.SessionID] = c
-		}
+		list = taskapp.IndexSessionsByID(got)
 		lists[a.machine] = list
 	}
 	c, ok := list[a.session]
@@ -396,6 +391,7 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 			*outToken[0] = out.RetirementToken
 		}
 		delete(refused, key)
+		s.tasks.softFail.Load().Reset(s.canonical(machine), c.SessionID)
 		s.logf("%s: closed reversible runtime agent %s/%s via session.retire_guarded", who, machine, c.SessionID)
 		return true
 	}
@@ -408,30 +404,24 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 		return false
 	}
 	delete(refused, key)
-	switch {
-	case res.Closed:
-		s.logf("%s: closed agent %s/%s and its terminal (close_ended_terminals)", who, machine, c.SessionID)
-	case res.Stopped:
-		s.logf("%s: stopped agent %s/%s (its terminal stays)", who, machine, c.SessionID)
+	s.tasks.softFail.Load().Reset(s.canonical(machine), c.SessionID)
+	if msg := taskapp.RetireOutcomeLog(who, machine, c.SessionID, res.Stopped, res.Closed); msg != "" {
+		s.logf("%s", msg)
 	}
 	return true
 }
 
-func retirementPaneMissing(err error) bool {
-	var re *rpc.Error
-	return errors.As(err, &re) && idleclose.IsPaneNotFoundError(re.Code, re.Message)
-}
+var retirementPaneMissing = taskapp.RetirementPaneMissing
 
 func (s *Service) noteTaskCloseError(refused taskCloseRefused, who, machine string, c proto.Session, now time.Time, err error) {
-	var re *rpc.Error
-	if errors.As(err, &re) { // a refusal, including an old peer without guarded stop: not again for a while
-		key := [2]string{machine, c.SessionID}
-		if prev, ok := refused[key]; !ok || prev.why != err.Error() {
-			s.logf("%s: agent %s/%s left open: %v", who, machine, c.SessionID, err)
-		}
+	key := [2]string{machine, c.SessionID}
+	prev, had := refused[key]
+	msg, isRefusal := taskapp.TaskCloseErrorLog(who, machine, c.SessionID, err, prev.why, had)
+	if msg != "" {
+		s.logf("%s", msg)
+	}
+	if isRefusal {
 		refused[key] = taskCloseRefusal{updated: c.UpdatedAt, at: now, why: err.Error()}
-	} else {
-		s.logf("%s: close agent %s/%s: %v", who, machine, c.SessionID, err)
 	}
 }
 
@@ -467,8 +457,6 @@ func (s *Service) archiveRetiredTaskAgent(ctx context.Context, a doneTaskAgent, 
 	if !a.superseded {
 		c.ReadOnlyReason = i18n.T(s.lang(rctx), "hub-agent_archives.task_closed")
 	}
-	rctx = idleclose.WithAutoArchiveGuard(withArchiveSource(rctx, &proto.ArchiveSource{
-		Kind: proto.ArchiveSourceTaskRetired, Action: proto.ArchiveActionTaskRetired, TodoID: proto.ArchiveTodoID(a.todo),
-	}), expectGen, idleclose.RetirementToken(ctx))
+	rctx = idleclose.WithAutoArchiveGuard(withArchiveSource(rctx, taskapp.TaskRetiredArchiveSource(a.todo)), expectGen, idleclose.RetirementToken(ctx))
 	_, _ = s.persistRetiredArchive(rctx, mid, c, "closed task agent", time.Time{})
 }

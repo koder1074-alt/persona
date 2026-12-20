@@ -23,7 +23,7 @@ This proposal adds one server-projected **WorkItem** model: a closed kind enum (
 | `Workflows []Workflow` | `server/internal/proto/workflow.go` | Workflow runs with phases, agent counts and status |
 | Child sessions | session rows with `is_subagent` / `parent_session_id` / `folded_under` | Runtime child threads (Codex, Paseo, …), independent rows folded into the parent chat |
 
-Retained outcomes add a fifth source: `background_ended []BackgroundTask` on `Session.Hierarchy` (`server/internal/proto/session_hierarchy.go`; finished shell/Monitor outcomes from the last day, at most eight).
+Retained outcomes add a fifth source: `background_ended []BackgroundTask` on `Session.Hierarchy` (`server/internal/proto/session_hierarchy.go`; finished shell/Monitor outcomes from the last day, bounded per runtime: Antigravity rows keep up to `agy.BackgroundEndedLimit` (20), so no client may assume a fixed bound).
 
 ### 1.2 The same unit is counted several times
 
@@ -257,7 +257,11 @@ The chip label is a count ("3 running"), never the ambiguous "background tasks" 
 **Phasing**
 
 - **P0 (this PR):** RFC, taxonomy, identity rules, decisions closed. No code.
-- **P1 server:** `workitems` domain slice under `convwork` (or a sibling core slice), collector + dedup, `GET …/work`, item-derived totals, wire generation, tests with real-shaped fixtures for every source and correlation case. The route is registered wherever `…/info` is: `server/internal/hub/session_routes.go`, the scope tables in `server/internal/extwire/scopes.go` and `server/internal/hub/httpauth/scopes.go`, and the route lists `server/internal/hub/testdata/hub_routes_allowed.txt` and `server/internal/archguard/testdata/central_lists/extwire_route_scopes.txt`. The PR states whether extensions may read it (as `…/info` does via `extensionReadable`) and under which scope. The `server/internal/assistant` tree (including `convwork`) is classified `core` in `schema/module-classification.txt` under the `classified core go server` rule in `schema/core-paths.txt`; module-owned directories such as `server/extensions/<id>` are the exception and stay outside the core-change gate. The implementation PR therefore carries the `core-change` label and answers the three extension-first questions per `CLAUDE.md`.
+- **P1 server:** `workitems` domain slice under `convwork` (or a sibling core slice), collector + dedup, `GET …/work`, item-derived totals, wire generation, tests with real-shaped fixtures for every source and correlation case. The route is registered in `server/internal/hub/session_routes.go` and pinned in `server/internal/hub/testdata/hub_routes_allowed.txt`; `server/internal/hub/testdata/route_scopes.txt` (checked by `TestRouteScopes`) records the access decision for it. The PR makes two access decisions explicitly:
+  - **Read-only role.** If the read-only role may call it, as it may call `…/info`, the pattern joins `readOnlyRoutes` in `server/internal/hub/httpauth/scopes.go`.
+  - **Extensions.** A route with no scope entry is for full credentials only and needs nothing more. To open it to extensions, give it a scope from its domain's own file `server/internal/extwire/<domain>_scopes.go` through `addRouteScopes`. The `RouteScopes` literal in `server/internal/extwire/scopes.go` and its golden `server/internal/archguard/testdata/central_lists/extwire_route_scopes.txt` are frozen and take no new key (`docs/server/architecture.md`, "Registering a domain's entries"). Also wrap the handler in `extensionReadable` and add its entry in `server/internal/hub/extension_reach_test.go` (`TestEveryExtensionRouteIsBounded`).
+
+  The `server/internal/assistant` tree (including `convwork`) is classified `core` in `schema/module-classification.txt` under the `classified core go server` rule in `schema/core-paths.txt`; module-owned directories such as `server/extensions/<id>` are the exception and stay outside the core-change gate. The implementation PR therefore carries the `core-change` label and answers the three extension-first questions per `CLAUDE.md`.
 - **P2 web:** panel consumes the endpoint with the legacy fallback; chip and strip keyed by item id; unit tests for ordering/grouping/counts; light/dark screenshots.
 - **P3 iOS / Android:** parity sheet and chip; iOS simulator screenshots light/dark (including watch if the chip appears there), Android shots via the standard script.
 
@@ -280,7 +284,7 @@ The chip label is a count ("3 running"), never the ambiguous "background tasks" 
 - **D2 — Workflow as its own kind.** Recommend yes (section 3.1). Alternative: fold into `agent` with a parent grouping.
 - **D3 — Wire shape.** Recommend dedicated `GET …/work` endpoint (section 6.2). Alternative: embed items in session info/detail.
 - **D4 — Todos in the item list.** Recommend no in v1: todos stay in the task dock; they remain in the aggregate totals. Alternative: include them as a fifth `todo` kind with an open-task action.
-- **D5 — Retention window.** Recommend reusing the `done_recent` 24-hour manager window for the Finished section, with the node's `background_ended` retention as the source for shell/Monitor outcomes. That retention keeps at most eight outcomes, so the section can show fewer finished commands than ran in the window; the panel says so rather than implying the list is complete.
+- **D5 — Retention window.** Recommend reusing the `done_recent` 24-hour manager window for the Finished section, with the node's `background_ended` retention as the source for shell/Monitor outcomes. That retention is bounded per runtime (section 1.1), so the section can show fewer finished commands than ran in the window; the panel says so rather than implying the list is complete.
 
 ## 10. Related
 

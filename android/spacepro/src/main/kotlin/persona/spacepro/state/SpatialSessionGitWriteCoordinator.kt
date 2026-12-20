@@ -109,6 +109,14 @@ object SpatialGitWriteModel {
             VALID_BRANCH_REGEX.matches(name)
     }
 
+    /** Strips `<remote>/` prefix for remote-only branches so the node creates/switches the tracking local branch. */
+    fun switchBranchTarget(branchName: String, remote: Boolean): String {
+        val trimmed = branchName.trim()
+        if (!remote) return trimmed
+        val stripped = trimmed.substringAfter('/', trimmed).trim()
+        return stripped.ifEmpty { trimmed }
+    }
+
     fun mergeReadiness(pr: SessionGitPullRequest): SpatialGitPrMergeReadiness = when {
         pr.state != SessionGitPullRequestState.OPEN || pr.draft -> SpatialGitPrMergeReadiness.NotReady
         pr.mergeable == SessionGitMergeableState.CONFLICTING || pr.mergeState == SessionGitMergeStateStatus.DIRTY ->
@@ -524,6 +532,7 @@ internal class SpatialSessionGitWriteCoordinator(
         runSerializedWrite(
             sessionKey = sessionKey,
             expectedHubGen = expectedHubGen,
+            refreshStatusOnFailure = true,
             demoMutation = { cur ->
                 val status = cur.status ?: return@runSerializedWrite cur
                 val updated = status.behind > 0
@@ -710,6 +719,7 @@ internal class SpatialSessionGitWriteCoordinator(
         runSerializedWrite(
             sessionKey = sessionKey,
             expectedHubGen = expectedHubGen,
+            refreshStatusOnFailure = true,
             demoMutation = { cur ->
                 val status = cur.status ?: return@runSerializedWrite cur
                 gitPrJobs.remove(sessionKey)?.cancel()
@@ -878,8 +888,11 @@ internal class SpatialSessionGitWriteCoordinator(
         runSerializedWrite(
             sessionKey = sessionKey,
             expectedHubGen = expectedHubGen,
+            refreshStatusOnFailure = true,
             demoMutation = { cur ->
                 val status = cur.status ?: return@runSerializedWrite cur
+                gitStashesJobs.remove(sessionKey)?.cancel()
+                gitStashesSeq[sessionKey] = (gitStashesSeq[sessionKey] ?: 0L) + 1L
                 val existing = if (cur.gitStashesLoaded) cur.gitStashes else SpatialGitWriteModel.demoStashes()
                 val newEntry = SessionGitStashEntry(
                     index = 0,
@@ -891,6 +904,7 @@ internal class SpatialSessionGitWriteCoordinator(
                 cur.copy(
                     status = status.copy(files = emptyList(), stashes = reindexed.size),
                     gitStashes = reindexed,
+                    gitStashesLoading = false,
                     gitStashesLoaded = true,
                     selectedDiffPath = null,
                     selectedDiffStaged = false,
@@ -911,8 +925,14 @@ internal class SpatialSessionGitWriteCoordinator(
                 )
             },
             onLiveSuccess = { cur, result, _ ->
+                gitStashesJobs.remove(sessionKey)?.cancel()
+                gitStashesSeq[sessionKey] = (gitStashesSeq[sessionKey] ?: 0L) + 1L
                 applyWriteResult(
-                    cur = cur.copy(gitStashes = result.stashes, gitStashesLoaded = true),
+                    cur = cur.copy(
+                        gitStashes = result.stashes,
+                        gitStashesLoading = false,
+                        gitStashesLoaded = true,
+                    ),
                     result = result,
                     noticeKind = SpatialGitWriteNoticeKind.Stashed,
                 )
@@ -952,7 +972,10 @@ internal class SpatialSessionGitWriteCoordinator(
         runSerializedWrite(
             sessionKey = sessionKey,
             expectedHubGen = expectedHubGen,
+            refreshStatusOnFailure = true,
             demoMutation = { cur ->
+                gitStashesJobs.remove(sessionKey)?.cancel()
+                gitStashesSeq[sessionKey] = (gitStashesSeq[sessionKey] ?: 0L) + 1L
                 val existing = if (cur.gitStashesLoaded) cur.gitStashes else SpatialGitWriteModel.demoStashes()
                 val nextStashes = if (op == SessionGitStashOp.APPLY) {
                     existing
@@ -966,6 +989,7 @@ internal class SpatialSessionGitWriteCoordinator(
                     selectedDiffStaged = if (op != SessionGitStashOp.DROP) false else cur.selectedDiffStaged,
                     selectedDiff = if (op != SessionGitStashOp.DROP) null else cur.selectedDiff,
                     gitStashes = nextStashes,
+                    gitStashesLoading = false,
                     gitStashesLoaded = true,
                     gitWriteBusy = false,
                     gitWriteFeedback = SpatialGitWriteFeedback(noticeKind = noticeKind),
@@ -979,12 +1003,15 @@ internal class SpatialSessionGitWriteCoordinator(
                 )
             },
             onLiveSuccess = { cur, result, _ ->
+                gitStashesJobs.remove(sessionKey)?.cancel()
+                gitStashesSeq[sessionKey] = (gitStashesSeq[sessionKey] ?: 0L) + 1L
                 applyWriteResult(
                     cur = cur.copy(
                         selectedDiffPath = if (op != SessionGitStashOp.DROP) null else cur.selectedDiffPath,
                         selectedDiffStaged = if (op != SessionGitStashOp.DROP) false else cur.selectedDiffStaged,
                         selectedDiff = if (op != SessionGitStashOp.DROP) null else cur.selectedDiff,
                         gitStashes = result.stashes,
+                        gitStashesLoading = false,
                         gitStashesLoaded = true,
                     ),
                     result = result,
@@ -1112,6 +1139,8 @@ internal class SpatialSessionGitWriteCoordinator(
             sessionKey = sessionKey,
             expectedHubGen = expectedHubGen,
             demoMutation = { cur ->
+                gitPrJobs.remove(sessionKey)?.cancel()
+                gitPrSeq[sessionKey] = (gitPrSeq[sessionKey] ?: 0L) + 1L
                 val branch = cur.status?.branch?.takeIf(String::isNotBlank) ?: "feat/demo"
                 val created = SessionGitPullRequest(
                     number = demoPrCounter++,
@@ -1128,6 +1157,7 @@ internal class SpatialSessionGitWriteCoordinator(
                 )
                 cur.copy(
                     gitPullRequest = created,
+                    gitPullRequestLoading = false,
                     gitPullRequestLoaded = true,
                     gitPullRequestError = null,
                     gitWriteBusy = false,
@@ -1150,8 +1180,11 @@ internal class SpatialSessionGitWriteCoordinator(
                 )
             },
             onLiveSuccess = { cur, answer, _ ->
+                gitPrJobs.remove(sessionKey)?.cancel()
+                gitPrSeq[sessionKey] = (gitPrSeq[sessionKey] ?: 0L) + 1L
                 cur.copy(
                     gitPullRequest = answer.pr,
+                    gitPullRequestLoading = false,
                     gitPullRequestLoaded = true,
                     gitPullRequestError = null,
                     gitWriteBusy = false,
@@ -1183,6 +1216,8 @@ internal class SpatialSessionGitWriteCoordinator(
             sessionKey = sessionKey,
             expectedHubGen = expectedHubGen,
             demoMutation = { cur ->
+                gitPrJobs.remove(sessionKey)?.cancel()
+                gitPrSeq[sessionKey] = (gitPrSeq[sessionKey] ?: 0L) + 1L
                 val existing = cur.gitPullRequest ?: return@runSerializedWrite cur.copy(gitWriteBusy = false)
                 val updated = when {
                     autoOff -> existing.copy(autoMerge = false)
@@ -1191,7 +1226,9 @@ internal class SpatialSessionGitWriteCoordinator(
                 }
                 cur.copy(
                     gitPullRequest = updated,
+                    gitPullRequestLoading = false,
                     gitPullRequestLoaded = true,
+                    gitPullRequestError = null,
                     gitWriteBusy = false,
                     gitWriteFeedback = SpatialGitWriteFeedback(
                         noticeKind = noticeKind,
@@ -1212,8 +1249,11 @@ internal class SpatialSessionGitWriteCoordinator(
                 )
             },
             onLiveSuccess = { cur, answer, _ ->
+                gitPrJobs.remove(sessionKey)?.cancel()
+                gitPrSeq[sessionKey] = (gitPrSeq[sessionKey] ?: 0L) + 1L
                 cur.copy(
                     gitPullRequest = answer.pr ?: cur.gitPullRequest,
+                    gitPullRequestLoading = false,
                     gitPullRequestLoaded = true,
                     gitPullRequestError = null,
                     gitWriteBusy = false,
@@ -1229,6 +1269,7 @@ internal class SpatialSessionGitWriteCoordinator(
     private fun <T> runSerializedWrite(
         sessionKey: SessionKey,
         expectedHubGen: Long?,
+        refreshStatusOnFailure: Boolean = false,
         demoMutation: (SpatialSessionFilesState) -> SpatialSessionFilesState,
         liveCall: suspend (SessionFiles, String) -> T,
         onLiveSuccess: (SpatialSessionFilesState, T, Long) -> SpatialSessionFilesState,
@@ -1280,6 +1321,7 @@ internal class SpatialSessionGitWriteCoordinator(
             var successValue: T? = null
             var succeeded = false
             var cancelledDuringWrite = false
+            var shouldRefreshAfterFailure = false
             synchronized(hubStorageLock) {
                 if (currentGenLocked() != hubGen || activeLiveConnectionLocked() !== connection) return@launch
                 if (gitWriteSeq[sessionKey] != writeSeq) return@launch
@@ -1291,6 +1333,10 @@ internal class SpatialSessionGitWriteCoordinator(
                     updateSessionFiles(sessionKey) { cur -> onLiveSuccess(cur, value, hubGen) }
                 }.onFailure { failure ->
                     val classified = SpatialGitWriteModel.classifyFailure(failure, state.value.selectedLanguageTag)
+                    shouldRefreshAfterFailure = refreshStatusOnFailure &&
+                        !classified.readOnly403 &&
+                        !classified.hubUnsupported &&
+                        classified.errorCode != SessionGitWriteErrorCode.NODE_OUTDATED
                     updateSessionFiles(sessionKey) { cur ->
                         cur.copy(
                             gitWriteBusy = false,
@@ -1310,7 +1356,7 @@ internal class SpatialSessionGitWriteCoordinator(
                 @Suppress("UNCHECKED_CAST")
                 afterLiveSuccess.invoke(successValue as T, hubGen, scheduleRefresh)
             }
-            if ((cancelledRefresh || cancelledDuringWrite) && !refreshScheduled) {
+            if ((cancelledRefresh || cancelledDuringWrite || shouldRefreshAfterFailure) && !refreshScheduled) {
                 scheduleRefresh()
             }
         }

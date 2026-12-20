@@ -223,6 +223,10 @@ class SpaceProWave30SessionGitWritePrTest {
         assertFalse(SpatialGitWriteModel.isValidBranchName("foo.lock"))
         assertFalse(SpatialGitWriteModel.isValidBranchName("has space"))
 
+        assertEquals("feature/x", SpatialGitWriteModel.switchBranchTarget("origin/feature/x", remote = true))
+        assertEquals("main", SpatialGitWriteModel.switchBranchTarget("upstream/main", remote = true))
+        assertEquals("feat/local", SpatialGitWriteModel.switchBranchTarget("feat/local", remote = false))
+
         val basePr = SessionGitPullRequest(number = 10, state = SessionGitPullRequestState.OPEN)
         assertEquals(SpatialGitPrMergeReadiness.NotReady, SpatialGitWriteModel.mergeReadiness(basePr.copy(draft = true)))
         assertEquals(SpatialGitPrMergeReadiness.NotReady, SpatialGitWriteModel.mergeReadiness(basePr.copy(state = SessionGitPullRequestState.MERGED)))
@@ -696,6 +700,28 @@ class SpaceProWave30SessionGitWritePrTest {
             assertTrue(state.value.sessionFilesBySession[sessionKey]!!.gitWriteBusy)
             parentScope.coroutineContext.cancelChildren()
             awaitCondition { !state.value.sessionFilesBySession[sessionKey]!!.gitWriteBusy }
+
+            // Wave 30 post-merge polish: failed mutating stash op schedules status refresh while keeping error banner.
+            val statusCountBeforeConflict = statusCalls.get()
+            fakeFiles.onStash = { req ->
+                if (req.op == SessionGitStashOp.APPLY) {
+                    throw HubFailure(HubError.Server, status = 409, code = "git_stash_conflicted", message = "conflict")
+                }
+                SessionGitWriteResult(stashes = emptyList())
+            }
+            gitCoordinator.mutateStash(
+                sessionKey = sessionKey,
+                entry = SessionGitStashEntry(index = 0, oid = validOid, message = "conflicting"),
+                op = SessionGitStashOp.APPLY,
+                expectedHubGen = 1L,
+            )
+            awaitCondition {
+                val cur = state.value.sessionFilesBySession[sessionKey]!!
+                !cur.gitWriteBusy &&
+                    statusCalls.get() > statusCountBeforeConflict &&
+                    !cur.loading &&
+                    cur.gitWriteFeedback?.errorCode == SessionGitWriteErrorCode.GIT_STASH_CONFLICTED
+            }
         } finally {
             parentScope.cancel()
         }

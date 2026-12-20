@@ -46,6 +46,12 @@ func ManagerBreakerProbe(_ context.Context, m *models.Component, cards *cardburs
 	})
 	reg.Register(func(now time.Time) []breakerreg.Snapshot { return channelPaceSnapshots(m, now) })
 	reg.Register(func(time.Time) []breakerreg.Snapshot { return launcherHealthSnapshots(m) })
+	reg.Register(func(now time.Time) []breakerreg.Snapshot {
+		if m == nil {
+			return breakerreg.SummarizeClosed("models.canary", nil, breakerreg.DefaultMaxActive)
+		}
+		return m.CanaryBreakerSnapshots(now)
+	})
 	reg.Register(cards.BreakerSnapshots)
 	reg.Register(func(now time.Time) []breakerreg.Snapshot { return spendcap.Default().BreakerSnapshots(now) })
 	reg.Register(func(now time.Time) []breakerreg.Snapshot {

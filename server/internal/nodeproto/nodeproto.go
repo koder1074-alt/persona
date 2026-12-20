@@ -348,13 +348,16 @@ const ResumeWindowSeconds = 30
 // ping comes up to 30 s later and its silence check takes 15 s more, then it tries. The node keeps it past all that.
 const ResumeKeepSeconds = 60
 
+// MethodDebugTraceQuery queries a node's local bounded causal trace ring buffer on the control lane.
+const MethodDebugTraceQuery = "debug.trace_query"
+
 // ControlLane and BulkLane say which messages of a framed node connection go on those lanes (rpc.Peer.EnableLanes,
 // docs/protocol/protocol.md "Lanes"): a method names a request and its answer, an event itself. Every other request and
 // answer goes on the interactive lane, every other event on the events lane, rpc.cancel on control. Both ends use these
 // lists; a name one end does not know only changes the order its own side writes in.
 var (
-	// ControlLane: the heartbeat, and the port streams' credit, which bulk waits for.
-	ControlLane = []string{"ping", "stream.ack"}
+	// ControlLane: the heartbeat, trace diagnostics, and the port streams' credit, which bulk waits for.
+	ControlLane = []string{"ping", "stream.ack", MethodDebugTraceQuery}
 	// BulkLane: what carries a file's or a package's bytes, and a forwarded port's.
 	BulkLane = []string{"file.chunk", "file.read", "file.upload.chunk", "node.update.chunk", "stream.data"}
 	// NodeCreditReplies: the node's answers that can run to megabytes (a page of a transcript, an item whole, an

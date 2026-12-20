@@ -24,18 +24,26 @@ func (h Handoff) Known() bool { return h.known }
 func (h Handoff) Spaces() []string { return h.spaces }
 
 // ResolveHandoffs merges the exact persisted notes (notes) with the leader directory/run evidence
-// (leaders) for every composite ref id -> (machine, session). It batches the note read once.
-func ResolveHandoffs(ctx context.Context, refs map[string][2]string, notes func(context.Context, [][2]string) map[[2]string]string, leaders func(context.Context, string, string) ([]string, bool)) map[string]Handoff {
+// (leaders) for every composite ref id -> (machine, session). It batches the note read once. A note
+// read error is not swallowed: a pair with no authoritative non-empty cached note stays unknown even
+// when the leader reports a visible directory, so a failed read can never release a hidden receipt.
+func ResolveHandoffs(ctx context.Context, refs map[string][2]string, notes func(context.Context, [][2]string) (map[[2]string]string, error), leaders func(context.Context, string, string) ([]string, bool)) map[string]Handoff {
 	pairs := make([][2]string, 0, len(refs))
 	for _, k := range refs {
 		pairs = append(pairs, k)
 	}
-	noted := notes(ctx, pairs)
+	noted, noteErr := notes(ctx, pairs)
 	out := make(map[string]Handoff, len(refs))
 	for id, k := range refs {
 		leader, known := leaders(ctx, k[0], k[1])
 		sp, notedOK := noted[k]
 		spaces, known := HandoffSpaces(sp, notedOK, leader, known)
+		if noteErr != nil && !(notedOK && sp != "") {
+			// The exact read failed and this pair has no authoritative non-empty note. Leader
+			// evidence is only an out-of-space visible directory here; keep the ref unknown so
+			// the caller's fail-closed gate blocks it. The merged spaces stay for hidden judging.
+			known = false
+		}
 		out[id] = Handoff{space: spaces[0], known: known, spaces: spaces}
 	}
 	return out
@@ -58,6 +66,13 @@ func HandoffSpaces(noted string, notedOK bool, leader []string, leaderKnown bool
 	}
 	slices.Sort(spaces)
 	spaces = slices.Compact(spaces)
+	// The empty (assistant-own) marker sorts first, which would make Space() report "" even when a
+	// durable non-empty space is present. Keep every space for policy judging but move the empty
+	// marker last so the representative is the first real (deterministic) space.
+	if len(spaces) > 1 && spaces[0] == "" {
+		nonEmpty := slices.Clone(spaces[1:])
+		spaces = append(nonEmpty, "")
+	}
 	if len(spaces) == 0 {
 		spaces = []string{""}
 	}

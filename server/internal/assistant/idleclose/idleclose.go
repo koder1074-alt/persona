@@ -726,3 +726,8 @@ func StopIfIdleParams(sessionID string, cause proto.StopCause, closeTerminal boo
 	}
 	return params
 }
+
+// StartupScreenCard reports whether an interaction is a plain, unclaimed, non-sensitive startup screen card.
+func StartupScreenCard(ix proto.Interaction, claimed, hasPrepared bool) bool {
+	return ix.Kind == proto.IxScreen && !ix.Private && !ix.Secret && len(ix.Fields) == 0 && !claimed && !hasPrepared
+}

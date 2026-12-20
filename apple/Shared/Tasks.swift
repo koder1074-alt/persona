@@ -30,95 +30,6 @@ nonisolated struct TodoPrerequisite: Codable, Hashable, Sendable {
     }
 }
 
-/// The server's proposed start permissions for one task in a plan, before any task, worktree, or session is created.
-nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
-    var requested: String = ""
-    var effective: String = ""
-    var source: String = ""
-    var reason: String? = nil
-    var revision: String = ""
-    var allowedModes: [String] = []
-    var machine: String = ""
-    var roleHandle: String? = nil
-    var roleLabel: String? = nil
-    var workspace: String = ""
-    var launcher: String = ""
-    var host: String? = nil
-    var agent: String = ""
-    var model: String? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case requested, effective, source, reason, revision, machine, workspace, launcher, host, agent, model
-        case allowedModes = "allowed_modes"
-        case roleHandle = "role_id"
-        case roleLabel = "role"
-    }
-
-    init(requested: String = "", effective: String = "", source: String = "", reason: String? = nil,
-         revision: String = "", allowedModes: [String] = [], machine: String = "", roleHandle: String? = nil,
-         roleLabel: String? = nil, workspace: String = "", launcher: String = "", host: String? = nil,
-         agent: String = "", model: String? = nil) {
-        self.requested = requested
-        self.effective = effective
-        self.source = source
-        self.reason = reason
-        self.revision = revision
-        self.allowedModes = allowedModes
-        self.machine = machine
-        self.roleHandle = roleHandle
-        self.roleLabel = roleLabel
-        self.workspace = workspace
-        self.launcher = launcher
-        self.host = host
-        self.agent = agent
-        self.model = model
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        requested = (try? c.decodeIfPresent(String.self, forKey: .requested)) ?? ""
-        effective = (try? c.decodeIfPresent(String.self, forKey: .effective)) ?? ""
-        source = (try? c.decodeIfPresent(String.self, forKey: .source)) ?? ""
-        reason = try? c.decodeIfPresent(String.self, forKey: .reason)
-        revision = (try? c.decodeIfPresent(String.self, forKey: .revision)) ?? ""
-        allowedModes = (try? c.decodeIfPresent([String].self, forKey: .allowedModes)) ?? []
-        machine = (try? c.decodeIfPresent(String.self, forKey: .machine)) ?? ""
-        roleHandle = try? c.decodeIfPresent(String.self, forKey: .roleHandle)
-        roleLabel = try? c.decodeIfPresent(String.self, forKey: .roleLabel)
-        workspace = (try? c.decodeIfPresent(String.self, forKey: .workspace)) ?? ""
-        launcher = (try? c.decodeIfPresent(String.self, forKey: .launcher)) ?? ""
-        host = try? c.decodeIfPresent(String.self, forKey: .host)
-        agent = (try? c.decodeIfPresent(String.self, forKey: .agent)) ?? ""
-        model = try? c.decodeIfPresent(String.self, forKey: .model)
-    }
-}
-
-/// Per-task permission previews returned by `POST /api/v1/task-plans/{id}/permission-preview`.
-nonisolated struct PlanPermissionReview: Codable, Hashable, Sendable {
-    var permissions: [TaskPermissionPreview]
-    var readyCount: Int
-    var blockedCount: Int
-
-    enum CodingKeys: String, CodingKey {
-        case permissions
-        case readyCount = "ready_count"
-        case blockedCount = "blocked_count"
-    }
-
-    init(permissions: [TaskPermissionPreview] = [], readyCount: Int = 0, blockedCount: Int = 0) {
-        self.permissions = permissions
-        self.readyCount = readyCount
-        self.blockedCount = blockedCount
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        permissions = (try? c.decodeIfPresent([TaskPermissionPreview].self, forKey: .permissions)) ?? []
-        readyCount = (try? c.decodeIfPresent(Int.self, forKey: .readyCount)) ?? 0
-        blockedCount = (try? c.decodeIfPresent(Int.self, forKey: .blockedCount)) ?? 0
-    }
-}
-
 /// One task of a plan, as the assistant proposed it (and the user may have edited it).
 nonisolated struct PlanTask: Codable, Hashable, Sendable {
     var title: String
@@ -198,14 +109,56 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         }
     }
 
+    /// Read-only role pipeline spec proposed by the assistant (#35771).
+    nonisolated struct RolePipelineSpec: Decodable, Hashable, Sendable {
+        nonisolated struct Stage: Decodable, Hashable, Sendable {
+            var kind: RolePipelineStageKind?
+            var role: CollaborationRoleSlug?
+        }
+        var enabled: Bool
+        var stages: [Stage]?
+
+        var summaryText: String {
+            guard enabled else { return "" }
+            if let stages, !stages.isEmpty {
+                let parts = stages.compactMap { stage -> String? in
+                    switch stage.kind {
+                    case .investigate: return String(localized: "Investigate")
+                    case .design: return String(localized: "Design")
+                    case .implement: return String(localized: "Implement")
+                    case .verify: return String(localized: "Verify")
+                    case .review: return String(localized: "Review")
+                    case .custom: return String(localized: "Custom")
+                    case .unknown(let raw):
+                        let role = stage.role?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if !role.isEmpty { return role }
+                        let fallback = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return fallback.isEmpty ? nil : fallback
+                    case nil:
+                        let r = stage.role?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        return r.isEmpty ? nil : r
+                    }
+                }
+                if !parts.isEmpty { return parts.joined(separator: " › ") }
+            }
+            return [
+                String(localized: "Investigate"),
+                String(localized: "Implement"),
+                String(localized: "Review"),
+            ].joined(separator: " › ")
+        }
+    }
+
     var dispatch: Dispatch?
     var resolved: ResolvedLaunch?
+    var rolePipeline: RolePipelineSpec?
 
     enum CodingKeys: String, CodingKey {
         case title, prompt, machine, cwd, launcher, model, effort, permission, ultracode, readonly, why, error, queue, brief, schedule, dispatch, skipped
         case after, prerequisites, resolved
         case todoID = "todo_id", todoWriteSeq = "todo_write_seq", scheduleTitle = "schedule_title", tier, continues, errorCode = "error_code", errorArgs = "error_args", retryWith = "retry_with", coveredBy = "covered_by"
         case permissionDeferred = "permission_deferred", permissionConfirmation = "permission_confirmation", nativePermission = "native_permission"
+        case rolePipeline = "role_pipeline"
     }
 
     init(title: String, prompt: String, machine: String, cwd: String, launcher: String? = nil, model: String? = nil,
@@ -276,6 +229,7 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         coveredBy = (try? c.decodeIfPresent(PlanTaskCoveredBy.self, forKey: .coveredBy)) ?? nil
         dispatch = try? c.decodeIfPresent(Dispatch.self, forKey: .dispatch)
         resolved = try? c.decodeIfPresent(ResolvedLaunch.self, forKey: .resolved)
+        rolePipeline = (try? c.decodeIfPresent(RolePipelineSpec.self, forKey: .rolePipeline)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {

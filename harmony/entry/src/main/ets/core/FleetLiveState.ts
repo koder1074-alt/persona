@@ -1094,6 +1094,9 @@ export function buildSwarmLiveViewSpec(
 
 const DEFAULT_UNKNOWN_MEETING_DURATION_MS: number = 60 * 60 * 1000;
 const MEETING_STARTING_SOON_WINDOW_MS: number = 15 * 60 * 1000;
+export const MEETING_UPCOMING_WINDOW_MS: number = 60 * 60 * 1000;
+export const MEETING_ROLLOVER_HORIZON_MS: number = 12 * 60 * 60 * 1000;
+export const MAX_MEETING_ROLLOVER_ENTRIES: number = 16;
 
 function extractSafeMeetingProvider(location: string): string {
   const lower = (location || '').toLowerCase();
@@ -1298,6 +1301,97 @@ export function reconcileMeetingStateAtTime(
 
 export const MAX_MEETING_TIMER_DELAY_MS: number = 2_000_000_000;
 
+export function sameMeetingOccurrence(a: MeetingLiveState, b: MeetingLiveState): boolean {
+  return a.meetingId === b.meetingId && a.startsAtMs === b.startsAtMs;
+}
+
+export function normalizeMeetingRolloverSchedule(
+  entries: readonly MeetingLiveScheduleEntry[],
+  nowMs: number = Date.now()
+): MeetingLiveScheduleEntry[] {
+  const safeNow = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  const maxStartMs = safeNow + MEETING_ROLLOVER_HORIZON_MS;
+  // Pre-scan ALL entries for duplicate-ID privacy conflicts BEFORE filtering or capping (P2-R19-01).
+  const restrictedIds = new Set<string>();
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.isPrivate !== false) {
+      restrictedIds.add(entry.id);
+    }
+  }
+  const eligible: MeetingLiveScheduleEntry[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (entry.allDay || entry.startMs === null || !Number.isFinite(entry.startMs)) continue;
+    const startMs = Math.floor(entry.startMs);
+    if (startMs <= 0 || startMs > maxStartMs) continue;
+    if (entry.endMs !== null && entry.endMs !== undefined && (!Number.isFinite(entry.endMs) || Math.floor(entry.endMs) <= startMs)) {
+      continue;
+    }
+    const effectiveEndMs = entry.endMs !== null && entry.endMs !== undefined
+      ? Math.floor(entry.endMs)
+      : (startMs + DEFAULT_UNKNOWN_MEETING_DURATION_MS);
+    if (effectiveEndMs <= safeNow) continue;
+    eligible.push({
+      id: entry.id,
+      title: entry.title,
+      provider: entry.provider,
+      startMs: startMs,
+      endMs: effectiveEndMs,
+      allDay: false,
+      autoJoinEnabled: entry.autoJoinEnabled === true,
+      isPrivate: (entry.isPrivate === false && !restrictedIds.has(entry.id)) ? false : true
+    });
+  }
+  // Relevance-aware retention (Astra P2-01): always preserve the current winner first,
+  // then future meetings (starting > safeNow) for preemption/next rollover, then other active fallbacks.
+  const currentWinner = deriveMeetingLiveStateFromSchedule(eligible, true, safeNow);
+  const sortEntries = (a: MeetingLiveScheduleEntry, b: MeetingLiveScheduleEntry): number => {
+    const aStart = a.startMs as number;
+    const bStart = b.startMs as number;
+    if (aStart !== bStart) return aStart - bStart;
+    const aEnd = a.endMs as number;
+    const bEnd = b.endMs as number;
+    if (aEnd !== bEnd) return aEnd - bEnd;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  };
+  const retained: MeetingLiveScheduleEntry[] = [];
+  const used = new Set<number>();
+  if (currentWinner.phase !== 'none' && currentWinner.phase !== 'ended') {
+    for (let i = 0; i < eligible.length; i++) {
+      const e = eligible[i];
+      if (e.id === currentWinner.meetingId && (e.startMs as number) === currentWinner.startsAtMs) {
+        retained.push(e);
+        used.add(i);
+        break;
+      }
+    }
+  }
+  const futureIdx: number[] = [];
+  const activeFallbackIdx: number[] = [];
+  for (let i = 0; i < eligible.length; i++) {
+    if (used.has(i)) continue;
+    if ((eligible[i].startMs as number) > safeNow) futureIdx.push(i);
+    else activeFallbackIdx.push(i);
+  }
+  futureIdx.sort((i: number, j: number): number => sortEntries(eligible[i], eligible[j]));
+  // Keep latest-ending/latest-starting overlapping active fallbacks first for resume after preemption.
+  activeFallbackIdx.sort((i: number, j: number): number => {
+    const aEnd = eligible[i].endMs as number;
+    const bEnd = eligible[j].endMs as number;
+    if (aEnd !== bEnd) return bEnd - aEnd;
+    return (eligible[j].startMs as number) - (eligible[i].startMs as number);
+  });
+  for (let k = 0; k < futureIdx.length && retained.length < MAX_MEETING_ROLLOVER_ENTRIES; k++) {
+    retained.push(eligible[futureIdx[k]]);
+  }
+  for (let k = 0; k < activeFallbackIdx.length && retained.length < MAX_MEETING_ROLLOVER_ENTRIES; k++) {
+    retained.push(eligible[activeFallbackIdx[k]]);
+  }
+  retained.sort(sortEntries);
+  return retained;
+}
+
 /**
  * Computes milliseconds until the next meeting phase boundary (`starting_soon`, `live`, or `ended`),
  * returning `-1` when no timer is needed or `0` when a boundary has already been reached.
@@ -1332,6 +1426,71 @@ export function nextMeetingTransitionDelayMs(
   if (targetMs <= 0) return -1;
   if (targetMs <= nowMs) return 0;
   return Math.min(MAX_MEETING_TIMER_DELAY_MS, Math.max(1, Math.ceil(targetMs - nowMs)));
+}
+
+/**
+ * Computes milliseconds until the next meeting phase change OR multi-meeting rollover/preemption
+ * across `schedule`. Returns `-1` when no future transition exists, or `0` when already due.
+ */
+export function nextMeetingScheduleTransitionDelayMs(
+  state: MeetingLiveState,
+  schedule: readonly MeetingLiveScheduleEntry[],
+  nowMs: number,
+  skipReachedStartBoundaries: boolean = false
+): number {
+  const safeNow = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  if (state.phase === 'none' || state.phase === 'ended') {
+    let wakeTargetMs = 0;
+    for (let i = 0; i < schedule.length; i++) {
+      const entry = schedule[i];
+      if (entry.allDay || entry.startMs === null || !Number.isFinite(entry.startMs)) continue;
+      const startMs = Math.floor(entry.startMs);
+      if (entry.endMs !== null && entry.endMs !== undefined && (!Number.isFinite(entry.endMs) || Math.floor(entry.endMs) <= startMs)) {
+        continue;
+      }
+      const effectiveEndMs = entry.endMs !== null && entry.endMs !== undefined
+        ? Math.floor(entry.endMs)
+        : (startMs + DEFAULT_UNKNOWN_MEETING_DURATION_MS);
+      if (effectiveEndMs <= safeNow) continue;
+      const enterWindowMs = startMs - MEETING_UPCOMING_WINDOW_MS;
+      const candidate = enterWindowMs <= safeNow ? safeNow : enterWindowMs;
+      if (wakeTargetMs === 0 || candidate < wakeTargetMs) {
+        wakeTargetMs = candidate;
+      }
+    }
+    if (wakeTargetMs <= 0) return -1;
+    if (wakeTargetMs <= safeNow) return 0;
+    return Math.min(MAX_MEETING_TIMER_DELAY_MS, Math.max(1, Math.ceil(wakeTargetMs - safeNow)));
+  }
+
+  let bestDelay = nextMeetingTransitionDelayMs(state, safeNow, skipReachedStartBoundaries);
+  const considerPreempt = (candidateMs: number): void => {
+    if (!Number.isFinite(candidateMs) || candidateMs <= safeNow) return;
+    const delay = Math.min(MAX_MEETING_TIMER_DELAY_MS, Math.max(1, Math.ceil(candidateMs - safeNow)));
+    if (bestDelay < 0 || delay < bestDelay) {
+      bestDelay = delay;
+    }
+  };
+  for (let i = 0; i < schedule.length; i++) {
+    const entry = schedule[i];
+    if (entry.allDay || entry.startMs === null || !Number.isFinite(entry.startMs)) continue;
+    const startMs = Math.floor(entry.startMs);
+    if (entry.endMs !== null && entry.endMs !== undefined && (!Number.isFinite(entry.endMs) || Math.floor(entry.endMs) <= startMs)) {
+      continue;
+    }
+    const effectiveEndMs = entry.endMs !== null && entry.endMs !== undefined
+      ? Math.floor(entry.endMs)
+      : (startMs + DEFAULT_UNKNOWN_MEETING_DURATION_MS);
+    if (effectiveEndMs <= safeNow || startMs <= safeNow) continue;
+    if (entry.id === state.meetingId && startMs === state.startsAtMs) continue;
+    // An overlapping later-starting meeting preempts the active live meeting at its start time.
+    if (state.phase === 'live' && startMs > state.startsAtMs) {
+      considerPreempt(startMs);
+    } else if ((state.phase === 'upcoming' || state.phase === 'starting_soon') && startMs < state.startsAtMs) {
+      considerPreempt(startMs);
+    }
+  }
+  return bestDelay;
 }
 
 export function deriveSwarmLiveStateFromSessions(
