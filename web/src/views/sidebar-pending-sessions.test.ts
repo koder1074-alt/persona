@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Session } from "../lib/types";
-import { sidebarPending } from "./sidebar-pending";
-import { readPendingWorkSessions } from "./sidebar-pending-sessions";
+import { sidebarPending } from "./pending-work-source";
+import { readPendingWorkSessions } from "./pending-work-source";
 
 const session = (id: string, state: Session["state"], extra: Partial<Session> = {}): Session => ({
   machine_id: "machine", session_id: id, title: id, cwd: "/work/example", status: "idle", state, ...extra,
