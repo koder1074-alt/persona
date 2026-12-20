@@ -14,6 +14,7 @@ import { href, onLinkClick, type Route } from "../../lib/router";
 import { findSensitiveMatches } from "../../lib/share-redact";
 import { cardSessionRow, useStore } from "../../lib/store";
 import { SESSIONS_LOOKUP_FEATURE } from "../../lib/runtime-list";
+import { SESSIONS_LIST_FEATURE } from "../../lib/session-list";
 import type { AssistantInfo, Interaction, Session } from "../../lib/types";
 import { Icon } from "../../ui/icons";
 import { ListError, ListLoading } from "../../ui/ListError";
@@ -129,7 +130,9 @@ export default function OverviewRequests({ overview, showFollowAll, children }: 
   // exact/off-page lookup resolves privacy metadata that the pending-work projection did not carry.
   useStore((s) => s.cardRowVersion);
   const sources = useStore((s) => ({ assistant: s.assistant, sessions: s.sessions, sessionSummaries: s.sessionSummaries, features: s.features }));
-  const { assistant } = sources;
+  const { assistant, features } = sources;
+  // Bounded lists can omit the issuer or parent even on hubs without exact lookup.
+  const canOmitRows = features.includes(SESSIONS_LIST_FEATURE) || features.includes(SESSIONS_LOOKUP_FEATURE);
   const readOnly = useStore((s) => s.readOnlySession);
   return (
     <section data-overview-needs-you>
@@ -144,14 +147,9 @@ export default function OverviewRequests({ overview, showFollowAll, children }: 
           const resolved = resolvedSession(ix, overview.actionSessions, assistant);
           const session = resolved.row;
           const { isolated } = interactionTitleSources(ix, { ...sources, session });
-          // On paged hubs that support exact row lookup, an off-page health/track card can be
-          // private before its row arrives. Fail closed for that short first paint. Older hubs
-          // without lookup keep their prior title behavior for unstamped compatibility rows.
-          const lookupSupported = sources.features.includes(SESSIONS_LOOKUP_FEATURE);
-          const mayResolvePrivate = lookupSupported && !resolved.known && Boolean(ix.session_id);
-          // Until the exact lookup confirms a visible home, do not redirect to an unknown directory.
+          const mayResolvePrivate = canOmitRows && !resolved.known && Boolean(ix.session_id);
           const standalone = overview.standaloneCards.has(ix.id) ||
-            (lookupSupported && Boolean(ix.folded_under) && !resolved.home);
+            (canOmitRows && Boolean(ix.folded_under) && !resolved.home);
           const hidden = isolated || mayResolvePrivate;
           // Only preview question text. Permission summaries and even the generic ask line can be shell input.
           const detail = !hidden && ix.kind === "question" ? preview(ix.questions?.[0]?.question) : undefined;

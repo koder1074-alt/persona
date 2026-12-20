@@ -475,6 +475,50 @@ describe("Overview action list and navigation badge", () => {
     expect(link("/s/mac/notes?view=term")).toBeTruthy();
   });
 
+  it.each(["ready", "failed", "skipped", "legacy"])("protects folded requests when pending metadata is %s", async (mode) => {
+    const card = { id: "trip", kind: "question", machine_id: "box", session_id: "kid",
+      folded_under: "waiting", folded_under_machine_id: "mac", session_title: "Museum visit",
+      questions: [{ question: "Which museum?" }] };
+    const legacy = mode === "legacy";
+    Object.assign(store.getState(), { features: legacy ? [] : ["sessions_list"], sessions: {}, interactions: [card] });
+    let finish!: () => void;
+    const held = new Promise<void>((done) => { finish = done; });
+    const pending = (path: string) => path.startsWith("/sessions?") && path.includes("scope=work");
+    const api = vi.spyOn(await import("../lib/api"), "api").mockImplementation(async (path: string) => {
+      if (!pending(path)) return { sessions: [], revision: "empty", has_more: false, total: 0, items: [], tasks: [] };
+      await held;
+      if (mode === "failed") throw new Error("Unavailable");
+      return { sessions: [{ ...agent, machine_id: "box", session_id: "kid" }], revision: "one", has_more: false };
+    });
+    if (mode === "skipped") await (await import("../lib/runtime-list")).runtimeSessions.load();
+    await draw();
+    expect(api.mock.calls.some(([path]) => pending(path))).toBe(!legacy && mode !== "skipped");
+    const child = "/s/box/kid?view=chat&standalone=1";
+    const parent = "/s/mac/waiting?view=chat";
+    const check = (to: string, visible: boolean) => {
+      expect.soft(request("trip").getAttribute("href")).toBe(to);
+      if (visible) {
+        expect.soft(request("trip").textContent).toContain("Museum visit");
+        expect.soft(request("trip").textContent).toContain("Which museum?");
+      } else {
+        expect.soft(request("trip").textContent).toContain("Private request");
+        expect.soft(request("trip").innerHTML).not.toMatch(/Museum visit|Which museum/);
+      }
+    };
+    if (legacy) return check(parent, true);
+    check(child, false);
+    await act(async () => finish());
+    await flush();
+    if (mode === "failed") expect(host.textContent).toContain(i18n.t("sidebar.agents_read_failed"));
+    check(child, mode === "ready");
+    act(() => store.rememberSessionRow({ ...agent, hidden_by_directory: true }));
+    await flush();
+    check(child, mode === "ready");
+    act(() => store.rememberSessionRow(agent));
+    await flush();
+    check(parent, mode === "ready");
+  });
+
   it("uses off-page pending-work rows before rendering private titles", async () => {
     const card = {
       id: "offpage-health", machine_id: "mac", session_id: "health-offpage", kind: "question" as const,
