@@ -9,7 +9,7 @@ vi.hoisted(() => {
 });
 import type { Route } from "../lib/router";
 import type { InboxItem } from "../lib/inbox";
-import type { Session } from "../lib/types";
+import type { Interaction, Session } from "../lib/types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const at = "2026-01-01T00:00:00Z";
@@ -507,6 +507,42 @@ describe("Overview action list and navigation badge", () => {
     expect(request(card.id).textContent).toContain("Private request");
     expect(host.innerHTML).not.toMatch(/violet/i);
     expect(request(card.id).getAttribute("href")).toBe("/tracks/health/health-offpage");
+  });
+
+  it("routes a folded request to the off-page parent's track using the issuer for its title", async () => {
+    const child = { ...agent, machine_id: "box", session_id: "kid", title: "Child request",
+      folded_under: "waiting", folded_under_machine_id: "mac" };
+    const ix = { id: "track-parent", kind: "question", machine_id: "box", session_id: "kid",
+      folded_under: "waiting", folded_under_machine_id: "mac", questions: [{ question: "When?" }] };
+    Object.assign(store.getState(), { features: ["sessions_list", "sessions_lookup", "sessions_hierarchy"],
+      sessions: {}, sessionSummaries: [child], interactions: [ix] });
+    await draw();
+    act(() => store.rememberSessionRow({ ...agent, assistant: true, space: "craft", title: "Parent notes" }));
+    await flush();
+    expect(request(ix.id).getAttribute("href")).toBe("/tracks/craft/waiting");
+    expect(request(ix.id).textContent).toContain("Child request");
+    expect(request(ix.id).textContent).not.toContain("Parent notes");
+  });
+
+  it("keeps held requests in Overview while the alert badge follows live push grading", async () => {
+    const card = (id: string, push_level: string): Interaction => ({ id, push_level, machine_id: "mac", session_id: "waiting",
+      kind: "question", questions: [{ question: "When?" }] });
+    const held = [card("one", "P1"), card("two", "P2")];
+    Object.assign(store.getState(), { interactions: held, pushGrading: true });
+    await draw();
+    const label = () => link("/overview").getAttribute("aria-label");
+    expect(request("one")).not.toBeNull();
+    expect(request("two")).not.toBeNull();
+    expect(host.querySelector("h1")?.textContent).toContain(i18n.t("overview-morning.needs", { count: 2 }));
+    expect(label()).toBe(i18n.t("sidebar.nav_home"));
+    act(() => store.setPushGrading(false));
+    await flush();
+    expectActions(2);
+    store.getState().interactions = [...held, card("urgent", "P0")];
+    act(() => store.setPushGrading(true));
+    await draw();
+    expect(request("urgent")).not.toBeNull();
+    expect(label()).toContain(i18n.t("sidebar.home_badge_title", { count: 1 }));
   });
 
   it("keeps a folded request on its issuer until an off-page home is known to be visible", async () => {

@@ -3,6 +3,7 @@
 // SidebarRows, SidebarTree, SidebarRail).
 import { createRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../i18n";
+import { isHeldLevel } from "../lib/attention-reads";
 import { foldRows } from "../lib/folded-rows";
 import { resolveTab } from "../lib/herdr-tree";
 import { useInboxBadge } from "../lib/inbox";
@@ -215,6 +216,11 @@ export function useNavPages(readInboxBadge = true) {
   const legacyNeeds = useOwnerNeeds(layout !== null && !todoBoard);
   const todosBadge = todoBoard?.counts.needs_you ?? legacyNeeds.size;
   const counts = useScopedCounts();
+  const grading = useStore((s) => s.pushGrading);
+  // Keep every request on the page. Only the navigation alert follows push grading.
+  const homeBadge = counts && grading
+    ? counts.count - counts.cards.filter((ix) => isHeldLevel(ix.push_level)).length
+    : counts?.count;
   const inbox = useInboxBadge(readInboxBadge);
   const slotManager = useChosenManager() ?? undefined;
   const shown = useShownManager();
@@ -236,7 +242,7 @@ export function useNavPages(readInboxBadge = true) {
   useModuleStates();
   const all = buildSidebarPages({
     modules: enabledNavItems(), extensionPages, shown, colored, split, todosSupported, messagesHome, stars, board, artifactsEnabled,
-    homeBadge: counts?.count, inbox, todosBadge, reviewsUnread, online, total,
+    homeBadge, inbox, todosBadge, reviewsUnread, online, total,
   });
 
   // as arranged in Settings › General › Sidebar pages: the list, and the pages that wait under More (docs/web/web.md "The sidebar's pages")

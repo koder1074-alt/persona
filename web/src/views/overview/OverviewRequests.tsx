@@ -65,7 +65,8 @@ function cardDestination(ix: Interaction, assistant: AssistantInfo | null, stand
   if (target.name !== "session") return target;
   const { mid, sid } = target;
   const own = assistant && sameManager(assistant.manager, ix.manager) ? assistant : null;
-  const row = resolvedSession(ix, sessions, assistant).row;
+  // A folded request can land on a track even when the issuer is an ordinary agent.
+  const row = findSessionRow(mid, sid, ix.manager, sessions, assistant);
   const to = conversationRoute(mid, sid, {}, own, row);
   // A transcript item belongs only to the exact session that issued the request. Never put a
   // child's message id in the parent's URL or load transcripts just to populate Overview.
