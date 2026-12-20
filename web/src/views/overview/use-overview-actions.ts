@@ -19,8 +19,8 @@ export function useOverviewActions(projection?: typeof import("./overview-action
   const pending = usePendingWorkSessions(source?.manager, !!source?.missing);
   const todos = useScopedTodos();
   const interactions = useScopedInteractions();
-  const [answers, mutes] = useStore((s) => [s.answered, s.mutes] as const);
+  const [answers, mutes, cardRowVersion] = useStore((s) => [s.answered, s.mutes, s.cardRowVersion] as const);
   const now = useTodoMinute();
   return useMemo(() => source?.project(todos, interactions, answers, mutes, now, pending),
-    [source, todos, interactions, answers, mutes, now, pending]);
+    [source, todos, interactions, answers, mutes, now, pending, cardRowVersion]);
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { countsCardID, countsRowKey } from "../../lib/counts-wire";
 import { listedAgents } from "../../lib/sessions";
+import { readPendingWorkSessions } from "../pending-work-source";
 import type { Interaction, Session } from "../../lib/types";
 import { missingWaits, overviewActions, overviewSource, terminalKeys } from "./overview-actions";
 
@@ -10,6 +11,29 @@ const mutes = { sessions: [], spaces: [] };
 const now = Date.now();
 
 describe("Overview owner actions", () => {
+  it("keeps a counted off-page parent when only its folded child has a terminal wait", async () => {
+    const child = { ...waiting, machine_id: "box", session_id: "child", is_subagent: true,
+      folded_under_machine_id: "studio", folded_under: "s3" };
+    const parent = { ...waiting, state: "idle" as const, children: { total: 1, needs_you: 1 } };
+    const read = async (path: string) => {
+      const q = new URL(path, "https://example.com").searchParams;
+      const roots = q.get("roots") === "1";
+      if (roots) expect(q.get("cross_machine_hierarchy")).toBe("1");
+      expect(q.get("scope")).toBe("work");
+      expect(q.get("state")).toBe("needs_you");
+      return { sessions: roots ? [parent] : [child], remove: [], revision: "v1", total: 1, has_more: false };
+    };
+    const batch = await readPendingWorkSessions(undefined, new AbortController().signal, read,
+      ["sessions_hierarchy", "sessions_cross_machine_hierarchy"]);
+    const source = overviewSource({ several: false, id: "default", manager: null, has: () => true }, [], false,
+      { n: 1, keys: [{ id: countsRowKey("agent:studio/s3") }] });
+    const result = source.project([], [], {}, mutes, now, { ...batch, loaded: true, error: false, retry: () => {} });
+    expect(result.dialogs.map((s) => s.session_id)).toEqual(["s3"]);
+    expect(result.count).toBe(1);
+    expect(result.sessions).toEqual([]);
+    expect(result.actionSessions).toContain(child);
+  });
+
   it("carries off-page pending-work rows for privacy and routing without changing the visible agent page", () => {
     const offPageHealth: Session = {
       ...waiting,

@@ -1,5 +1,6 @@
 import { requestRoute } from "../lib/card-focus";
-import { requestHome, requestHomeMachine } from "../lib/child-sessions";
+import { requestHome, requestHomeMachine, SESSIONS_CROSS_MACHINE_HIERARCHY_FEATURE, SESSIONS_HIERARCHY_FEATURE } from "../lib/child-sessions";
+import { defaultManager } from "../lib/manager-choice";
 import { stateOf } from "../lib/format";
 import { orderPending } from "../lib/pending-order";
 import { withWorkView, type Route } from "../lib/router";
@@ -11,7 +12,7 @@ import { answeredSessions } from "./assistant/answered-lookup";
 import { t } from "../i18n";
 import { api } from "../lib/api";
 import { PAGE_SIZE, type ListPage } from "../lib/session-list";
-import { onHubEvent } from "../lib/store";
+import { getState, onHubEvent } from "../lib/store";
 import type { Session } from "../lib/types";
 
 type Read = (path: string, signal: AbortSignal) => Promise<ListPage<Session>>;
@@ -19,13 +20,34 @@ const readPage: Read = (path, signal) => api<ListPage<Session>>(path, { signal }
 
 /** Read the whole *pending* work set. The scope excludes the main/health chats on the hub; an independent work
  * conversation can have Assistant=true and still belong here. Never use the app's recent-session window. */
-export async function readPendingWorkSessions(manager: string | undefined, signal: AbortSignal, read: Read = readPage) {
+export async function readPendingWorkSessions(manager: string | undefined, signal: AbortSignal, read: Read = readPage,
+  features: readonly string[] = getState().features) {
+  const pending = await pendingPages(manager, signal, read);
+  if (!features.includes(SESSIONS_HIERARCHY_FEATURE)) return pending;
+  // The ordinary filter sees the child's own wait. Only a roots read filters parents by folded state.
+  // Keep the original issuer rows for privacy checks and the work sidebar.
+  const key = (s: Session, mid = s.machine_id, sid = s.session_id) => JSON.stringify([s.manager || defaultManager(), mid, sid]);
+  const listed = new Set(pending.sessions.map((s) => key(s)));
+  const missing = new Set<string>();
+  for (const child of pending.sessions) {
+    if (!child.folded_under || child.hidden_by_directory) continue;
+    const id = key(child, requestHomeMachine(child), requestHome(child));
+    if (!listed.has(id)) missing.add(id);
+  }
+  if (!missing.size) return pending;
+  const roots = await pendingPages(manager, signal, read, features);
+  return { ...pending, homes: roots.sessions.filter((s) => missing.has(key(s))) };
+}
+
+async function pendingPages(manager: string | undefined, signal: AbortSignal, read: Read, roots?: readonly string[]) {
   const sessions: Session[] = [];
   const cursors = new Set<string>();
   let revision: string | undefined;
   let cursor: string | undefined;
   do {
     const query = new URLSearchParams({ scope: "work", state: "needs_you", summary: "1", limit: String(PAGE_SIZE) });
+    if (roots) query.set("roots", "1");
+    if (roots?.includes(SESSIONS_CROSS_MACHINE_HIERARCHY_FEATURE)) query.set("cross_machine_hierarchy", "1");
     if (manager) query.set("manager", manager);
     if (cursor) query.set("cursor", cursor);
     const page = await read(`/sessions?${query}`, signal);
@@ -47,7 +69,7 @@ const EMPTY: Session[] = [];
 const REFRESH_DELAY = 750;
 const RETRY_DELAY = 3000;
 
-export type Snapshot = { sessions: Session[]; loaded: boolean; error: boolean; retry: () => void };
+export type Snapshot = { sessions: Session[]; homes?: Session[]; loaded: boolean; error: boolean; retry: () => void };
 const initial: Snapshot = { sessions: EMPTY, loaded: false, error: false, retry: () => {} };
 
 // Overview, the drawer and the work sidebar share a single read and refresh loop per assistant.
@@ -78,7 +100,7 @@ function pendingSource(manager: string | undefined) {
       try {
         const next = await readPendingWorkSessions(manager, abort.signal);
         revision = next.revision;
-        publish({ sessions: next.sessions, loaded: true, error: false, retry });
+        publish({ ...next, loaded: true, error: false, retry });
       } catch {
         if (abort.signal.aborted) return;
         publish({ ...snapshot, error: true, retry });

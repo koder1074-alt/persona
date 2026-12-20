@@ -8,6 +8,27 @@ const session = (id: string, state: Session["state"], extra: Partial<Session> = 
 });
 
 describe("pending sessions transport", () => {
+  it("pages only missing fold homes, scoped to the manager, without replacing the raw pending set", async () => {
+    const child = session("child", "needs_you", { manager: "a", folded_under: "parent" });
+    const parent = session("parent", "idle", { manager: "a", children: { total: 1, needs_you: 1 } });
+    const read = vi.fn(async (path: string) => {
+      const q = new URL(path, "https://example.com").searchParams;
+      expect(q.get("manager")).toBe("a");
+      expect(q.has("cross_machine_hierarchy")).toBe(false);
+      const roots = q.get("roots") === "1";
+      const more = roots && !q.has("cursor");
+      return { sessions: !roots ? [child] : more ? [{ ...parent, manager: "b" }] : [parent],
+        remove: [], revision: "1", total: roots ? 2 : 1, has_more: more, next_cursor: more ? "p2" : undefined };
+    });
+    const signal = new AbortController().signal;
+    const result = await readPendingWorkSessions("a", signal, read, ["sessions_hierarchy"]);
+    expect(result).toMatchObject({ sessions: [child], homes: [parent] });
+    expect(read).toHaveBeenCalledTimes(3);
+    read.mockClear();
+    await readPendingWorkSessions("a", signal, read, []);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it("selects the manager's complete pending work set instead of the newest general page", async () => {
     const idle = Array.from({ length: 50 }, (_, i) => session(`idle-${i}`, "idle"));
     const recentPending = Array.from({ length: 50 }, (_, i) => session(`pending-${i}`, "needs_you"));

@@ -19,7 +19,7 @@ import { isHeldLevel } from "./attention-reads";
 import { sameValue } from "./stable-lines";
 import { withRuntimeConversations } from "./conversation-groups";
 import { SESSIONS_LIST_CHANGES_FEATURE, SESSIONS_LIST_FEATURE, type ListCounts } from "./session-list";
-import { SESSIONS_CROSS_MACHINE_HIERARCHY_FEATURE, SESSIONS_HIERARCHY_FEATURE } from "./child-sessions";
+import { requestHome, requestHomeMachine, SESSIONS_CROSS_MACHINE_HIERARCHY_FEATURE, SESSIONS_HIERARCHY_FEATURE } from "./child-sessions";
 import { SESSIONS_SIDE_FOLD_FEATURE, setSideFold } from "./side-fold";
 import { applySessionDelta, SESSIONS_DELTA_FEATURE, sessionRefreshed, sessionSnapshot } from "./sessions-delta";
 import { dueMarks, heldRows, liveMarks, markOver, newMark, nextDue, seenCopy, settleMarks, unansweredMarks, unseen, type SeenMark, type SeenMarks } from "./seen-outbox";
@@ -601,7 +601,15 @@ function lookUpCardSessions(force = false) {
   const bounded = state.features.includes(SESSIONS_LIST_FEATURE);
   const listed = listedRows();
   const cards = new Map<string, [string, string]>();
-  for (const ix of state.interactions) if (ix.session_id) cards.set(cardIdentity(ix.machine_id, ix.session_id), [ix.machine_id, ix.session_id]);
+  for (const ix of state.interactions) {
+    if (!ix.session_id) continue;
+    cards.set(cardIdentity(ix.machine_id, ix.session_id), [ix.machine_id, ix.session_id]);
+    // The issuer controls privacy and capabilities. Its fold home independently controls routing.
+    if (bounded && ix.folded_under) {
+      const mid = requestHomeMachine(ix), sid = requestHome(ix);
+      cards.set(cardIdentity(mid, sid), [mid, sid]);
+    }
+  }
   // the answers for cards that are gone go with them
   for (const id of cardRows.keys()) if (!cards.has(id)) cardRows.delete(id);
   for (const id of cardRetries.keys()) if (!cards.has(id)) cardRetries.delete(id);

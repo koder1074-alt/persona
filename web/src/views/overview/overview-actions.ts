@@ -4,7 +4,7 @@ import { requestHome, requestHomeMachine } from "../../lib/child-sessions";
 import { agentsNeedsYouCountState, currentCountsHub } from "../../lib/counts-view";
 import { scoped, type Scope } from "../../lib/current-assistant";
 import type { CountsViewCount } from "../../lib/counts-wire";
-import { homeKey } from "../../lib/folded-rows";
+import { foldedRow, homeKey } from "../../lib/folded-rows";
 import { needsAnswer } from "../../lib/format";
 import { homeNeedsYouDecisions, partitionDecisionTodos } from "../../lib/home-needs-you";
 import { sameManager } from "../../lib/manager-choice";
@@ -111,7 +111,10 @@ export function overviewSource(scope: Scope, rows: Session[], whole: boolean, co
       pending?: Snapshot) {
       const answered = scope.several
         ? Object.fromEntries(Object.entries(answers).filter(([, a]) => scope.has(a.ix.manager))) : answers;
-      const pendingRows = pending?.loaded ? scoped(pending.sessions, scope) : [];
+      // A legacy view derives its count per machine. Preserve a counted parent's cross-machine
+      // rollup before deriving that view, without changing the raw children used for privacy.
+      const homes = pending?.homes?.map((s) => terminals?.has(agentKey(s)) ? foldedRow(s) : s) ?? [];
+      const pendingRows = pending?.loaded ? scoped([...pending.sessions, ...homes], scope) : [];
       const waits = pending?.loaded ? listedAgents(pendingRows, cards, mutes) : page;
       const items = overviewActions(todos, cards, waits, answered, mutes, now, terminals, pendingRows);
       return { ...items, todos, sessions: page, now, loading: missing && !pending?.loaded, error: pending?.error === true, retry: pending?.retry ?? (() => {}) };

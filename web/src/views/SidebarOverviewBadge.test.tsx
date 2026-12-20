@@ -509,6 +509,23 @@ describe("Overview action list and navigation badge", () => {
     expect(request(card.id).getAttribute("href")).toBe("/tracks/health/health-offpage");
   });
 
+  it("keeps a folded request on its issuer until an off-page home is known to be visible", async () => {
+    const child = { ...agent, machine_id: "box", session_id: "kid", folded_under: "waiting", folded_under_machine_id: "mac" };
+    const ix = { id: "offpage", kind: "question", machine_id: "box", session_id: "kid",
+      folded_under: "waiting", folded_under_machine_id: "mac", questions: [{ question: "When?" }] };
+    Object.assign(store.getState(), { features: ["sessions_list", "sessions_lookup", "sessions_hierarchy"],
+      sessions: {}, sessionSummaries: [child], interactions: [ix] });
+    await draw();
+    const href = () => request(ix.id).getAttribute("href");
+    expect(href()).toBe("/s/box/kid?view=chat&standalone=1");
+    act(() => store.rememberSessionRow({ ...agent, hidden_by_directory: true }));
+    await flush();
+    expect(href()).toBe("/s/box/kid?view=chat&standalone=1");
+    act(() => store.rememberSessionRow(agent));
+    await flush();
+    expect(href()).toBe("/s/mac/waiting?view=chat");
+  });
+
   it("fails closed until an exact lookup row resolves on lookup-capable hubs", async () => {
     const card = {
       id: "unknown-offpage", machine_id: "mac", session_id: "unknown-offpage", kind: "question" as const,

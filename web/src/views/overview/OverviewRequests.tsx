@@ -148,6 +148,9 @@ export default function OverviewRequests({ overview, showFollowAll, children }: 
           // without lookup keep their prior title behavior for unstamped compatibility rows.
           const lookupSupported = sources.features.includes(SESSIONS_LOOKUP_FEATURE);
           const mayResolvePrivate = lookupSupported && !resolved.known && Boolean(ix.session_id);
+          // Until the exact lookup confirms a visible home, do not redirect to an unknown directory.
+          const standalone = overview.standaloneCards.has(ix.id) ||
+            (lookupSupported && Boolean(ix.folded_under) && !resolved.home);
           const hidden = isolated || mayResolvePrivate;
           // Only preview question text. Permission summaries and even the generic ask line can be shell input.
           const detail = !hidden && ix.kind === "question" ? preview(ix.questions?.[0]?.question) : undefined;
@@ -156,7 +159,7 @@ export default function OverviewRequests({ overview, showFollowAll, children }: 
               || detail || interactionTitle(ix);
           return (
             <RequestLine key={ix.id} title={title} detail={detail} action={cardAction(ix, session, readOnly)}
-              card={ix} to={cardDestination(ix, assistant, overview.standaloneCards.has(ix.id), overview.actionSessions)} />
+              card={ix} to={cardDestination(ix, assistant, standalone, overview.actionSessions)} />
           );
         })}
         {dialogs.map((s) => (
