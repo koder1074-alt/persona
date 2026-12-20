@@ -87,8 +87,8 @@ function preview(text?: string) {
   return value;
 }
 
-function cardAction(ix: Interaction, session: Session | undefined, readOnly: boolean) {
-  if (readOnly || !interactionCanAnswer(ix, session)) return t("overview-morning.view_request");
+function cardAction(ix: Interaction, issuer: Session | undefined, readOnly: boolean) {
+  if (readOnly || !interactionCanAnswer(ix, issuer)) return t("overview-morning.view_request");
   switch (ix.kind) {
     case "question": return t("overview-morning.answer_question");
     case "permission": return t("overview-morning.review_request");
@@ -159,7 +159,7 @@ export default function OverviewRequests({ overview, showFollowAll, children }: 
             : preview(realInteractionTitle(ix.session_title) || resolveInteractionFallbackTitle(ix, { assistant, session, todos }))
               || detail || interactionTitle(ix);
           return (
-            <RequestLine key={ix.id} title={title} detail={detail} action={cardAction(ix, session, readOnly)}
+            <RequestLine key={ix.id} title={title} detail={detail} action={cardAction(ix, resolved.issuer, readOnly)}
               card={ix} to={cardDestination(ix, assistant, standalone, overview.actionSessions)} />
           );
         })}

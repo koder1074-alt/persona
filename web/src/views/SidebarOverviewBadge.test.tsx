@@ -509,6 +509,28 @@ describe("Overview action list and navigation badge", () => {
     expect(request(card.id).getAttribute("href")).toBe("/tracks/health/health-offpage");
   });
 
+  it.each([
+    ["question", "Answer question"],
+    ["permission", "Review permission"],
+  ] as const)("uses only the issuing session to label a folded %s", async (kind, action) => {
+    const parent = { ...agent, capabilities: { read: true, approve: true } };
+    const child = { ...agent, machine_id: "box", session_id: "child", folded_under: "waiting", folded_under_machine_id: "mac" };
+    const ix = { id: "folded", kind, machine_id: "box", session_id: "child",
+      folded_under: "waiting", folded_under_machine_id: "mac", questions: [{ question: "When?" }] };
+    Object.assign(store.getState(), { features: ["sessions_list", "sessions_lookup", "sessions_hierarchy"],
+      sessions: {}, sessionSummaries: [parent], interactions: [ix] });
+    await draw();
+    expect(request(ix.id).getAttribute("href")).toBe("/s/mac/waiting?view=chat");
+    expect(request(ix.id).textContent).toContain("View request");
+    act(() => store.rememberSessionRow({ ...child, capabilities: { read: true, approve: false } }));
+    await flush();
+    expect(request(ix.id).textContent).toContain("View request");
+    act(() => store.rememberSessionRow({ ...child, capabilities: { read: true, approve: true } }));
+    await flush();
+    expect(request(ix.id).textContent).toContain(action);
+    expect(request(ix.id).getAttribute("href")).toBe("/s/mac/waiting?view=chat");
+  });
+
   it("routes a folded request to the off-page parent's track using the issuer for its title", async () => {
     const child = { ...agent, machine_id: "box", session_id: "kid", title: "Child request",
       folded_under: "waiting", folded_under_machine_id: "mac" };
