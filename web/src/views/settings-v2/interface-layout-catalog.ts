@@ -1390,6 +1390,27 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
     ],
   },
   {
+    id: "core/composer.draft-tools",
+    domain: "chat",
+    scene: "chat",
+    containerKind: "ordered_pinned",
+    owner: "ui_placements",
+    titleKey: "settings-ui-layout.slot_composer_draft_tools",
+    descKey: "settings-ui-layout.slot_composer_draft_tools_desc",
+    icon: "compose",
+    clients: ["web"],
+    variants: [],
+    items: [
+      {
+        id: "core/composer.draft-preview",
+        titleKey: "settings-ui-layout.item_composer_draft_preview",
+        descKey: "settings-ui-layout.item_composer_draft_preview_desc",
+        icon: "eye",
+        defaultVisibility: "hidden",
+      },
+    ],
+  },
+  {
     id: "core/composer.trailing-actions",
     domain: "chat",
     scene: "chat",

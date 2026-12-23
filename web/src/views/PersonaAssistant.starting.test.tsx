@@ -2,6 +2,7 @@
 // The first message while its conversation starts (#1697): the new-chat page takes the conversation's layout at once (its top
 // bar titled "New chat" as the conversation page calls an untitled one, the message as a bubble, "Preparing" under it),
 // says "Still starting <launcher>…" after 8 seconds, and a refused start goes back to the new-chat page with the words in the box.
+import { pinDraftPreview } from "../test/composer-placements";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -103,7 +104,18 @@ const enterText = (text: string) => act(() => {
   area.dispatchEvent(new Event("input", { bubbles: true }));
 });
 
+it("keeps the draft preview hidden before the user opts in", async () => {
+  await act(async () => root.render(<PersonaAssistant fresh onToggleSidebar={() => {}} />));
+  const source = "**Plan** for today";
+  enterText(source);
+  await act(async () => vi.dynamicImportSettled());
+  expect(previewButton()).toBeNull();
+  expect(host.querySelector("textarea")!.value).toBe(source);
+  expect(host.querySelector<HTMLButtonElement>('[data-testid="composer-send"]')!.disabled).toBe(false);
+});
+
 it("previews formatting on request and returns to the same selection without sending", async () => {
+  pinDraftPreview();
   await act(async () => root.render(<PersonaAssistant fresh onToggleSidebar={() => {}} />));
   const area = host.querySelector("textarea")!;
   expect(previewButton()).toBeNull();
@@ -143,6 +155,7 @@ it("previews formatting on request and returns to the same selection without sen
 });
 
 it.each([["preview", "q"], ["link", "1"]])("resumes typing from the Starter %s before the browser inserts the key", async (from, key) => {
+  pinDraftPreview();
   await act(async () => root.render(<PersonaAssistant fresh onToggleSidebar={() => {}} />));
   const field = host.querySelector("textarea")!;
   const source = "A [walk](https://example.com)";
@@ -179,6 +192,7 @@ it.each([["preview", "q"], ["link", "1"]])("resumes typing from the Starter %s b
 });
 
 it("returns to the visible editor when another action asks for the composer", async () => {
+  pinDraftPreview();
   await act(async () => root.render(<PersonaAssistant fresh onToggleSidebar={() => {}} />));
   const area = host.querySelector("textarea")!;
   enterText("# Plans");
@@ -196,6 +210,7 @@ it("returns to the visible editor when another action asks for the composer", as
 });
 
 it("opens an edit-as-new draft at its own caret instead of leaving the old preview on screen", async () => {
+  pinDraftPreview();
   await act(async () => root.render(<PersonaAssistant fresh onToggleSidebar={() => {}} />));
   const area = host.querySelector("textarea")!;
   enterText("Old draft");
@@ -212,6 +227,7 @@ it("opens an edit-as-new draft at its own caret instead of leaving the old previ
 });
 
 it("previews long paste chips in send order and submits their Markdown with the original attachment", async () => {
+  pinDraftPreview();
   await act(async () => root.render(<PersonaAssistant fresh onToggleSidebar={() => {}} />));
   const area = host.querySelector("textarea")!;
   const paste = (text: string) => {

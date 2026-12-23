@@ -12,6 +12,7 @@ import {
   type ComposerStatusBarEntryID,
 } from "../composer-status-bar-placements";
 import { attachmentsMenuPlacementBinding, composerTrailingPlacementBinding, fixedChatKeys } from "../fixed-chat-placements";
+import { COMPOSER_DRAFT_TOOLS } from "../composer-draft-placements";
 
 const meter = "core/composer.context-meter";
 const trigger = "core/composer.open-attachments";
@@ -46,6 +47,7 @@ export interface ComposerLayoutPlan {
   leadingPermission: boolean;
   live: boolean;
   resourceKinds: ReadonlySet<string>;
+  draftTools: ReadonlyMap<string, UIPlacementVisibility>;
   trailingActions: ReadonlySet<string>;
   plusMenuOrder: readonly ComposerPlusMenuEntryID[];
   visibility: Readonly<Record<ComposerEntryID, UIPlacementVisibility>>;
@@ -81,6 +83,10 @@ export function planComposerBuckets(buckets: readonly ShellProjection[], scene: 
   const actions = bucketOf(COMPOSER_ACTIONS_REGION);
   const status = bucketOf(COMPOSER_STATUS_BAR_REGION);
   const trailing = bucketOf(composerTrailingPlacementBinding.region);
+  const draftTools = new Map<string, UIPlacementVisibility>();
+  for (const entry of bucketOf(COMPOSER_DRAFT_TOOLS)?.entries ?? []) {
+    if (entry.binding?.hosts.includes("web") && entry.visibility) draftTools.set(entry.id, entry.visibility);
+  }
   const accepted = new Map<string, NonNullable<ShellProjection["entries"]>[number]>();
   for (const bucket of [status, actions, trailing]) {
     for (const entry of bucket?.entries ?? []) {
@@ -135,6 +141,7 @@ export function planComposerBuckets(buckets: readonly ShellProjection[], scene: 
     // Adopting only a new hidden action must not reorder the existing resource groups.
     live: COMPOSER_ACTIONS_ENTRY_IDS.some((id) => accepted.has(id) && COMPOSER_ACTIONS_DEFAULTS[id] !== "hidden"),
     resourceKinds: fixedChatKeys(buckets, attachmentsMenuPlacementBinding),
+    draftTools,
     trailingActions: fixedChatKeys(buckets, composerTrailingPlacementBinding),
     visibility, variants, plusMenuOrder: order.filter(isMenuAction),
   };

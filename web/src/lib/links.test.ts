@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
+import { registerModule, resetModulesForTest } from "../core/module-host";
 import { currentLanguage, initI18n } from "../i18n";
+import { externalReview } from "../test/external-review-fixture";
+import { optInModules } from "../test/opt-in-modules";
+import { getState } from "./store";
 
 // router.ts listens to popstate at load (no window in node); links.ts only needs navigate from it.
 vi.mock("./router", async (importOriginal) => {
@@ -267,6 +271,7 @@ describe("where a link opens", () => {
   });
 
   it("rejects single-slash relative URLs, userinfo, backslashes, control chars, and unsafe linkHref schemes", () => {
+    const { conn, features } = getState();
     const openSpy = vi.fn();
     vi.stubGlobal("window", { open: openSpy });
     try {
@@ -300,6 +305,13 @@ describe("where a link opens", () => {
 
       // Same-origin /api/ download/media paths and known in-app relative routes remain valid.
       expect(linkHref("/api/v1/media/1?token=t")).toBe("/api/v1/media/1?token=t");
+      // The legacy review route belongs to a default-off module, including in a Markdown link.
+      resetModulesForTest();
+      registerModule(externalReview);
+      expect(linkRoute("/reviews/rev_123")).toEqual({ kind: "none" });
+      expect(linkHref("/reviews/rev_123")).toBeUndefined();
+      expect(opensInApp("/reviews/rev_123")).toBe(false);
+      optInModules("external-review");
       expect(linkRoute("/reviews/rev_123")).toEqual({ kind: "page", path: "/reviews/rev_123" });
       expect(linkHref("/reviews/rev_123")).toBe("/reviews/rev_123");
       expect(opensInApp("/reviews/rev_123")).toBe(true);
@@ -312,6 +324,8 @@ describe("where a link opens", () => {
       expect(openSpy).toHaveBeenCalledWith("https://example.com/a", "_blank", "noopener,noreferrer");
     } finally {
       vi.unstubAllGlobals();
+      Object.assign(getState(), { conn, features });
+      resetModulesForTest();
     }
   });
 

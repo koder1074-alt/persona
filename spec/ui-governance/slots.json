@@ -293,6 +293,8 @@
         "web/src/views/shell/chat/ChatView.tsx": {"containers": ["ActiveChatView"]},
         "web/src/views/shell/chat/composer-layout/host.tsx": {"containers": ["StandaloneLayout"]},
         "web/src/views/chat/composer-layout/resolve.ts": {"builders": ["resolveComposerLayout", "planComposerBuckets"]},
+        "web/src/views/chat/composer-draft-placements.ts": {"builders": ["projectComposerDraftTools"]},
+        "web/src/views/chat/ComposerOverlays.tsx": {"containers": ["DraftPreview"]},
         "web/src/views/chat/composer-saved-prompt-placements.ts": {"builders": ["projectPinnedComposerSavedPrompts"]},
         "web/src/views/shell/chat/Composer.tsx": {"containers": ["ComposerBody"]},
         "web/src/views/shell/chat/ComposerPanel.tsx": {"containers": ["ComposerPanelView"], "builders": ["panelActions"]},

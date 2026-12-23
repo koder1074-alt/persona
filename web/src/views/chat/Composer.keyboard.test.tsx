@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // Keyboard sending must not depend on a browser's sometimes-wrong precise-pointer media query (#8249).
+import { pinDraftPreview } from "../../test/composer-placements";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { t } from "../../i18n";
@@ -9,6 +10,7 @@ import { loadPages } from "../../lib/lazy-page";
 import { onModelPicker } from "../../lib/model-switch";
 import { onPermissionPicker } from "../../lib/permissions-command";
 import { Composer, type Outgoing } from "../shell/chat/Composer";
+import { StandaloneLayout } from "../shell/chat/composer-layout/host";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -84,7 +86,32 @@ const rowReady = async (selector: string) => act(async () => {
 
 describe("Markdown draft preview", () => {
   const source = "[Plan](https://example.com/plan)";
+  it("restores the original editor when the active layout loses its preview placement", async () => {
+    const placements = pinDraftPreview();
+    const onSend = vi.fn(async (_m: Outgoing) => true);
+    const renderLayout = () => act(() => root.render(
+      <StandaloneLayout><Composer draftKey="keyboard" placeholder="" draftPreview onSend={onSend} /></StandaloneLayout>,
+    ));
+    renderLayout();
+    await type(source);
+    await act(async () => vi.dynamicImportSettled());
+    const selector = 'button[data-ui-placement="core/composer.draft-preview"]';
+    expect(host.querySelectorAll(selector)).toHaveLength(1);
+    await act(async () => host.querySelector<HTMLButtonElement>(selector)!.click());
+    expect(host.querySelector('[role="region"][data-composer-input]')).not.toBeNull();
+    placements.mockReturnValue(undefined);
+    renderLayout();
+    expect(host.querySelector(selector)).toBeNull();
+    expect(host.querySelector('[role="region"][data-composer-input]')).toBeNull();
+    expect(box().style.display).toBe("");
+    expect(box().value).toBe(source);
+    expect(onSend).not.toHaveBeenCalled();
+    await act(async () => sendButton().click());
+    expect(onSend).toHaveBeenCalledExactlyOnceWith({ text: source, images: [] });
+  });
+
   async function preview(props: Partial<ComponentProps<typeof Composer>>, text = source) {
+    pinDraftPreview();
     mount({ draftPreview: true, ...props });
     await type(text);
     await act(async () => vi.dynamicImportSettled());

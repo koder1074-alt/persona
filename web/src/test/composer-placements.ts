@@ -29,3 +29,13 @@ export function mockComposerPlacements(mode: typeof composerModes[number]) {
   const reader = vi.spyOn(client, "usePublicUIPlacements").mockReturnValue(composerPlacements(mode));
   onTestFinished(() => reader.mockRestore());
 }
+
+export function pinDraftPreview() {
+  const placements = composerPlacements("pinned")!;
+  const reader = vi.spyOn(client, "usePublicUIPlacements").mockReturnValue({
+    ...placements,
+    effective: placements.effective!.filter((bucket) => bucket.region_id === "core/composer.draft-tools"),
+  });
+  onTestFinished(() => reader.mockRestore());
+  return reader;
+}

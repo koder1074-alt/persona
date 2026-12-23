@@ -273,6 +273,12 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 			},
 		},
 		{
+			Scope: "global", RegionID: "core/composer.draft-tools",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/composer.draft-preview", hidden),
+			},
+		},
+		{
 			Scope: "global", RegionID: "core/composer.trailing-actions",
 			Entries: []assistantwire.UIPlacementEntry{
 				web("module/voice/call", hidden),

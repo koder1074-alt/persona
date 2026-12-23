@@ -16,6 +16,7 @@ import { useSavedPromptRowSnapshot } from "../../../lib/saved-prompt-rows";
 import { privatePlacementsGeneration, usePrivateUIPlacements, usePrivateUIPlacementsGeneration } from "../../../lib/ui-placements-client";
 import { ComposerBottomActionSlot, ComposerLayout, StandaloneLayout, StatusControl } from "./composer-layout/host";
 import { COMPOSER_VOICE_CALL, isMenuAction, isStatusControl } from "../../chat/composer-layout/resolve";
+import { projectComposerDraftTools } from "../../chat/composer-draft-placements";
 import {
   COMPOSER_SAVED_PROMPTS_REGION,
   projectPinnedComposerSavedPrompts,
@@ -825,7 +826,9 @@ function ComposerBody({
     });
   }, [draftKey, canWriteDraft, editingPrompt, ime.tracker]);
 
-  const showPreview = Boolean(draftPreview) && !editor && !disabled && !dictating && !imagePreview && !expanded &&
+  const composerPlacements = useContext(ComposerLayout)!;
+  const showPreview = projectComposerDraftTools(composerPlacements.draftTools).showPreview && Boolean(draftPreview) &&
+    !editor && !disabled && !dictating && !imagePreview && !expanded &&
     Boolean(draft.trim() || pastedBlocks.some((block) => block.text.trim()));
   const previewing = showPreview && previewExpanded;
   const previewTools = composerOverlays.useModule(showPreview);
@@ -913,7 +916,6 @@ function ComposerBody({
 
   const quickPrompts = useQuickPrompts(draft.startsWith("/"));
   const activeManager = useShownManager();
-  const composerPlacements = useContext(ComposerLayout)!;
   const bottomActionEl = useContext(ComposerBottomActionSlot)?.[0];
   const followUpControl = followUpMode && !editor && !blocked && !disabled
     ? <FollowUpModeToggle key="core/composer.follow-up-mode" {...followUpMode} />
@@ -1827,7 +1829,7 @@ function ComposerBody({
           className={cx("min-h-[calc(1lh+var(--spacing)*1.5)] w-full resize-none overflow-y-auto bg-transparent px-2 pt-1.5 text-[14px] leading-[21px] text-ink outline-none [@media(pointer:coarse)]:text-[16px] [@media(pointer:coarse)]:leading-[24px] [overflow-wrap:anywhere] placeholder:text-ink-3 disabled:opacity-50 aria-disabled:opacity-50", showPreview ? (showExpand ? "pr-20" : "pr-10") : showExpand && "pr-8")}
         />
         {showPreview && previewTools && (
-          <previewTools.DraftPreview key={draftKey} preview={previewing} input={input} ime={ime} showExpand={showExpand}
+          <previewTools.DraftPreview key={draftKey} placements={composerPlacements.draftTools} preview={previewing} input={input} ime={ime} showExpand={showExpand}
             mid={machineId} cwd={mention?.cwd} onPaste={paste}
             onSend={(e) => {
               if (allowKeyboardSend(e)) void submit(doc, canSendNow);

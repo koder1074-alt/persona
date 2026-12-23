@@ -122,6 +122,14 @@
       }
     },
     {
+      "region": "core/composer.draft-tools",
+      "tier": "core-high-density",
+      "pinned_budget": {
+        "web:compact": 0,
+        "web:regular": 0
+      }
+    },
+    {
       "region": "core/composer.input-and-delivery",
       "tier": "core-high-density",
       "pinned_budget": {

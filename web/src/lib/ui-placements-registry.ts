@@ -207,6 +207,10 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "web/src/views/chat/ContextMeter.tsx",
       ],
     },
+    {
+      ...items("core/composer.draft-tools", "core/composer.draft-preview"),
+      migratedHosts: ["web/src/views/shell/chat/Composer.tsx", "web/src/views/chat/ComposerOverlays.tsx"],
+    },
     items("core/composer.trailing-actions", "module/voice/call"),
     {
       ...items("core/model.agy-accounts", "core/model.agy-manage-accounts"),

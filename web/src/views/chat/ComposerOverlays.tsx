@@ -34,6 +34,8 @@ import { placeBeside } from "../../ui/place-beside";
 import { useHoverPopover } from "../../ui/useHoverPopover";
 import { useModalFocus } from "../../ui/overlay";
 import { ComposerField } from "./ComposerField";
+import { COMPOSER_DRAFT_PREVIEW, projectComposerDraftTools } from "./composer-draft-placements";
+import type { ComposerLayoutPlan } from "./composer-layout/resolve";
 import { ComposerDraftPreview } from "../../ui/reply-pictures-context";
 import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
 import { INPUT_MAX } from "./dock";
@@ -407,6 +409,7 @@ type ConfirmOverlayProps = {
 };
 
 type PreviewProps = {
+  placements: ComposerLayoutPlan["draftTools"];
   preview: boolean;
   input: React.RefObject<InlineMentionInputHandle | null>;
   ime: ReturnType<typeof useComposition>;
@@ -419,7 +422,8 @@ type PreviewProps = {
   onPreview: () => void;
 };
 
-export function DraftPreview({ preview, input, ime, showExpand, draft, mid, cwd, onSend, onPaste, onPreview }: PreviewProps) {
+export function DraftPreview({ placements, preview, input, ime, showExpand, draft, mid, cwd, onSend, onPaste, onPreview }: PreviewProps) {
+  const tools = projectComposerDraftTools(placements);
   const id = useId();
   const pane = useRef<HTMLDivElement>(null);
   const toggleExpanded = () => {
@@ -488,12 +492,15 @@ export function DraftPreview({ preview, input, ime, showExpand, draft, mid, cwd,
           </ComposerDraftPreview.Provider>
         </div>
       )}
-      <button type="button" disabled={ime.composing} aria-expanded={preview} aria-controls={preview ? id : undefined}
-        aria-label={label} title={label} onClick={toggleExpanded} onKeyDown={onKeyDown}
-        className={cx("touch-hit absolute top-0.5 flex size-7 items-center justify-center rounded-control text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-50",
-          showExpand ? "right-11" : "right-0", preview && "bg-hover text-ink")}>
-        <Icon name={preview ? "pencil" : "eye"} size={15} />
-      </button>
+      {tools.showPreview && (
+        <button type="button" data-ui-placement={COMPOSER_DRAFT_PREVIEW}
+          disabled={ime.composing} aria-expanded={preview} aria-controls={preview ? id : undefined}
+          aria-label={label} title={label} onClick={toggleExpanded} onKeyDown={onKeyDown}
+          className={cx("touch-hit absolute top-0.5 flex size-7 items-center justify-center rounded-control text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-50",
+            showExpand ? "right-11" : "right-0", preview && "bg-hover text-ink")}>
+          <Icon name={preview ? "pencil" : "eye"} size={15} />
+        </button>
+      )}
     </>
   );
 }

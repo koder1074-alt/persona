@@ -5,6 +5,7 @@ import {
   uIPlacementScope, uIPlacementSlotID, type UIPlacementBucket, type UIPlacementEntry,
 } from "../../../lib/ui-placements-wire";
 import { COMPOSER_ACTIONS_ENTRY_IDS, COMPOSER_ACTIONS_REGION } from "../composer-actions-placements";
+import { projectComposerDraftTools } from "../composer-draft-placements";
 import { COMPOSER_STATUS_BAR_REGION } from "../composer-status-bar-placements";
 import { resolveComposerLayout, type ComposerEntry } from "./resolve";
 
@@ -30,6 +31,27 @@ function snapshot(actions: boolean, status: boolean): PublicPlacements {
 }
 
 describe("ComposerLayoutPlan", () => {
+  it("requires a pinned draft tool for this Web layout, even when the hub recommends it", () => {
+    const base = snapshot(false, false);
+    const tools = {
+      scope: regular, region_id: uIPlacementRegionID("core/composer.draft-tools"),
+      entries: [entry("draft-preview")],
+    };
+    base.recommendation.baseline = [tools];
+    const visible = (snapshot: PublicPlacements | undefined, factor: "regular" | "compact" = "regular") =>
+      projectComposerDraftTools(resolveComposerLayout(snapshot, factor, "assistant").draftTools).showPreview;
+    expect(visible(undefined)).toBe(false);
+    expect(visible(base)).toBe(false);
+    const enabled = { ...base, effective: [tools] };
+    expect(visible(enabled)).toBe(true);
+    expect(visible(enabled, "compact")).toBe(false);
+    for (const setting of [
+      { ...entry("draft-preview"), visibility: "hidden" as const },
+      { ...entry("draft-preview"), binding: { hosts: ["ios"] } },
+      { ...entry("draft-preview"), binding: undefined },
+    ]) expect(visible({ ...base, effective: [{ ...tools, entries: [setting] }] })).toBe(false);
+  });
+
   it("legacy non-unified mode applies the status limit only to historical status controls, including explicit zero", () => {
     const base = snapshot(true, true);
     const withLimit = (limit: number) => ({

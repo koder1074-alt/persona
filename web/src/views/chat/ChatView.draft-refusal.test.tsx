@@ -3,6 +3,7 @@
 // at the send and the words wait in the chat as a failed bubble, so "Clear and send" retries that bubble and never
 // leaves the same words in the web box, where Enter would send them twice. What was typed while the dialog was open
 // stays in the box, and a retry that fails again keeps the words in the failed bubble.
+import { pinDraftPreview } from "../../test/composer-placements";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -183,6 +184,7 @@ it.each([false, true])("keeps the read-only or stopped footer and restores the s
 });
 
 describe("Markdown drafts in Assistant conversations", () => {
+  beforeEach(() => { pinDraftPreview(); });
   const preview = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composeroverlays.message_preview")}"]`);
   const pane = () => host.querySelector<HTMLElement>(`[role="region"][aria-label="${t("chat-composeroverlays.message_preview")}"]`);
 

@@ -11,6 +11,7 @@ import { taskOutcomesPlacementBinding } from "../views/assistant/task-outcomes-p
 import { attachmentsMenuPlacementBinding, composerTrailingPlacementBinding, headerActionsPlacementBinding, headerOverflowPlacementBinding } from "../views/chat/fixed-chat-placements";
 import { backgroundActivityPlacementBinding } from "../views/chat/background-activity-placements";
 import { composerActionsPlacementBinding } from "../views/chat/composer-actions-placements";
+import { composerDraftPlacementBinding } from "../views/chat/composer-draft-placements";
 import { composerStatusBarPlacementBinding } from "../views/chat/composer-status-bar-placements";
 import { checkpointForkPlacementBinding } from "../views/chat/checkpoint-fork-placements";
 import { conversationChromePlacementBinding } from "../views/chat/conversation-chrome-placements";
@@ -82,6 +83,8 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/model.agy-accounts:web/src/ui/model-panel/AgyAccountStrip.tsx": agyAccountPlacementBinding,
   "core/agents.worktree-actions:web/src/views/WorktreeActionsMenu.tsx": worktreeActionsPlacementBinding,
   "core/composer.actions:web/src/views/shell/chat/Composer.tsx": composerActionsPlacementBinding,
+  "core/composer.draft-tools:web/src/views/shell/chat/Composer.tsx": composerDraftPlacementBinding,
+  "core/composer.draft-tools:web/src/views/chat/ComposerOverlays.tsx": composerDraftPlacementBinding,
   "core/composer.actions:web/src/views/shell/chat/ComposerPanel.tsx": composerActionsPlacementBinding,
   "core/composer.actions:web/src/views/shell/chat/ComposerPinnedTool.tsx": composerActionsPlacementBinding,
   "core/composer.actions:web/src/views/chat/ContextMeter.tsx": composerActionsPlacementBinding,

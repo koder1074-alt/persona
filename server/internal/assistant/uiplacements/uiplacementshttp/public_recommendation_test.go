@@ -73,6 +73,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			core/composer.open-attachments=pinned core/composer.model=pinned module/voice/dictation=pinned core/composer.context-meter=pinned
 			core/composer.attach-local=more core/composer.attach-plan=more core/composer.reference-file=more
 			core/composer.reference-session=more core/composer.reference-skill=more core/composer.permission-mode=pinned core/composer.follow-up-mode=hidden`},
+		{"core/composer.draft-tools", "core/composer.draft-preview=hidden"},
 		{"core/composer.status-bar", `
 			core/composer.status-source=pinned core/composer.status-workspace=pinned core/composer.status-quota=pinned`},
 		{"core/navigation.sidebar-header", `
@@ -135,7 +136,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 		"core/navigation.sidebar-agents", "core/navigation.sidebar-footer", "core/message.more",
 		"core/conversation.header-actions",
 		"core/conversation.header-overflow",
-		"core/composer.attachments-menu", "core/composer.trailing-actions",
+		"core/composer.attachments-menu", "core/composer.trailing-actions", "core/composer.draft-tools",
 		"core/composer.status-bar", "core/conversation.chrome", "core/conversation.task-tray", "core/usage.popover",
 	}
 	webItems := []assistantwire.UIPlacementID{

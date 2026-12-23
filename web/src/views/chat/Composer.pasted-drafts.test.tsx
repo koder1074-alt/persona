@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pinDraftPreview } from "../../test/composer-placements";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -189,6 +190,7 @@ it("keeps expanded text inline and removed cards absent across conversation swit
 });
 
 it("brings the editor back when expanding a pasted block during preview", async () => {
+  pinDraftPreview();
   await act(async () => root.render(<Composer draftKey={a} draftPreview placeholder="" onSend={onSend} />));
   await paste(first);
   await act(async () => vi.dynamicImportSettled());

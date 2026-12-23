@@ -33,7 +33,7 @@ export type ShellHost =
   | Host<"message-stream", "core/message.process-blocks" | "core/conversation.interactive-cards">
   | Host<"message-action", "core/message.footer" | "core/message.more" | "core/message.selection-toolbar">
   | Host<"display-mode", "core/message.process-blocks" | "core/message.footer">
-  | Host<"composer", "core/composer.actions" | "core/composer.attachments-menu" | "core/composer.trailing-actions" | "core/composer.input-and-delivery">
+  | Host<"composer", "core/composer.actions" | "core/composer.attachments-menu" | "core/composer.draft-tools" | "core/composer.trailing-actions" | "core/composer.input-and-delivery">
   | Host<"status-bar", "core/composer.status-bar" | "core/conversation.activity-status">
   | Host<"root-overlay", "core/shell.side-panel" | "core/shell.split-stage" | "core/shell.assistant-tray"
     | "core/shell.usage-popover" | "core/shell.search-and-command-palette">;

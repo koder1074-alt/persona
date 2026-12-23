@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { pinDraftPreview } from "../../test/composer-placements";
 import { act, StrictMode, useRef, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -904,6 +905,7 @@ describe("CommentMarks multi-instance CSS.highlights coordination", () => {
     }
   });
   it.each(["editor", "preview via Enter", "preview via button"])("places the caret at the draft end after comment save from %s", async (from) => {
+    pinDraftPreview();
     await overlay.preloadCommentBar();
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
       matches: query === "(any-pointer: fine)",

@@ -53,7 +53,7 @@ vi.mock("../../../lib/store", async (original) => {
 
 import { initI18n, t } from "../../../i18n";
 import { registerModule, resetModulesForTest } from "../../../core/module-host";
-import { externalReview } from "../../../modules/external-review/module";
+import { externalReview } from "../../../test/external-review-fixture";
 import { optInModules } from "../../../test/opt-in-modules";
 import { setToken } from "../../../lib/api";
 import type { FileContent } from "../../../lib/files";

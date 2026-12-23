@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 // Pictures stay with their conversation. Their object URLs are freed when the pictures are discarded or sent.
+import { pinDraftPreview } from "../../test/composer-placements";
 import { act, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -103,6 +104,7 @@ const trayImages = () => host.querySelectorAll("img").length;
 describe("Markdown draft preview", () => {
   const source = "Plan [map](https://example.com)";
   async function preview(text = source) {
+    pinDraftPreview();
     const onSend = vi.fn(async (_m: Outgoing) => true);
     await act(async () => root.render(<Composer draftKey="preview-actions" draftPreview machineId="demo" placeholder="" onSend={onSend} />));
     const field = host.querySelector("textarea")!;
@@ -1306,6 +1308,7 @@ describe("Composer Escape the box uses itself", () => {
   const menuOpen = () => host.querySelector("[data-slash-palette]") !== null;
 
   it("dismisses the slash palette before preview takes over the field", async () => {
+    pinDraftPreview();
     act(() => root.render(<Composer draftKey="preview-slash" draftPreview placeholder="" onSend={async () => true} />));
     typeInto("/");
     await until(() => expect(menuOpen()).toBe(true));

@@ -583,7 +583,8 @@ on-demand model panel, not the everyday Assistant home (#6887).
   is visible: 40% of the visible height) and scroll inside past it; under the cap nothing is clipped. In the sent
   bubble the pictures, files and context chips sit above it in that order, and its forwards, quote and comments open
   it, so both read pictures → files → chips → forwards → quote → comments → words.
-- In new and ongoing Web Assistant conversations outside dedicated spaces, the eye appears when the draft or a pasted text chip has words.
+- Web Assistant keeps draft preview hidden until the user pins it under Draft tools in Interface Layout.
+  In new and ongoing conversations outside dedicated spaces, the eye then appears when the draft or a pasted text chip has words.
   A scrollable Markdown preview takes the field's place and receives focus. The editor stays mounted. The pencil or Escape
   restores the selection. The preview leaves external images unloaded and keeps the toolbar and status row in view.
   Send uses the original text and attachments.

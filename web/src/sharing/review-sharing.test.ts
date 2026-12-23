@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../i18n";
 import { registerModule, resetModulesForTest } from "../core/module-host";
-import { externalReview } from "../modules/external-review/module";
+import { externalReview } from "../test/external-review-fixture";
 import { optInModules } from "../test/opt-in-modules";
 import { reset as resetStore } from "../lib/store";
 import { clientCompatRefusal, resetClientCompatRefusal, setToken } from "../lib/api";
