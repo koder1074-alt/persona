@@ -1,4 +1,14 @@
 {
+  "markdown-preview-lab": {
+    "en": {
+      "name": "Local Markdown Preview",
+      "description": "Type or paste Markdown to preview it locally. Switch back to editing without losing whitespace, or undo a clear. The page works independently of chat drafts."
+    },
+    "ja": {
+      "name": "Markdown ローカルプレビュー",
+      "description": "入力または貼り付けた Markdown を端末上でプレビューできます。空白や改行を保ったまま編集に戻れます。全文を消去しても元に戻せます。チャットの下書きにはアクセスしません。"
+    }
+  },
   "rsi-collect": {
     "en": {
       "name": "RSI Collect",

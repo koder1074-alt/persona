@@ -1,0 +1,10 @@
+{
+  "name": "Local Markdown Preview",
+  "description": "Type or paste Markdown to preview it locally. Switch back to editing without losing whitespace, or undo a clear. The page works independently of chat drafts.",
+  "ui": {
+    "preview": "Markdown Preview"
+  },
+  "groups": {
+    "local-tools": "Local Tools"
+  }
+}

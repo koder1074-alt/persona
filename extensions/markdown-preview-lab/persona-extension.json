@@ -1,0 +1,53 @@
+{
+  "manifest_version": 1,
+  "id": "markdown-preview-lab",
+  "name": "Markdown 本地预览",
+  "version": "0.1.0",
+  "description": "零权限本地 Markdown 安全预览工具：手动粘贴或输入文本、安全渲染预览、返回编辑保留原文空白与清空；独立于原生会话输入框。",
+  "publisher": "koder1074-alt",
+  "engines": {
+    "extension_protocol": 1
+  },
+  "contributes": {
+    "ui": [
+      {
+        "id": "preview",
+        "title": "Markdown 预览",
+        "placement": "nav_page",
+        "icon": "doc",
+        "icon_color": "blue",
+        "group": {
+          "id": "local-tools",
+          "title": "本地工具"
+        },
+        "web_bundle": {
+          "tier": "static",
+          "entry": "index.html",
+          "files": [
+            {
+              "path": "app.js",
+              "bytes": 10016,
+              "sha256": "99de5c4aabc6cfc8b8cd32a2bf5abdd01871a1b3efc4f72b51bdc7af27e727a6"
+            },
+            {
+              "path": "index.html",
+              "bytes": 5118,
+              "sha256": "2d092d1777a2427e59bfa7858bb70fd4291d652679ef4aa3ee3c2c46f349dd09"
+            },
+            {
+              "path": "markdown-engine.js",
+              "bytes": 15591,
+              "sha256": "e3b9b5cb28eb622a0a6e5e64f9fbc6c11091b2681011f562e7d055a45192dbdc"
+            },
+            {
+              "path": "styles.css",
+              "bytes": 9284,
+              "sha256": "0fa74e2183f10b576f3582abe14ab0d23ae18bb5672bd11ccbf303d4990f9fa0"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "icon": "assets/icon.png"
+}

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Markdown 本地安全预览</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="app-shell" data-extension-id="markdown-preview-lab">
+    <header class="topbar">
+      <h1 class="app-title">Markdown 本地预览</h1>
+      <div class="mode-switch" role="tablist" aria-label="视图模式">
+        <button type="button" class="tab-btn is-active" id="btn-mode-edit" data-mode="edit" role="tab" aria-selected="true">编辑</button>
+        <button type="button" class="tab-btn" id="btn-mode-preview" data-mode="preview" role="tab" aria-selected="false">预览</button>
+        <button type="button" class="tab-btn" id="btn-mode-split" data-mode="split" role="tab" aria-selected="false">分栏</button>
+      </div>
+    </header>
+
+    <div class="source-strip" aria-label="离线与独立边界提示">
+      <span class="dot-ok" aria-hidden="true"></span>
+      <span>纯本地离线 · 独立于原生聊天输入框，不自动读草稿、不联网、不加载远程资源</span>
+    </div>
+
+    <section class="toolbar" aria-label="快捷操作">
+      <div class="toolbar-group">
+        <button type="button" class="btn btn-secondary" id="btn-load-sample">示例</button>
+        <button type="button" class="btn btn-danger" id="btn-clear">清空</button>
+        <button type="button" class="btn btn-ghost" id="btn-undo-clear" hidden>撤销清空</button>
+      </div>
+      <div class="toolbar-group">
+        <button type="button" class="btn btn-primary" id="btn-toggle-view">切换预览</button>
+      </div>
+    </section>
+
+    <section class="workspace mode-edit" id="workspace">
+      <div class="pane pane-editor" id="pane-editor">
+        <div class="pane-header">
+          <span class="pane-title">原文编辑（保留缩进、Tab 与尾随空格）</span>
+          <span class="pane-hint">预览按 <kbd>Esc</kbd> 返回</span>
+        </div>
+        <textarea
+          id="md-input"
+          class="md-textarea"
+          spellcheck="false"
+          autocomplete="off"
+          placeholder="请粘贴或输入 Markdown 文本（支持标题、列表、表格、引用、代码块与安全链接）..."
+          aria-label="Markdown 原文输入"
+        ></textarea>
+        <div class="ws-inspector" id="ws-inspector" hidden>
+          <div class="ws-inspector-title">原文空白可视化核对（只读展示，· = 空格，→ = Tab，↵ = 换行）</div>
+          <pre class="ws-inspector-code" id="ws-inspector-code"></pre>
+        </div>
+      </div>
+
+      <div class="pane pane-preview" id="pane-preview">
+        <div class="pane-header">
+          <span class="pane-title">安全渲染预览</span>
+          <button type="button" class="btn btn-small btn-secondary" id="btn-back-edit">返回编辑</button>
+        </div>
+        <div class="preview-surface" id="md-preview" tabindex="0" aria-label="Markdown 渲染结果">
+          <p class="empty-hint">暂无内容。请在编辑区粘贴或输入文本，或点击上方「示例」。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="metrics-bar" aria-live="polite">
+      <span class="metric-pill" id="stat-chars">字符: 0</span>
+      <span class="metric-pill" id="stat-lines">行数: 1</span>
+      <span class="metric-pill metric-safe" id="stat-security">安全拦截: 0 链接 · 0 HTML · 0 远程图</span>
+      <span class="metric-pill" id="stat-ws">空白: 0 缩进 / 0 尾空格 / 0 空行</span>
+    </section>
+
+    <details class="guide-drawer" id="guide-drawer">
+      <summary>使用说明、与原生输入框区别及安全自检</summary>
+      <div class="guide-body">
+        <ul class="guide-list">
+          <li><strong>与原生聊天输入框的区别：</strong>本页是独立零权限扩展页，不会读取或改写原生聊天草稿，也不会代发消息；仅处理你在本页手动粘贴或输入的文本。</li>
+          <li><strong>安全渲染：</strong>所有原始 HTML、脚本与事件属性均转义为纯文本；拦截 <code>javascript:</code> / <code>vbscript:</code> / <code>data:</code> 等不安全链接；远程图片会被阻止加载，保证零网络请求。</li>
+          <li><strong>空白保留：</strong>在编辑与预览之间切换时，前导空格、尾随空格、Tab 与空行均原样保留。</li>
+        </ul>
+        <div class="guide-tools">
+          <button type="button" class="btn btn-small btn-secondary" id="btn-load-security">载入安全拦截测试</button>
+          <label class="toggle-inline">
+            <input type="checkbox" id="chk-show-ws">
+            <span>显示空白字符核对</span>
+          </label>
+        </div>
+      </div>
+    </details>
+
+    <footer class="footer-note">
+      <span id="status-message" role="status" aria-live="polite">就绪（纯本地离线，零权限）</span>
+    </footer>
+  </main>
+
+  <script defer src="markdown-engine.js"></script>
+  <script defer src="app.js"></script>
+</body>
+</html>
