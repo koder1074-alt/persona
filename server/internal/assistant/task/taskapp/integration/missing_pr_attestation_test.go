@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -228,8 +229,14 @@ func TestMissingPRAttestationInvalidatedAfterReopen(t *testing.T) {
 		t.Fatalf("initial attested close failed: %v", err)
 	}
 
-	// Ensure reopened_at strictly postdates the previous attestation timestamp.
-	time.Sleep(2 * time.Millisecond)
+	// Wait for the wall clock to advance past AttestedAt without a fixed sleep.
+	att := readPersistedOwnerAttestation(t, s, todoID)
+	if att == nil {
+		t.Fatal("expected initial persisted OwnerAttestation")
+	}
+	for !time.Now().UTC().After(att.AttestedAt) {
+		runtime.Gosched()
+	}
 	if code, body := resumeHTTPJSON(t, s, http.MethodPatch, "/api/v1/todos/"+todoID, map[string]any{"done": false}); code != http.StatusOK {
 		t.Fatalf("reopen todo = %d: %s", code, body)
 	}
