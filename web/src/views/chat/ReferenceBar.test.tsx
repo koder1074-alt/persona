@@ -82,24 +82,61 @@ describe("FoldedText", () => {
 });
 
 describe("ComposerStagedArea", () => {
-  it("is capped and clips nothing while its items fit", () => {
-    vi.stubGlobal("ResizeObserver", InstantObserver);
-    layout((el) => (el.matches("[data-composer-staged-area]") ? { client: 120 } : { offset: 120 }));
+  it("keeps the same tile mounted while the scroll behavior loads and clips nothing when it fits", async () => {
+    let resize: InstantObserver;
+    vi.stubGlobal("ResizeObserver", class extends InstantObserver {
+      constructor(cb: ResizeObserverCallback) { super(cb); resize = this; }
+    });
+    let available = 120;
+    layout((el) => (el.matches("[data-composer-staged-area]") ? { client: available } : { offset: 120 }));
     act(() => root.render(<ComposerStagedArea><div>tile</div></ComposerStagedArea>));
     const area = host.querySelector<HTMLElement>("[data-composer-staged-area]")!;
+    const tile = area.firstElementChild?.firstElementChild;
+    expect(tile?.textContent).toBe("tile");
+    // No import has settled yet. Clip only during overflow even if the optional module never arrives.
+    expect(area.className).not.toContain("overflow-y-auto");
+    available = 80;
+    resize!.observe();
+    expect(area.className).toContain("overflow-y-auto");
+    available = 120;
+    resize!.observe();
+    expect(area.className).not.toContain("overflow-y-auto");
+    await act(async () => vi.dynamicImportSettled());
+    expect(area.firstElementChild?.firstElementChild).toBe(tile);
+    expect(area.isConnected).toBe(true);
     expect(area.style.maxHeight).toContain("280px");
     expect(area.className).not.toContain("overflow-y-auto");
     expect(area.hasAttribute("data-fold-scroll")).toBe(false);
     expect(area.style.maskImage).toBe("");
   });
 
-  it("scrolls inside once its items pass the cap, so the field keeps its room", () => {
+  it("scrolls inside once its items pass the cap, so the field keeps its room", async () => {
     vi.stubGlobal("ResizeObserver", InstantObserver);
     layout((el) => (el.matches("[data-composer-staged-area]") ? { client: 280 } : { offset: 520 }));
     act(() => root.render(<ComposerStagedArea><div>many tiles</div></ComposerStagedArea>));
     const area = host.querySelector<HTMLElement>("[data-composer-staged-area]")!;
+    await act(async () => vi.dynamicImportSettled());
     expect(area.className).toContain("overflow-y-auto");
     expect(area.hasAttribute("data-fold-scroll")).toBe(true);
+  });
+
+  it("fades only the hidden edges and detaches the scroll listener on unmount", async () => {
+    vi.stubGlobal("ResizeObserver", InstantObserver);
+    layout((el) => el.matches("[data-composer-staged-area]") ? { client: 120, scroll: 320 } : { offset: 320 });
+    act(() => root.render(<ComposerStagedArea><div>long attachment list</div></ComposerStagedArea>));
+    await act(async () => vi.dynamicImportSettled());
+    const area = host.querySelector<HTMLElement>("[data-composer-staged-area]")!;
+    const first = area.style.maskImage;
+    expect(first).toContain("linear-gradient");
+    area.scrollTop = 200;
+    area.dispatchEvent(new Event("scroll"));
+    const last = area.style.maskImage;
+    expect(last).toContain("linear-gradient");
+    expect(last).not.toBe(first);
+    act(() => root.render(null));
+    area.scrollTop = 0;
+    area.dispatchEvent(new Event("scroll"));
+    expect(area.style.maskImage).toBe(last);
   });
 
   it("scrolls a newly added item into its view once the area scrolls, and leaves the page alone", async () => {
@@ -112,6 +149,7 @@ describe("ComposerStagedArea", () => {
     layout((el) => (el.matches("[data-composer-staged-area]") ? { client: 280, scroll: el.firstElementChild!.childElementCount * 100 } : { offset: el.childElementCount * 100 }));
     const items = (n: number) => Array.from({ length: n }, (_, i) => <div key={i} data-quote-bar>{`item ${i}`}</div>);
     act(() => root.render(<ComposerStagedArea>{items(2)}</ComposerStagedArea>));
+    await act(async () => vi.dynamicImportSettled());
     const area = host.querySelector<HTMLElement>("[data-composer-staged-area]")!;
     let top = 0;
     Object.defineProperty(area, "scrollTop", { configurable: true, get: () => top, set: (v: number) => { top = v; } });

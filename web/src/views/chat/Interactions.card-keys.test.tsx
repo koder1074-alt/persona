@@ -195,6 +195,26 @@ describe("a card answering from the keyboard", () => {
     expect(calls).toEqual([{ path: "/interactions/q_1/resolve", body: { answers: { "哪个框架？": "Swift Testing" } } }]);
   });
 
+  it.each(["preview", "link"])("does not answer a waiting question with a digit from the composer %s", async (from) => {
+    // Exercise the window listener on its own, even if it runs before the chat can move focus.
+    act(() => root.render(<>
+      <InteractionCard ix={question} />
+      <div data-composer-input="" role="region" tabIndex={0}><a href="#map">Map</a></div>
+    </>));
+    const preview = host.querySelector<HTMLElement>("[data-composer-input]")!;
+    const target = from === "link" ? preview.querySelector("a")! : preview;
+    const key = new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true });
+    act(() => {
+      target.focus();
+      target.dispatchEvent(key);
+    });
+    await flush();
+    expect(calls).toEqual([]);
+    expect(key.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(target);
+    expect(host.querySelector('button[aria-pressed="true"]')).toBeNull();
+  });
+
   it("Enter approves a plan with edits", async () => {
     act(() => root.render(<InteractionCard ix={plan} />));
     act(() => cardRoot().focus());

@@ -12,7 +12,7 @@
 // Every change goes through the hub and the rows follow its next push; a
 // reorder keeps its new order on screen until then. Its own chunk: drawn only while something is queued
 // (QueueStrip.tsx loads it).
-import { COMPOSER_INPUT } from "../../../lib/dock-focus";
+import { COMPOSER_INPUT, focusComposerInput } from "../../../lib/dock-focus";
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { api, enc, errorText, fileDownloadURL, fileThumbURL, sessionPath } from "../../../lib/api";
 import { activityOf } from "../../../lib/format";
@@ -355,7 +355,7 @@ function QueuePanelBody({
     const at = document.activeElement;
     if (!hasFinePointer() || !(always || !at || at === document.body || region.current?.contains(at))) return;
     const box = region.current?.closest("[data-composer-top]")?.parentElement ?? composerEl.current;
-    box?.querySelector<HTMLElement>(COMPOSER_INPUT)?.focus({ preventScroll: true });
+    focusComposerInput(box?.querySelector<HTMLElement>(COMPOSER_INPUT), { preventScroll: true });
   };
   const holdFor = (mine: { order: number[]; queue: string }) => {
     if (holdTimer.current !== null) clearTimeout(holdTimer.current);

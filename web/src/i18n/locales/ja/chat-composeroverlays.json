@@ -1,4 +1,6 @@
 {
+  "message_preview": "メッセージをプレビュー",
+  "back_to_edit": "編集に戻る",
   "confirm_run_title": "{word} を実行しますか？",
   "confirm_ok": "確定",
   "pasted_preview_hint": "クリックしてプレビューまたは入力欄に展開",

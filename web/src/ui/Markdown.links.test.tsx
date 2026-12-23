@@ -15,6 +15,7 @@ import { t } from "../i18n";
 import { linkRoute } from "../lib/links";
 import { sessionTarget } from "./session-links";
 import { Markdown } from "./Markdown";
+import { ComposerDraftPreview } from "./reply-pictures-context";
 
 const api = vi.hoisted(() => vi.fn());
 vi.mock("../lib/api", async (original) => ({
@@ -67,10 +68,12 @@ describe("inline Markdown links", () => {
     vi.unstubAllGlobals();
   });
 
-  async function draw(text: string, opts: { manager?: string; mid?: string; outward?: boolean; sharePreview?: boolean } = {}) {
+  async function draw(text: string, opts: { manager?: string; mid?: string; outward?: boolean; sharePreview?: boolean; draft?: boolean } = {}) {
     await act(async () => root.render(
       <LinkManager.Provider value={opts.manager}>
-        <Markdown text={text} mid={opts.mid} outward={opts.outward} sharePreview={opts.sharePreview} />
+        <ComposerDraftPreview.Provider value={Boolean(opts.draft)}>
+          <Markdown text={text} mid={opts.mid} outward={opts.outward} sharePreview={opts.sharePreview} />
+        </ComposerDraftPreview.Provider>
       </LinkManager.Provider>,
     ));
     return [...host.querySelectorAll<HTMLAnchorElement>("a")];
@@ -335,6 +338,62 @@ describe("inline Markdown links", () => {
     expect(host.innerHTML).not.toContain("Private ");
     expect(renderToStaticMarkup(<Markdown text={text} {...mode} />)).not.toContain("Private ");
     expect(api).not.toHaveBeenCalled();
+  });
+
+  it("keeps draft routes out of a public preview of the same Markdown in either render order", async () => {
+    const prefetch = vi.fn();
+    setLinkPrefetcher(prefetch);
+    updateTodoCache(() => ({ todos: [todo("Private title")] }));
+    const text = `[Chat](${sessionURL}) [${id}](${taskPath}) [Doc](${docURL}) ![Photo](https://example.com/photo.png)`;
+    for (const draft of [false, true, false, true]) {
+      const links = await draw(text, { sharePreview: true, draft });
+      expect(links.map((a) => a.textContent)).toEqual(draft ? ["Chat", id, "Doc"] : ["Doc"]);
+      expect(host.innerHTML).not.toContain("Private title");
+      expect(host.querySelector("img,iframe")).toBeNull();
+      act(() => links.at(-1)!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
+      expect(prefetch).not.toHaveBeenCalled();
+      expect(api).not.toHaveBeenCalled();
+      expect(getPanel()).toBeNull();
+    }
+  });
+
+  it("keeps long draft links scoped to the composer across public and outward previews", async () => {
+    const text = "x".repeat(250_001) + `\n\n[Chat](${sessionURL}) [Doc](${docURL}) ![Photo](https://example.com/photo.png)`;
+    const shared = { mid: "computer", sharePreview: true };
+    for (const mode of [{ draft: true }, { draft: true, outward: true }, { draft: false }]) {
+      const links = await draw(text, { ...shared, ...mode });
+      expect(links.map((link) => link.textContent)).toEqual(mode.draft && !mode.outward ? ["Chat", "Doc"] : ["Doc"]);
+      expect(host.querySelector("img,iframe")).toBeNull();
+    }
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it("resolves a relative draft link only while its machine is available", async () => {
+    const draft = { sharePreview: true, draft: true };
+    const text = "[Notes](./notes.md)";
+    expect(await draw(text, draft)).toHaveLength(0);
+    expect(host.textContent).toContain("Notes");
+    const [file] = await draw(text, { ...draft, mid: "computer" });
+    act(() => file.click());
+    expect(getPanel()).toMatchObject({ kind: "file", mid: "computer", path: "notes.md", readOnly: true });
+    act(() => closePanel());
+    expect(await draw(text, draft)).toHaveLength(0);
+    expect(api).not.toHaveBeenCalled();
+  });
+
+  it("opens draft paths on the current machine and leaves app routes with the in-app reader", async () => {
+    const text = `[File](./report.md#L3) [Task](${taskPath}) [Doc](${docURL})`;
+    for (const mid of ["first", "second"]) {
+      const [file, task, doc] = await draw(text, { mid, sharePreview: true, draft: true, manager: "editor" });
+      expect(task.getAttribute("href")).toBe(`/todos?id=${id}`);
+      expect(getPanel()).toBeNull();
+      act(() => file.click());
+      expect(getPanel()).toMatchObject({ kind: "file", mid, path: "report.md", line: 3, readOnly: true });
+      act(() => closePanel());
+      act(() => doc.click());
+      expect(getPanel()).toMatchObject({ kind: "link", url: docURL, manager: "editor" });
+      act(() => closePanel());
+    }
   });
 
   it("keeps the written destination in outward and share preview Markdown", async () => {

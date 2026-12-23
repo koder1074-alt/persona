@@ -15,6 +15,29 @@ export function lostWith(last: Element | null, active: Element | null, body: Ele
  *  focusing and blurring "the composer" never takes one of those by mistake. */
 export const COMPOSER_INPUT = "[data-composer-input]";
 
+/** The Starter preview and chat's type-anywhere shortcut share the same typing intent. Space scrolls the preview. */
+export function isComposerTypingKey(e: KeyboardEvent): boolean {
+  return !e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && !e.metaKey && !e.ctrlKey && !e.altKey &&
+    e.key.length === 1 && e.key !== " " && !document.querySelector("[role=dialog],[role=menu]") &&
+    window.getSelection()?.isCollapsed !== false;
+}
+
+// A preview can hold focus for scrolling and links. Only an explicit request to type should
+// reopen its editor, even if the preview already has focus.
+const previewEditors = new WeakMap<HTMLElement, () => void>();
+
+export function registerPreviewEditor(pane: HTMLElement, edit: () => void) {
+  previewEditors.set(pane, edit);
+  return () => { previewEditors.delete(pane); };
+}
+
+export function focusComposerInput(target: HTMLElement | null | undefined, options?: FocusOptions) {
+  if (!target) return;
+  const edit = previewEditors.get(target);
+  if (edit) edit();
+  else target.focus(options);
+}
+
 const EDITABLE = "input, textarea, select, [contenteditable=''], [contenteditable='true']";
 
 /** Whether the focus is already somewhere a person may be typing or choosing (another field, or inside a dialog or

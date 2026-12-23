@@ -3,7 +3,7 @@
 // is the part with no DOM of its own: whose key it is, and where focus goes. The cards hang these on their root
 // (useCardKeys in views/chat/Interactions.tsx); the shortcut that hands the card the keyboard is "focus-card"
 // (lib/shortcuts.ts, lib/use-shortcuts.ts).
-import { COMPOSER_INPUT } from "./dock-focus";
+import { COMPOSER_INPUT, focusComposerInput } from "./dock-focus";
 import { composing } from "./send-history";
 import { EDITABLE } from "./shortcuts";
 import { UNANSWERABLE } from "./waiting-card-focus";
@@ -59,6 +59,6 @@ export function cardKeyAction(e: CardKeyEvent, root: Element | null): CardKeyAct
 export function focusComposer(): boolean {
   const el = [...document.querySelectorAll<HTMLElement>(`[data-chat-dock] ${COMPOSER_INPUT}`)].find((t) => !t.matches(":disabled,[aria-disabled=true]") && t.getClientRects().length > 0);
   if (!el) return false;
-  el.focus();
+  focusComposerInput(el);
   return true;
 }

@@ -427,6 +427,29 @@ describe("ChatView short-page reader gestures are filtered by target and fold (#
     },
   );
 
+  it.each(["ArrowUp", "PageUp", "Home"])("lets the composer preview handle %s without loading earlier messages", async (key) => {
+    const loadEarlier = vi.fn(() => Promise.resolve(undefined));
+    await renderProtectedShortPage(loadEarlier);
+    // This suite stubs Composer. Its scrollable preview and its links sit outside the transcript.
+    const preview = document.createElement("div");
+    preview.setAttribute("data-composer-input", "");
+    preview.tabIndex = 0;
+    const link = document.createElement("a");
+    link.href = "#map";
+    preview.append(link);
+    host.append(preview);
+    for (const target of [preview, link]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      act(() => {
+        target.focus();
+        target.dispatchEvent(event);
+      });
+      await flush(1);
+      expect(event.defaultPrevented).toBe(false);
+      expect(loadEarlier).not.toHaveBeenCalled();
+    }
+  });
+
   it("does not page on wheel-up inside an inner fold that can still scroll upward", async () => {
     const loadEarlier = vi.fn(() => Promise.resolve(undefined));
     await renderProtectedShortPage(loadEarlier);

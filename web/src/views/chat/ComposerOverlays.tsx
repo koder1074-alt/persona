@@ -1,9 +1,10 @@
 import type { PastedBlock } from "../../lib/composer-pasted";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { createPortal, flushSync } from "react-dom";
 import { t } from "../../i18n";
 import { base64File } from "../../lib/attachments";
 import { useCloseOnBack } from "../../lib/back-close";
+import { focusComposerInput, isComposerTypingKey, registerPreviewEditor } from "../../lib/dock-focus";
 import { addFiles, MAX_FILES } from "../../lib/composer-files";
 import { setCommentImages, type CommentImagePicker, type DraftImage } from "../../lib/drafts";
 import { composerEntryDrop, parseEntry } from "../../lib/entry-drag";
@@ -26,13 +27,16 @@ import { MAX_PICTURE_SOURCE, type ImageLimits } from "../../lib/image-limits";
 import { fittingPrefix, type SliceRoom } from "../../lib/image-slices";
 import { enterSends, hasFinePointer, NARROW, useMedia } from "../../lib/viewport";
 import { useComposition } from "../../lib/ime";
-import { editorText, type InlineDocument, type InlineSelection } from "../../lib/inline-mentions";
+import { editorText, visibleInlineText, type InlineDocument, type InlineSelection } from "../../lib/inline-mentions";
 import { Button, cx, Dialog, EASE, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { placeBeside } from "../../ui/place-beside";
 import { useHoverPopover } from "../../ui/useHoverPopover";
 import { useModalFocus } from "../../ui/overlay";
 import { ComposerField } from "./ComposerField";
+import { ComposerDraftPreview } from "../../ui/reply-pictures-context";
+import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
+import { INPUT_MAX } from "./dock";
 import { ComposerImageStage, type ComposerImageStageProps } from "./ComposerImageStage";
 import type { InlineMentionInputHandle } from "./InlineMentionInput";
 
@@ -401,6 +405,98 @@ type ConfirmOverlayProps = {
   };
   onClose: () => void;
 };
+
+type PreviewProps = {
+  preview: boolean;
+  input: React.RefObject<InlineMentionInputHandle | null>;
+  ime: ReturnType<typeof useComposition>;
+  showExpand: boolean;
+  draft: InlineDocument;
+  mid?: string;
+  cwd?: string;
+  onSend: React.KeyboardEventHandler<HTMLElement>;
+  onPaste: React.ClipboardEventHandler<HTMLElement>;
+  onPreview: () => void;
+};
+
+export function DraftPreview({ preview, input, ime, showExpand, draft, mid, cwd, onSend, onPaste, onPreview }: PreviewProps) {
+  const id = useId();
+  const pane = useRef<HTMLDivElement>(null);
+  const toggleExpanded = () => {
+    if (ime.tracker.current.active) return;
+    if (preview) input.current?.focus({ preventScroll: true });
+    else onPreview();
+  };
+  const onKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (!preview || e.defaultPrevented || ime.busy(e.nativeEvent)) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleExpanded();
+    } else if (e.currentTarget !== pane.current || e.currentTarget.closest("[hidden],[inert],[aria-hidden=true]")) {
+      return;
+    } else if (enterSends(e, false)) {
+      // Plain Enter still activates a focused link. Only the explicit send chord belongs to the draft.
+      onSend(e);
+    } else if (isComposerTypingKey(e.nativeEvent)) {
+      // Reopen this editor before the browser inserts the character. Window shortcuts must not reuse the key.
+      e.stopPropagation();
+      focusComposerInput(e.currentTarget);
+    }
+  };
+  const paste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || ime.tracker.current.active || e.currentTarget.closest("[hidden],[inert],[aria-hidden=true]")) return;
+    focusComposerInput(e.currentTarget);
+    const field = input.current;
+    const el = field?.element;
+    if (!field || !el || el !== document.activeElement) return;
+    // Files and large text go through the same staging path as a paste in the field.
+    onPaste(e);
+    if (e.defaultPrevented) return;
+    const text = e.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
+    if (!text) return;
+    e.preventDefault();
+    // The paste targeted the read-only pane. Use a native edit for textarea undo, or the field's
+    // logical selection for inline references and browsers without insertText.
+    if (el instanceof HTMLTextAreaElement && document.execCommand?.("insertText", false, text)) return;
+    field.replaceRange(field.selection(), [text]);
+  };
+  useLayoutEffect(() => {
+    const region = pane.current;
+    if (!region) return;
+    region.focus({ preventScroll: true });
+    return registerPreviewEditor(region, () => {
+      const field = input.current;
+      if (!field?.element || field.element.matches(":disabled,[aria-disabled=true],[readonly],[aria-readonly=true]")) {
+        region.focus();
+        return;
+      }
+      // The browser's next key action and callers placing the caret need the visible editor before we return.
+      flushSync(() => field.focus({ preventScroll: true }));
+    });
+  }, [preview, input]);
+
+  const label = t(preview ? "chat-composeroverlays.back_to_edit" : "chat-composeroverlays.message_preview");
+  return (
+    <>
+      {preview && (
+        <div ref={pane} id={id} data-composer-input="" role="region" aria-label={t("chat-composeroverlays.message_preview")}
+          tabIndex={0} onKeyDown={onKeyDown} onPaste={paste} style={{ maxHeight: INPUT_MAX }}
+          className="mr-10 overflow-auto overscroll-contain px-2 py-1.5 text-ink [overflow-wrap:anywhere]">
+          <ComposerDraftPreview.Provider value>
+            <MarkdownOnDemand text={visibleInlineText(draft)} mid={mid} cwd={cwd} readOnly sharePreview />
+          </ComposerDraftPreview.Provider>
+        </div>
+      )}
+      <button type="button" disabled={ime.composing} aria-expanded={preview} aria-controls={preview ? id : undefined}
+        aria-label={label} title={label} onClick={toggleExpanded} onKeyDown={onKeyDown}
+        className={cx("touch-hit absolute top-0.5 flex size-7 items-center justify-center rounded-control text-ink-2 hover:bg-hover hover:text-ink disabled:opacity-50",
+          showExpand ? "right-11" : "right-0", preview && "bg-hover text-ink")}>
+        <Icon name={preview ? "pencil" : "eye"} size={15} />
+      </button>
+    </>
+  );
+}
 
 function imageStageProps(stage: ImageStageOverlayProps["imageStage"]): ComposerImageStageProps {
   const { draftKey, canWriteDraft, onUpdateAttachment, ...rest } = stage;

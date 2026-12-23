@@ -16,7 +16,7 @@ import { inWorkView, navigate, withWorkView, type Route } from "./router";
 import { canShowTerminal, readView, rememberView, resolveView } from "./session-view";
 import { cycleGrouping, groupingLabel, locateInSidebar, setAllFolded, stepSidebarRow, type SidebarLocateTarget } from "./sidebar-api";
 import { focusWaitingCard } from "./waiting-card-focus";
-import { COMPOSER_INPUT } from "./dock-focus";
+import { COMPOSER_INPUT, focusComposerInput } from "./dock-focus";
 import { dispatchKey, registerShortcut } from "./shortcuts";
 import { HOME_FEATURE } from "./shell-entry";
 import { getSession, getState } from "./store";
@@ -97,7 +97,7 @@ function focusInput(route: Route): boolean {
   }
   const el = box ?? [...document.querySelectorAll<HTMLTextAreaElement>(".xterm-helper-textarea")].find((t) => visible(t.closest(".xterm") ?? t));
   if (!el) return false;
-  el.focus();
+  focusComposerInput(el);
   return true;
 }
 

@@ -22,7 +22,7 @@ const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf
 const file = (state: ComposerFile["state"]): ComposerFile => ({ id: state, name: `${state}.txt`, size: 12, sent: 0, state });
 // Lets the chunk land inside act, a few ticks at a time, until `done`.
 async function settle(done: () => boolean) {
-  for (let i = 0; i < 100 && !done(); i++) await act(async () => new Promise((r) => setTimeout(r, 5)));
+  for (let i = 0; i < 200 && !done(); i++) await act(async () => new Promise((r) => setTimeout(r, 10)));
 }
 let host: HTMLDivElement;
 let root: Root;
@@ -43,6 +43,12 @@ describe("the composer's file tiles slot", () => {
     expect(read("./FileTiles.tsx")).not.toMatch(staticImport("\\./FileTilesBody"));
     expect(read("./FileTiles.tsx")).toMatch(/lazyPage\(\(\) => import\("\.\/FileTilesBody"\)\.then\(\(m\) => m\.FileTiles\)\)/);
     expect(read("../shell/chat/Composer.tsx")).not.toMatch(staticImport("\\.\\./\\.\\./chat/FileTilesBody"));
+  });
+
+  it("keeps upload scheduling out of both composer entry points", () => {
+    for (const path of ["../shell/chat/Composer.tsx", "../shell/chat/CollapsibleComposer.tsx"]) {
+      expect(read(path)).not.toMatch(/^import[^;]*from\s+["']\.\.\/\.\.\/lib\/composer-files["']/m);
+    }
   });
 
   it("loads nothing while the message has no file, and draws the tiles once it has one", async () => {

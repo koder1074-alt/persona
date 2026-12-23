@@ -16,7 +16,7 @@ import { formatTokens } from "../../lib/tokens";
 import { EASE, EXIT_MS, useExit } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { useEscapeClose } from "../../ui/overlay";
-import { COMPOSER_INPUT } from "../../lib/dock-focus";
+import { COMPOSER_INPUT, focusComposerInput } from "../../lib/dock-focus";
 
 type Reveal = "idle" | "hover" | "pinned" | "dismissed";
 /** cindy's tooltip delay before a hovered card shows, and the moment the pointer has to cross to the card. */
@@ -416,7 +416,7 @@ function SpeedButton({ elapsed, card, onPinned, onEngaged, children }: { elapsed
           // after the turn the button goes with the card: the keyboard goes back to the composer, not on a touch screen
           // alone (that would raise the keyboard)
           window.setTimeout(() => {
-            if (own && !own.isConnected && (!document.activeElement || document.activeElement === document.body) && hasFinePointer()) composer?.focus({ preventScroll: true });
+            if (own && !own.isConnected && (!document.activeElement || document.activeElement === document.body) && hasFinePointer()) focusComposerInput(composer, { preventScroll: true });
           });
         }}
         onPointerEnter={() => clearTimeout(leaveTimer.current)}

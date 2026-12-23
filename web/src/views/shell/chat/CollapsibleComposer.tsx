@@ -15,11 +15,11 @@ import {
   useComposerSurfaceMode,
 } from "../../../lib/composer-collapse";
 import { storedValue } from "../../../lib/compatibility";
-import { useComposerFiles } from "../../../lib/composer-files";
+import { useComposerFiles } from "../../../lib/composer-file-drafts";
 import { hasImageDraft } from "../../../lib/composer-images-index";
 import { useComposerImages, useComposerPreparingImages } from "../../../lib/composer-images";
 import { useComposerPasted } from "../../../lib/composer-pasted";
-import { COMPOSER_INPUT } from "../../../lib/dock-focus";
+import { COMPOSER_INPUT, focusComposerInput } from "../../../lib/dock-focus";
 import { onDraftEvent, useLeftDraft, useQuotes } from "../../../lib/drafts";
 import { draftText } from "../../../lib/inline-mentions";
 import { useContexts } from "../../../lib/links";
@@ -112,7 +112,7 @@ export function CollapsibleComposer({
   const manualCollapsedRef = useRef(false);
   const prevHasDraftRef = useRef(hasDraftContent);
 
-  const focusInnerInput = useCallback(() => {
+  const focusInnerInput = useCallback((mode: "focus" | "edit") => {
     const focusNow = () => {
       const box = editorRef.current;
       if (!box) return;
@@ -120,7 +120,8 @@ export function CollapsibleComposer({
         box.querySelector<HTMLElement>(COMPOSER_INPUT) ??
         box.querySelector<HTMLTextAreaElement>("textarea:not(.xterm-helper-textarea)");
       if (target && !target.matches(":disabled,[aria-disabled=true]")) {
-        target.focus();
+        if (mode === "edit") focusComposerInput(target);
+        else target.focus();
       }
     };
     if (typeof requestAnimationFrame === "function") {
@@ -131,11 +132,11 @@ export function CollapsibleComposer({
   }, []);
 
   const expand = useCallback(
-    (shouldFocus = true) => {
+    (shouldFocus: boolean, mode: "focus" | "edit" = "focus") => {
       userInteractedRef.current = true;
       manualCollapsedRef.current = false;
       setCollapsed(false);
-      if (shouldFocus) focusInnerInput();
+      if (shouldFocus) focusInnerInput(mode);
     },
     [focusInnerInput],
   );
@@ -212,7 +213,7 @@ export function CollapsibleComposer({
         const paneEl = el.closest("[data-split-pane]");
         if (paneEl && paneEl.getAttribute("data-focused") !== "true") return;
       }
-      expand(true);
+      expand(true, "edit");
     };
     window.addEventListener(EXPAND_COMPOSER_EVENT, onExpand);
     return () => window.removeEventListener(EXPAND_COMPOSER_EVENT, onExpand);

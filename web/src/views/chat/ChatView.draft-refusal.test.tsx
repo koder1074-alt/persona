@@ -11,11 +11,16 @@ import { setQuotes } from "../../lib/drafts";
 import { storedValue } from "../../lib/compatibility";
 import { outboxEntry } from "../../lib/outbox";
 
-vi.hoisted(() => {
+const viewport = vi.hoisted(() => {
+  const viewport = { narrow: false, fine: false };
   const g = globalThis as Record<string, unknown>;
-  g.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  g.matchMedia = (query: string) => ({
+    get matches() { return query.includes("fine") ? viewport.fine : viewport.narrow && query.includes("max-width"); },
+    addEventListener() {}, removeEventListener() {},
+  });
   g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
   g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
+  return viewport;
 });
 
 const captured = vi.hoisted(() => ({
@@ -37,6 +42,9 @@ vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
 const { ChatView } = await import("../shell/chat/ChatView");
+const { useCardKeys } = await import("./Interactions");
+const { useShortcuts } = await import("../../lib/use-shortcuts");
+const { currentPlatform } = await import("../../lib/shortcuts");
 const { t } = await import("../../i18n");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -106,6 +114,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
+  viewport.narrow = viewport.fine = false;
   vi.unstubAllGlobals();
 });
 
@@ -171,6 +180,253 @@ it.each([false, true])("keeps the read-only or stopped footer and restores the s
   await render();
   expect(box().value).toBe("keep this draft");
   expect(posts()).toHaveLength(0);
+});
+
+describe("Markdown drafts in Assistant conversations", () => {
+  const preview = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composeroverlays.message_preview")}"]`);
+  const pane = () => host.querySelector<HTMLElement>(`[role="region"][aria-label="${t("chat-composeroverlays.message_preview")}"]`);
+
+  it("returns to the selected draft after a waiting card loses its focused answer", async () => {
+    const { getState } = await import("../../lib/store");
+    const state = getState();
+    const previous = state.interactions;
+    viewport.fine = true;
+    answering(ok);
+    Object.assign(captured.session, { assistant: true, status: "working", state: "needs_you" });
+    state.interactions = [{
+      id: "ix_draft", machine_id: "hub", session_id: "c1", kind: "question", tool_name: "AskUserQuestion",
+      questions: [{ header: "Review", question: "Which version?", options: [{ label: "First version" }] }],
+      created_at: "2020-01-01T00:00:00Z",
+    } as (typeof previous)[number]];
+    const show = () => root.render(<ChatView mid="hub" sid="c1" assistant />);
+    try {
+      await act(async () => show());
+      const field = host.querySelector<HTMLTextAreaElement>("textarea[data-composer-input]")!;
+      typeInto("**selected** draft");
+      field.setSelectionRange(2, 10);
+      await act(async () => vi.dynamicImportSettled());
+      await act(async () => preview()!.click());
+      await act(async () => vi.dynamicImportSettled());
+      const answer = [...host.querySelectorAll<HTMLButtonElement>("[data-pending-card] button")]
+        .find((b) => b.textContent?.includes("First version"))!;
+      act(() => answer.focus());
+      expect(document.activeElement).toBe(answer);
+      act(() => answer.click());
+      state.interactions = [];
+      await act(async () => show());
+      await flush();
+      expect(pane()).toBeNull();
+      expect(document.activeElement).toBe(field);
+      expect([field.selectionStart, field.selectionEnd]).toEqual([2, 10]);
+      expect(field.value).toBe("**selected** draft");
+      expect(posts()).toHaveLength(0);
+    } finally {
+      state.interactions = previous;
+    }
+  });
+
+  it.each(["Mod+I", "card Escape", "Mod+I after collapse"])("returns from a focused preview to its editor on %s", async (command) => {
+    function Shell() {
+      useShortcuts({ route: { name: "split" }, narrow: false, toggleDrawer: vi.fn() });
+      const card = useCardKeys();
+      return (
+        <main>
+          <div data-split-pane><div contentEditable data-composer-input="" /></div>
+          <div data-split-pane data-focused="true">
+            <div {...card.root} />
+            <ChatView mid="hub" sid="c1" assistant />
+          </div>
+        </main>
+      );
+    }
+    const collapse = command === "Mod+I after collapse";
+    viewport.narrow = collapse;
+    transcript.items = [{ id: "first", seq: 1, role: "assistant", kind: "text", text: "Hello" }];
+    answering(ok);
+    await act(async () => root.render(<Shell />));
+    if (collapse) act(() => host.querySelector<HTMLButtonElement>("[data-composer-collapsed-bar]")!.click());
+    const field = box();
+    const source = "# Weekend";
+    typeInto(source);
+    field.setSelectionRange(2, 6);
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => preview()!.click());
+    const region = pane()!;
+    expect(document.activeElement).toBe(region);
+    // jsdom has no layout. Both panes are visible, only one holds this conversation.
+    const rects = [new DOMRect(0, 0, 100, 32)] as unknown as DOMRectList;
+    host.querySelector<HTMLElement>("[data-split-pane] [contenteditable]")!.getClientRects = () => rects;
+    if (collapse) act(() => host.querySelector<HTMLButtonElement>("[data-composer-collapse-btn]")!.click());
+    else region.getClientRects = () => rects;
+    const card = host.querySelector<HTMLElement>("[data-card-keys]")!;
+    if (command === "card Escape") act(() => card.focus());
+    const mac = currentPlatform() === "mac";
+    const key = new KeyboardEvent("keydown", {
+      bubbles: true, cancelable: true,
+      ...(command === "card Escape" ? { key: "Escape" } : { key: "i", metaKey: mac, ctrlKey: !mac }),
+    });
+    act(() => void document.activeElement!.dispatchEvent(key));
+    expect(key.defaultPrevented).toBe(true);
+    if (collapse) await act(async () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    expect(pane()).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([2, 6]);
+    expect(field.value).toBe(source);
+    expect(posts()).toHaveLength(0);
+  });
+
+  it.each([["preview", "q"], ["link", "q"], ["preview", "1"], ["link", "1"]])("focuses the editor during printable keydown from the %s (%s)", async (from, character) => {
+    viewport.fine = true;
+    answering(ok);
+    await act(async () => root.render(
+      <>
+        <div data-split-pane><button>Other pane</button></div>
+        <div data-split-pane data-focused="true"><ChatView mid="hub" sid="c1" assistant /></div>
+      </>,
+    ));
+    const field = box();
+    const source = "A [walk](https://example.com)";
+    typeInto(source);
+    field.setSelectionRange(3, 3);
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => preview()!.click());
+    await act(async () => vi.dynamicImportSettled());
+    const target = from === "link" ? pane()!.querySelector("a")! : pane()!;
+    act(() => target.focus());
+    expect(document.activeElement).toBe(target);
+    const key = (init: KeyboardEventInit = {}) => new KeyboardEvent("keydown", { key: character, bubbles: true, cancelable: true, ...init });
+    if (from === "preview") act(() => {
+      host.querySelector("button")!.dispatchEvent(key());
+      target.dispatchEvent(key({ isComposing: true }));
+      target.dispatchEvent(key({ keyCode: 229 }));
+      target.dispatchEvent(key({ ctrlKey: true }));
+    });
+    expect(document.activeElement).toBe(target);
+    const event = key();
+    // jsdom doesn't insert text. The browser needs the editor focused before the key's default action.
+    act(() => {
+      target.dispatchEvent(event);
+      expect(document.activeElement === field).toBe(true);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(pane()).toBeNull();
+    expect(field.value).toBe(source);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([3, 3]);
+    expect(posts()).toHaveLength(0);
+  });
+
+  it("returns to editing and sends the original Markdown once on Enter", async () => {
+    viewport.fine = true;
+    answering(ok);
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    const source = "    Notes\n\n# Weekend\n\n**Park**  \nLunch\n";
+    typeInto(source);
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => preview()!.click());
+    await act(async () => vi.dynamicImportSettled());
+    expect(pane()?.querySelector("strong")?.textContent).toBe("Park");
+    expect(posts()).toHaveLength(0);
+    act(() => void pane()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(document.activeElement).toBe(box());
+    expect(box().value).toBe(source);
+    pressEnter();
+    await flush();
+    expect(posts().map((post) => post.text)).toEqual([source]);
+    expect(preview()).toBeNull();
+  });
+
+  it("shares one bounded field with the preview and sends directly from a narrow chat", async () => {
+    viewport.narrow = true;
+    answering(ok);
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    const area = box();
+    const source = "# Weekend\n\n" + "- **Park**\n".repeat(12);
+    typeInto(source);
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => preview()!.click());
+    await act(async () => vi.dynamicImportSettled());
+    const body = pane()!;
+    expect(area).toBe(box());
+    expect(area.style.display).toBe("none");
+    expect(body.parentElement).toBe(area.parentElement);
+    const surface = body.closest<HTMLElement>("[data-composer-surface]")!;
+    expect(surface.style.maxHeight).toContain("--dock-max");
+    expect(surface.contains(sendButton())).toBe(true);
+    expect(sendButton().disabled).toBe(false);
+    act(() => sendButton().click());
+    await flush();
+    expect(posts().map((post) => post.text)).toEqual([source]);
+    expect(pane()).toBeNull();
+    expect(box().style.display).toBe("");
+    expect(box().value).toBe("");
+    expect(document.activeElement).not.toBe(area);
+  });
+
+  it("keeps a wide chat preview within the dock when pasted chips wrap across rows", async () => {
+    viewport.fine = true;
+    answering(ok);
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    const blocks = Array.from({ length: 36 }, (_, i) => `# Part ${i + 1}\n\n` + "- Plan a walk\n".repeat(15));
+    act(() => {
+      for (const text of blocks) {
+        const paste = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(paste, "clipboardData", { value: { getData: () => text } });
+        box().dispatchEvent(paste);
+      }
+    });
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => preview()!.click());
+    await act(async () => vi.dynamicImportSettled());
+    const surface = pane()!.closest<HTMLElement>("[data-composer-surface]")!;
+    const tray = surface.querySelector<HTMLElement>("[data-composer-staged-area]")!;
+    expect(tray.querySelectorAll("[data-pasted-chip]")).toHaveLength(blocks.length);
+    expect(surface.style.maxHeight).toContain("--dock-max");
+    const remove = tray.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-composeroverlays.pasted_remove")}"]`)!;
+    act(() => remove.click());
+    expect(pane()!.querySelector("h1")?.textContent).toBe("Part 2");
+    const field = box();
+    // Browsers ignore focus on display:none fields. jsdom would accept it.
+    const focus = field.focus.bind(field);
+    field.focus = (options) => { if (field.style.display !== "none") focus(options); };
+    act(() => sendButton().click());
+    await flush();
+    expect(posts().map((post) => post.text)).toEqual([blocks.slice(1).join("\n\n")]);
+    expect(surface.style.maxHeight).toBe("");
+    expect(document.activeElement).toBe(field);
+  });
+
+  it("closes the preview on a session switch and keeps each draft in its own conversation", async () => {
+    answering();
+    const show = async (sid: string) => {
+      captured.session = { ...captured.session, session_id: sid, assistant: true };
+      await act(async () => root.render(<ChatView mid="hub" sid={sid} />));
+    };
+    await show("c1");
+    typeInto("# First");
+    await act(async () => vi.dynamicImportSettled());
+    await act(async () => preview()!.click());
+    await act(async () => vi.dynamicImportSettled());
+    expect(pane()?.querySelector("h1")?.textContent).toBe("First");
+    await show("c2");
+    expect(pane()).toBeNull();
+    expect(box().value).toBe("");
+    typeInto("# Second");
+    expect(preview()?.getAttribute("aria-expanded")).toBe("false");
+    await show("c1");
+    expect(box().value).toBe("# First");
+    expect(pane()).toBeNull();
+    await show("c2");
+    expect(box().value).toBe("# Second");
+  });
+
+  it.each([undefined, "health"])("keeps the preview out of Agent and dedicated space fields (%s)", async (space) => {
+    answering();
+    captured.session = { ...captured.session, space, assistant: Boolean(space) };
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" assistant={Boolean(space)} />));
+    typeInto("**Notes**");
+    expect(preview()).toBeNull();
+    expect(pane()).toBeNull();
+  });
 });
 
 describe("Clear and send after the computer's box refused a send (input_draft, #6409)", () => {

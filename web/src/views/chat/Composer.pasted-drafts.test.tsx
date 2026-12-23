@@ -187,3 +187,18 @@ it("keeps expanded text inline and removed cards absent across conversation swit
   expectCards();
   expect(field().value).toBe(first);
 });
+
+it("brings the editor back when expanding a pasted block during preview", async () => {
+  await act(async () => root.render(<Composer draftKey={a} draftPreview placeholder="" onSend={onSend} />));
+  await paste(first);
+  await act(async () => vi.dynamicImportSettled());
+  click(host.querySelector(`button[aria-label="${t("chat-composeroverlays.message_preview")}"]`)!);
+  expect(field().style.display).toBe("none");
+  click(chips()[0]);
+  click(card()!.querySelector("[data-pasted-expand]")!);
+  expect(field().style.display).toBe("");
+  expect(document.activeElement).toBe(field());
+  expect(field().value).toBe(first);
+  expect(chips()).toHaveLength(0);
+  expect(onSend).not.toHaveBeenCalled();
+});

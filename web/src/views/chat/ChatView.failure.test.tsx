@@ -1454,6 +1454,8 @@ describe("sending in order, and with no row yet", () => {
       first = captured.onSend!({ text: "for the task", images: [] });
       second = captured.onSend!({ text: "for persona", images: [] });
     });
+    // A cold send loads feed-actions before posting. Keep the route response blocked while it loads.
+    await act(async () => { await vi.dynamicImportSettled(); });
     await flush();
     expect(posts).toEqual(["route"]);
     open[0]();
@@ -1461,6 +1463,7 @@ describe("sending in order, and with no row yet", () => {
     expect(posts).toEqual(["route", "messages"]);
     open[1]();
     await act(async () => void (await Promise.all([first, second])));
+    expect(posts).toEqual(["route", "messages"]);
   });
 
   it("keeps an agent's box open but does not send before its row is here", async () => {
