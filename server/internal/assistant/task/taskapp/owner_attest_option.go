@@ -51,6 +51,12 @@ func LiftableUnverified(mode assistantwire.CompletionMode, state string, merged,
 	return attests && merged && mode == assistantwire.CompletionModeVerified && state == "unverified"
 }
 
+// LiftableMissingPR reports whether an explicit PR-requiring completion mode's
+// missing-PR rejection may be lifted by a snapshot-matching owner attestation.
+func LiftableMissingPR(mode assistantwire.CompletionMode, attests bool) bool {
+	return attests && RequiresDeliveryPR(mode)
+}
+
 // IsAttestationOption reports whether an explicit owner option choice is an
 // affirmative deployment/acceptance attestation. Only explicit, non-default
 // selections call it.
@@ -90,7 +96,8 @@ var deliveryAttestationLabels = map[string]struct{}{
 	"验收通过": {}, "确认验收": {}, // i18n-ignore: literal card answers
 	"确认上线": {}, "已上线": {}, "上线完成": {}, "部署完成": {}, "可以结项": {}, // i18n-ignore: literal card answers
 	"确认结项": {}, "通过，结项": {}, "通过,结项": {}, "通过并结项": {}, "结项": {}, // i18n-ignore: literal card answers
-	"同意结项": {}, "クローズ": {}, // i18n-ignore: literal card answers
+	"同意结项": {}, "可以结案": {}, "确认结案": {}, "通过，结案": {}, "通过,结案": {}, // i18n-ignore: literal card answers
+	"通过并结案": {}, "结案": {}, "同意结案": {}, "クローズ": {}, // i18n-ignore: literal card answers
 	"結了": {}, "承認してクローズ": {}, "クローズしてよい": {}, "リリース済み": {}, // i18n-ignore: literal card answers
 	"デプロイ済み": {}, // i18n-ignore: literal card answers
 }

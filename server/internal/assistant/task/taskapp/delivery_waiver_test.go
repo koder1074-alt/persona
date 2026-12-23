@@ -150,6 +150,25 @@ func TestDeliveryWaiverPurposeOKReviewFindings(t *testing.T) {
 		{name: "chinese explicit close", choice: "关单", want: true},
 		{name: "chinese explicit deploy", choice: "确认上线", want: true},
 		{name: "chinese explicit link change", choice: "把两个 PR 改成参考链接", want: true},
+		{name: "chinese jiean exact", choice: "结案", want: true},
+		{name: "chinese jiean confirm", choice: "确认结案", want: true},
+		{name: "chinese jiean agree", choice: "同意结案", want: true},
+		{name: "chinese jiean allow", choice: "可以结案", want: true},
+		{name: "chinese jiean approved fullwidth comma", choice: "通过，结案", want: true},
+		{name: "chinese jiean approved ascii comma", choice: "通过,结案", want: true},
+		{name: "chinese jiean approved and close", choice: "通过并结案", want: true},
+		{name: "chinese jiean effective and close", choice: "确认已生效并结案", want: true},
+		{name: "chinese jiean after verify", choice: "已核验后结案", want: true},
+		{name: "chinese jiean clause", choice: "确认非PR交付，结案", want: true},
+		{name: "chinese jiean refusal", choice: "不结案"},
+		{name: "chinese jiean refusal bu yu", choice: "不予结案"},
+		{name: "chinese jiean refusal bu yao", choice: "不要结案"},
+		{name: "chinese jiean refusal bie", choice: "别结案"},
+		{name: "chinese jiean refusal wei", choice: "未结案"},
+		{name: "chinese jiean approval then refusal", choice: "验收通过，但不结案"},
+		{name: "chinese jiean defer until regression", choice: "等回归后再结案"},
+		{name: "chinese jiean defer after confirm", choice: "确认后再结案"},
+		{name: "chinese jiean unrelated mention", choice: "查看结案报告"},
 		{name: "japanese established close label", choice: " 承認してクローズ。 ", want: true},
 		{name: "japanese established deploy label", choice: "デプロイ済み", want: true},
 		{name: "japanese generic approval", choice: "承認"},
@@ -211,6 +230,71 @@ func TestDeliveryWaiverLiftsUnverifiedUsesSameBoundaryAsAttestation(t *testing.T
 			}
 			if got != LiftableUnverified(tc.mode, tc.state, tc.merged, tc.valid) {
 				t.Fatalf("waiver boundary diverged from LiftableUnverified")
+			}
+		})
+	}
+}
+
+func TestResolveMissingPRAttestation(t *testing.T) {
+	snap := &assistantwire.TodoOwnerAttestation{DecisionID: "dec_snap", OptionLabel: "确认已生效并结案"}
+	for _, mode := range []assistantwire.CompletionMode{
+		assistantwire.CompletionModeDraft,
+		assistantwire.CompletionModeReady,
+		assistantwire.CompletionModeLanded,
+		assistantwire.CompletionModeVerified,
+	} {
+		t.Run(string(mode)+"/snapshot attestation lifts", func(t *testing.T) {
+			got, ok := ResolveMissingPRAttestation(mode, snap, "", false)
+			if !ok || got != snap {
+				t.Fatalf("ResolveMissingPRAttestation=%v,%v want %v,true", got, ok, snap)
+			}
+		})
+		t.Run(string(mode)+"/snapshot preferred over waiver", func(t *testing.T) {
+			got, ok := ResolveMissingPRAttestation(mode, snap, "dec_waiver", true)
+			if !ok || got != snap {
+				t.Fatalf("ResolveMissingPRAttestation=%v,%v want snapshot %v", got, ok, snap)
+			}
+		})
+		t.Run(string(mode)+"/waiver fallback lifts", func(t *testing.T) {
+			got, ok := ResolveMissingPRAttestation(mode, nil, "dec_waiver", true)
+			if !ok || got == nil || got.DecisionID != "dec_waiver" {
+				t.Fatalf("ResolveMissingPRAttestation=%v,%v want dec_waiver", got, ok)
+			}
+		})
+		t.Run(string(mode)+"/neither stays hard", func(t *testing.T) {
+			if got, ok := ResolveMissingPRAttestation(mode, nil, "", false); ok || got != nil {
+				t.Fatalf("ResolveMissingPRAttestation=%v,%v want nil,false", got, ok)
+			}
+		})
+	}
+	for _, mode := range []assistantwire.CompletionMode{"", assistantwire.CompletionModeInherit} {
+		if got, ok := ResolveMissingPRAttestation(mode, snap, "dec_waiver", true); ok || got != nil {
+			t.Fatalf("non-PR mode %q must not lift: %v,%v", mode, got, ok)
+		}
+	}
+}
+
+func TestResolveUnverifiedAttestation(t *testing.T) {
+	snap := &assistantwire.TodoOwnerAttestation{DecisionID: "dec_snap"}
+	if got, ok := ResolveUnverifiedAttestation(assistantwire.CompletionModeVerified, "unverified", true, snap, "dec_waiver", true); !ok || got != snap {
+		t.Fatalf("snapshot must win for unverified: %v,%v", got, ok)
+	}
+	if got, ok := ResolveUnverifiedAttestation(assistantwire.CompletionModeVerified, "unverified", true, nil, "dec_waiver", true); !ok || got == nil || got.DecisionID != "dec_waiver" {
+		t.Fatalf("waiver fallback must lift unverified: %v,%v", got, ok)
+	}
+	for _, tc := range []struct {
+		name   string
+		mode   assistantwire.CompletionMode
+		state  string
+		merged bool
+	}{
+		{name: "unmerged", mode: assistantwire.CompletionModeVerified, state: "unverified", merged: false},
+		{name: "measured out", mode: assistantwire.CompletionModeVerified, state: "out", merged: true},
+		{name: "landed mode", mode: assistantwire.CompletionModeLanded, state: "unverified", merged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, ok := ResolveUnverifiedAttestation(tc.mode, tc.state, tc.merged, snap, "dec_waiver", true); ok || got != nil {
+				t.Fatalf("must stay hard for %s: %v,%v", tc.name, got, ok)
 			}
 		})
 	}

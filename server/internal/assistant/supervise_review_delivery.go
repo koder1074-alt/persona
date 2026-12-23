@@ -137,11 +137,14 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 			return s.qualifyDelivery(ctx, current)
 		}
 	}
-	if taskapp.RequiresDeliveryPR(mode) && len(prs) == 0 && !taskapp.DeliveryWaiverAllowsMissingPR(mode, waiver) {
-		if s.codeDelivery(ctx, t) {
+	if taskapp.RequiresDeliveryPR(mode) && len(prs) == 0 {
+		if att, ok := taskapp.ResolveMissingPRAttestation(mode, s.liftingAttestation(t, proof), waiverID, waiver); ok {
+			proof.OwnerAttestation = att
+		} else if s.codeDelivery(ctx, t) {
 			return nil, fmt.Errorf("task %s requires a delivery PR for %s; bind the actual delivery and retry task_review", t.ID, mode)
+		} else {
+			s.logf("task %s: %s contract without a delivery PR: no sign of code delivery, so it needs none (#36757)", t.ID, mode)
 		}
-		s.logf("task %s: %s contract without a delivery PR: no sign of code delivery, so it needs none (#36757)", t.ID, mode)
 	}
 	for _, pr := range prs {
 		if err := s.verifyDeliveryPR(ctx, t.ID, pr, gate, mode, proof.ExternalDeploy); err != nil {
@@ -151,12 +154,8 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 				continue
 			}
 			if state := taskapp.NotLiveState(err); state == deployUnverified {
-				if att := s.liftingAttestation(t, proof); att != nil && taskapp.LiftableUnverified(mode, state, true, true) {
+				if att, ok := taskapp.ResolveUnverifiedAttestation(mode, state, true, s.liftingAttestation(t, proof), waiverID, waiver); ok {
 					proof.OwnerAttestation = att
-					continue
-				}
-				if taskapp.DeliveryWaiverLiftsUnverified(mode, state, true, waiver) {
-					proof.OwnerAttestation = taskapp.DecisionWaiverAttestation(waiverID)
 					continue
 				}
 			}

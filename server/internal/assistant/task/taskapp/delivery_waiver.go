@@ -171,9 +171,10 @@ var deliveryWaiverNegativePhrases = []string{ // i18n-ignore: literal owner deci
 	"不通过", "未通过", "不同意", "不可以", "不能", "不准", "不可", "拒绝", "暂缓", "推迟", "延后", "延期", "等等再", // i18n-ignore
 	"再看", "再观察", "再复盘", "复盘", "保持现状", "保持resolved", "保持resolv", // i18n-ignore
 	"保持", "别关", "不要关", "不关闭", "先不关", "等回归", "等完整", "等完整回归", "未完成", // i18n-ignore
-	"不结项", "不予结项", "不要结项", "别结项", "不关单", "不验收", "未验收", "不接受", // i18n-ignore
+	"不结项", "不予结项", "不要结项", "别结项", "不结案", "不予结案", "不要结案", "别结案", "未结案", // i18n-ignore
+	"不关单", "不验收", "未验收", "不接受", // i18n-ignore
 	"不交付", "不上线", "未上线", "不部署", "未部署", "不改成参考链接", "不改参考链接", // i18n-ignore
-	"再结项", "再关单", "是否", "クローズしない", "クローズしません", "クローズ不可", // i18n-ignore
+	"再结项", "再结案", "再关单", "是否", "クローズしない", "クローズしません", "クローズ不可", // i18n-ignore
 }
 
 // deliveryWaiverNegativeWords are whole ASCII tokens that refuse or defer.
@@ -191,7 +192,7 @@ var deliveryWaiverActions = []string{
 
 // deliveryWaiverClosingPhrases can follow the object being delivered or changed.
 var deliveryWaiverClosingPhrases = []string{ // i18n-ignore: literal owner decision data matched by original text
-	"并结项", "后结项", "并关单", "后关单", "参考链接后关", "改成参考链接", "改参考链接",
+	"并结项", "后结项", "并结案", "后结案", "并关单", "后关单", "参考链接后关", "改成参考链接", "改参考链接",
 }
 
 // DeliveryDecisionLister is the narrow store read the waiver needs; the root
@@ -251,4 +252,31 @@ func DecisionWaiverAttestation(decisionID string) *assistantwire.TodoOwnerAttest
 		return nil
 	}
 	return &assistantwire.TodoOwnerAttestation{DecisionID: decisionID}
+}
+
+// ResolveMissingPRAttestation returns the owner attestation that lifts a
+// missing-PR gate for an explicit PR-requiring mode, preferring a
+// snapshot-matching card attestation and falling back to a validated
+// delivery-decision waiver.
+func ResolveMissingPRAttestation(mode assistantwire.CompletionMode, att *assistantwire.TodoOwnerAttestation, waiverID string, waiverValid bool) (*assistantwire.TodoOwnerAttestation, bool) {
+	if LiftableMissingPR(mode, att != nil) {
+		return att, true
+	}
+	if DeliveryWaiverAllowsMissingPR(mode, waiverValid) {
+		return DecisionWaiverAttestation(waiverID), true
+	}
+	return nil, false
+}
+
+// ResolveUnverifiedAttestation returns the owner attestation that lifts a
+// merged-but-unverified deployment gate, preferring a snapshot-matching card
+// attestation and falling back to a validated delivery-decision waiver.
+func ResolveUnverifiedAttestation(mode assistantwire.CompletionMode, state string, merged bool, att *assistantwire.TodoOwnerAttestation, waiverID string, waiverValid bool) (*assistantwire.TodoOwnerAttestation, bool) {
+	if LiftableUnverified(mode, state, merged, att != nil) {
+		return att, true
+	}
+	if DeliveryWaiverLiftsUnverified(mode, state, merged, waiverValid) {
+		return DecisionWaiverAttestation(waiverID), true
+	}
+	return nil, false
 }

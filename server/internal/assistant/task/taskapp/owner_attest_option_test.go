@@ -37,6 +37,29 @@ func TestAttestationMatches(t *testing.T) {
 			}
 		})
 	}
+	emptyAtt := assistantwire.TodoOwnerAttestation{
+		CompletionMode: "verified", Gate: DeliveryGateLive, RepoRevision: int(rev), AttestedAt: time.Now(),
+	}
+	for _, tc := range []struct {
+		name string
+		mode assistantwire.CompletionMode
+		gate string
+		prs  []string
+		rev  *int64
+		want bool
+	}{
+		{"empty PRs match", assistantwire.CompletionModeVerified, DeliveryGateLive, nil, &rev, true},
+		{"empty PRs slice match", assistantwire.CompletionModeVerified, DeliveryGateLive, []string{}, &rev, true},
+		{"added PR invalidates empty snapshot", assistantwire.CompletionModeVerified, DeliveryGateLive, []string{"https://example.com/r/1"}, &rev, false},
+		{"mode drift invalidates empty snapshot", assistantwire.CompletionModeLanded, DeliveryGateLive, nil, &rev, false},
+		{"revision drift invalidates empty snapshot", assistantwire.CompletionModeVerified, DeliveryGateLive, nil, ptr64(8), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := AttestationMatches(emptyAtt, string(tc.mode), tc.gate, tc.prs, nil, nil, tc.rev); got != tc.want {
+				t.Fatalf("empty snapshot Matches=%v want %v", got, tc.want)
+			}
+		})
+	}
 }
 
 func ptr64(v int64) *int64 { return &v }
@@ -62,8 +85,29 @@ func TestLiftableUnverifiedOnly(t *testing.T) {
 	}
 }
 
+func TestLiftableMissingPR(t *testing.T) {
+	for _, mode := range []assistantwire.CompletionMode{
+		assistantwire.CompletionModeDraft,
+		assistantwire.CompletionModeReady,
+		assistantwire.CompletionModeLanded,
+		assistantwire.CompletionModeVerified,
+	} {
+		if !LiftableMissingPR(mode, true) {
+			t.Fatalf("snapshot attestation must lift missing PR for %s", mode)
+		}
+		if LiftableMissingPR(mode, false) {
+			t.Fatalf("missing attestation must not lift missing PR for %s", mode)
+		}
+	}
+	for _, mode := range []assistantwire.CompletionMode{"", assistantwire.CompletionModeInherit} {
+		if LiftableMissingPR(mode, true) {
+			t.Fatalf("non-PR mode %q must not lift", mode)
+		}
+	}
+}
+
 func TestIsAttestationOption(t *testing.T) {
-	for _, label := range []string{"通过，结项", "Approve and close", "承認してクローズ"} {
+	for _, label := range []string{"通过，结项", "通过，结案", "通过,结案", "通过并结案", "确认结案", "同意结案", "可以结案", "结案", "Approve and close", "承認してクローズ"} {
 		if !IsAttestationOption(WhyOwnerAcceptance, assistantwire.TodoDecisionOption{Label: label}) {
 			t.Errorf("%q should attest by label", label)
 		}
@@ -71,11 +115,16 @@ func TestIsAttestationOption(t *testing.T) {
 	if !IsAttestationOption(WhyOwnerAcceptance, assistantwire.TodoDecisionOption{Label: "Custom", AttestsDelivery: true}) {
 		t.Fatal("explicit flag must attest")
 	}
-	if IsAttestationOption(WhyOwnerAcceptance, assistantwire.TodoDecisionOption{Label: "Request edits"}) {
-		t.Fatal("negative option must not attest")
+	for _, label := range []string{"Request edits", "不结案", "暂不结案"} {
+		if IsAttestationOption(WhyOwnerAcceptance, assistantwire.TodoDecisionOption{Label: label}) {
+			t.Fatalf("negative option %q must not attest", label)
+		}
 	}
 	if IsAttestationOption("priority", assistantwire.TodoDecisionOption{Label: "通过，结项"}) {
 		t.Fatal("non-acceptance why must not attest")
+	}
+	if IsAttestationOption("priority", assistantwire.TodoDecisionOption{Label: "确认结案"}) {
+		t.Fatal("non-acceptance why must not attest for 结案")
 	}
 }
 

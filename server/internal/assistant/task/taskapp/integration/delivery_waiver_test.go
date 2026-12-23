@@ -72,7 +72,7 @@ func TestOwnerDeliveryDecisionClosesPRRequiredTaskWithoutPR(t *testing.T) {
 
 	decision := db.TodoDecisionRow{
 		ID: "dec_owner_delivery", TodoID: task, Question: "Close with the TCC release and worker deploy instead of a PR?",
-		Choice: "Confirm non-PR delivery and close", Source: db.DecisionCard,
+		Choice: "确认已生效并结案", Source: db.DecisionCard,
 		SourceMachine: "n37-box", SourceSession: "owner", AskID: "todo:decision@round", CreatedAt: now.Add(time.Hour),
 	}
 	if _, err := database.InsertTodoDecision(ctx, decision); err != nil {
@@ -173,6 +173,7 @@ func TestCrossPurposeHighTrustDecisionDoesNotWaive(t *testing.T) {
 	}{
 		{name: "do not merge until review", slug: "defer_merge", choice: "先不合，12-19 跟其它 Draft 一起复盘"},
 		{name: "keep resolved pending regression", slug: "keep_regression", choice: "保持 RESOLVED，等完整回归后再关"},
+		{name: "approved but do not jiean", slug: "reject_jiean", choice: "验收通过，但不结案"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
