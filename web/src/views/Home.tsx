@@ -32,6 +32,7 @@ import { usePublicUIPlacements } from "../lib/ui-placements-client";
 import { NARROW, useMedia } from "../lib/viewport";
 import { IconButton, Loading } from "../ui/atoms";
 import { Icon } from "../ui/icons";
+import { scrollBehavior } from "../ui/stream/motion";
 import { OverviewArrangeButton } from "./extensions/ExtensionPlaces";
 import { OVERVIEW_HEADER_CLASS, OverviewHeadlineAtom } from "./overview-atoms";
 import { projectOverviewHeader } from "./overview-header-placements";
@@ -117,6 +118,7 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
 
   const scroller = useRef<HTMLDivElement>(null);
   useScrollMemory(scroller, "/overview");
+  const { target, link } = useStoryJumps(scroller, directionOutlineOn);
   const [arranging, setArranging] = useState(false);
   const publicPlacements = usePublicUIPlacements();
   const narrow = useMedia(NARROW);
@@ -160,7 +162,7 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
       </header>
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-6xl flex-col px-5 pt-2 pb-16 sm:px-10">
-          <Headline greeting={greeting(now)} date={now} done={done} meetings={meetings} follow={follow.rows.length} failed={failed} needs={needs} loading={loading || error} />
+          <Headline link={link} greeting={greeting(now)} date={now} done={done} meetings={meetings} follow={follow.rows.length} failed={failed} needs={needs} loading={loading || error} />
           {directionOutlineOn && (
             <div data-overview-outline className="pb-10">
               <Suspense fallback={null}><OverviewOutline /></Suspense>
@@ -170,24 +172,28 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
             <div className="flex min-w-0 flex-col gap-10 lg:col-span-3">
               {/* with the outline on it is drawn for Follow all too: with nothing waiting it still leads to every to-do */}
               {(needs > 0 || loading || error || (directionOutlineOn && overviewHeaderPlacement.showFollowAll)) && (
-                <Suspense fallback={<Loading />}>
-                  <OverviewRequests overview={overview} showFollowAll={overviewHeaderPlacement.showFollowAll} outline={directionOutlineOn}>
-                    {current.length > 0 && <OverviewNeedsYouDecisions todos={current} interactions={interactions} />}
-                  </OverviewRequests>
-                </Suspense>
+                <div {...target("needs")}>
+                  <Suspense fallback={<Loading />}>
+                    <OverviewRequests overview={overview} showFollowAll={overviewHeaderPlacement.showFollowAll} outline={directionOutlineOn}>
+                      {current.length > 0 && <OverviewNeedsYouDecisions todos={current} interactions={interactions} />}
+                    </OverviewRequests>
+                  </Suspense>
+                </div>
               )}
               {recheck.length > 0 && (
                 <Suspense fallback={<Loading />}>
                   <DecisionRevalidationGroup todos={recheck} interactions={interactions} />
                 </Suspense>
               )}
-              <Yesterday rows={recap} fromBrief={Boolean(brief)} now={now} />
+              <div {...target("yesterday")}><Yesterday rows={recap} fromBrief={Boolean(brief)} now={now} /></div>
               {!directionOutlineOn && (
-                <Suspense fallback={null}>
-                  <FollowUps rows={follow.rows} moreOverdue={follow.moreOverdue} showFollowAll={overviewHeaderPlacement.showFollowAll} />
-                </Suspense>
+                <div {...target("follow")}>
+                  <Suspense fallback={<Loading />}>
+                    <FollowUps rows={follow.rows} moreOverdue={follow.moreOverdue} showFollowAll={overviewHeaderPlacement.showFollowAll} />
+                  </Suspense>
+                </div>
               )}
-              <Today rows={agenda} now={now} />
+              <div {...target("today")}><Today rows={agenda} now={now} /></div>
             </div>
             <div className="@container flex min-w-0 flex-col gap-10 lg:col-span-2 lg:border-l lg:border-line lg:pl-10">
               <OverviewBody editing={arranging} onDone={() => setArranging(false)} sections={sections} />
@@ -204,20 +210,69 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   );
 }
 
+type StorySection = "needs" | "yesterday" | "follow" | "today";
+
+// Keep the targets outside Suspense so a jump also reaches a section that is still loading.
+function useStoryJumps(scroller: React.RefObject<HTMLDivElement | null>, outline: boolean) {
+  const [highlight, setHighlight] = useState<StorySection>();
+  const timer = useRef<number>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const target = (name: StorySection) => ({
+    id: `overview-${name}`,
+    tabIndex: -1,
+    className: "scroll-mt-4 rounded-card outline-offset-4" + (highlight === name ? " outline-2 outline-accent/50" : ""),
+  });
+
+  // Inline links wrap like the original sentence, even halfway through a translated phrase.
+  function link(name: StorySection, label: React.ReactNode, className = "") {
+    const todos = name === "follow" && outline;
+    const hash = `#overview-${name}`;
+    return (
+      <a
+        href={todos ? href({ name: "todos" }) : href({ name: "home" }) + hash}
+        className={`hover:underline focus-visible:underline ${className}`}
+        onKeyDown={(e) => {
+          if (e.key !== " ") return;
+          e.preventDefault();
+          if (!e.repeat) e.currentTarget.click();
+        }}
+        onClick={(e) => {
+          const section = scroller.current?.querySelector<HTMLElement>(hash);
+          if (todos || (!section && name === "follow")) return onLinkClick(e, { name: "todos" });
+          if (!section || e.metaKey || e.ctrlKey || e.shiftKey) return;
+          e.preventDefault();
+          section.focus({ preventScroll: true });
+          section.scrollIntoView({ block: "start", behavior: scrollBehavior() });
+          window.clearTimeout(timer.current);
+          setHighlight(name);
+          timer.current = window.setTimeout(() => setHighlight(undefined), 1500);
+        }}
+      >
+        {label}
+      </a>
+    );
+  }
+  return { target, link };
+}
+
 /** The page's sentence: what got done since yesterday, today's meetings and what to follow up (the numbers in their
  *  colours), or a calm start; with current requests first and failed work below. */
-function Headline({ greeting, date, done, meetings, follow, failed, needs, loading }: { greeting: string; date: Date; done: number; meetings: number; follow: number; failed: number; needs: number; loading: boolean }) {
+function Headline({ link, greeting, date, done, meetings, follow, failed, needs, loading }: {
+  link: ReturnType<typeof useStoryJumps>["link"];
+  greeting: string; date: Date; done: number; meetings: number; follow: number; failed: number; needs: number; loading: boolean;
+}) {
   const n = (count: number, tone: string) => <span className={tone}>{count}</span>;
   const parts = [
-    needs > 0 && (
+    needs > 0 && link("needs",
       <span className="text-status-needs-ink">
         <span aria-hidden className="mr-1.5 inline-block size-1.5 rounded-full bg-status-needs align-middle" />
         {t("overview-morning.needs", { count: needs })}
       </span>
     ),
-    done > 0 && tRich("overview-morning.head_done", { count: done, n: n(done, "text-green") }),
-    meetings > 0 && tRich("overview-morning.head_meetings", { count: meetings, n: n(meetings, "text-accent") }),
-    follow > 0 && tRich("overview-morning.head_follow", { count: follow, n: n(follow, "text-attention") }),
+    done > 0 && link("yesterday", tRich("overview-morning.head_done", { count: done, n: n(done, "text-green") })),
+    meetings > 0 && link("today", tRich("overview-morning.head_meetings", { count: meetings, n: n(meetings, "text-accent") })),
+    follow > 0 && link("follow", tRich("overview-morning.head_follow", { count: follow, n: n(follow, "text-attention") })),
   ].filter((x) => x !== false);
   return (
     <OverviewHeadlineAtom
@@ -230,10 +285,11 @@ function Headline({ greeting, date, done, meetings, follow, failed, needs, loadi
             : t("overview-morning.head_quiet")
       }
       footnote={
-        failed > 0 ? (
-          <span className="mt-3 inline-flex items-center gap-1.5 text-meta text-ink-2">
+        failed > 0 ? link("yesterday",
+          <>
             <Icon name="x" size={13} stroke={2.6} className="text-red" />{t("overview-morning.failed", { count: failed })}
-          </span>
+          </>,
+          "mt-3 inline-flex items-center gap-1.5 text-meta text-ink-2",
         ) : undefined
       }
     />
