@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/matter/gate"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
@@ -478,6 +479,7 @@ type adoptionOptions struct {
 	update, quiet bool
 	role          string
 	contract      *taskContract // set by agent_supervise, including when both options were omitted
+	recipient     *outboundonce.Recipient
 }
 
 // adoptAgentFor is adoptAgentAs with the todo's origin and supervisor kept separate (#5732). A side conversation
@@ -498,7 +500,15 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 	s.adoptMu.Lock()
 	defer s.adoptMu.Unlock()
 	doneWhen, expect = cleanDoneWhen(doneWhen), max(0, min(expect, 24*60))
-	if t, ok := s.openTodoOfAgent(am.ID, c.SessionID); ok {
+	// A follow-up must not turn into a new assignment while waiting for approval or the lock.
+	if err := opts.recipient.Check(ctx, am, c); err != nil {
+		return Todo{}, false, err
+	}
+	t, open := s.openTodoOfAgent(am.ID, c.SessionID)
+	if err := opts.recipient.CheckTask(t.ID); err != nil {
+		return Todo{}, false, err
+	}
+	if open {
 		take := opts.govern && supervisorOf(t) != self
 		if take && !s.governsSpaceTask(ctx, self, t) {
 			return Todo{}, false, errors.New("the task is outside this supervisor's authority")
@@ -786,14 +796,14 @@ func (s *Service) adoptedTitle(ctx context.Context, c proto.Session, given, prom
 	return cutRunes(oneLine(cmp.Or(strings.TrimSpace(c.Title), agentLabel(c))), todoTitleMax(s.hello(ctx).Locale)), false
 }
 
-// handTask puts the agent under self's supervision for task before text is sent to it (adoptAgent): text is the new
-func (s *Service) handTask(ctx context.Context, self string, am Device, c proto.Session, task sendTask, text string) (*handedTask, error) {
+// handTask puts the agent under supervision for task before sending the new instructions.
+func (s *Service) handTask(ctx context.Context, self string, am Device, c proto.Session, task sendTask, text string, recipient *outboundonce.Recipient) (*handedTask, error) {
 	// Decided under adoptMu (adoptAgent): another hand-off may have put the agent on a task since sendTaskAllowed.
 	supervisor := s.settings(ctx).Main
 	if s.supervisionRoleOf(ctx, self).IsLeader() || s.liveSideSupervisor(ctx, self) && s.sideOwnsAgent(ctx, self, am.ID, c.SessionID) {
 		supervisor = self
 	}
-	todo, made, err := s.adoptAgentFor(ctx, self, supervisor, am, c, task.Title, text, text, task.DoneWhen, task.ExpectMinutes, adoptionOptions{govern: true})
+	todo, made, err := s.adoptAgentFor(ctx, self, supervisor, am, c, task.Title, text, text, task.DoneWhen, task.ExpectMinutes, adoptionOptions{govern: true, recipient: recipient})
 	if err != nil {
 		return nil, fmt.Errorf("%w; nothing was sent", err)
 	}
@@ -1676,16 +1686,4 @@ func (s *Service) deliverReportingReport(ctx context.Context, t Todo, g supervis
 	return true
 }
 
-// stoppedAgent: c is an agent that has stopped and is read-only (node stopped.go, #4754): its terminal engine keeps its
-func stoppedAgent(c proto.Session) bool {
-	if c.SourceKind == "codex_history" {
-		return c.Capabilities != nil && !c.Capabilities.Send && c.Capabilities.Read && c.Capabilities.Terminal && !c.IsSubagent
-	}
-	if c.Status != proto.StatusOffline && c.Status != proto.StatusInterrupted {
-		return false
-	}
-	if c.SourceKind == "" {
-		return c.Capabilities == nil || !c.Capabilities.Send
-	}
-	return false
-}
+func stoppedAgent(c proto.Session) bool { return outboundonce.StoppedAgent(c) }

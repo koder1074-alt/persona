@@ -7,10 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -207,63 +206,6 @@ func TestA2AOmittedCwdReusesOneSpaceWorkDir(t *testing.T) {
 	}
 }
 
-// A space whose information is sensitive by default (finance) still asks the owner before anything leaves it.
-func TestA2ASensitiveSpaceLaunchWaitsForTheOwner(t *testing.T) {
-	s, h, _, _, _, main, _ := spaceA2AFixture(t)
-	h.fakeModel(t)
-	money := a2aRef{"mac", "space-money-0001"}
-	if !s.trackPolicy(t.Context(), "qa-money").ConfirmOutbound {
-		t.Fatal("the finance space's hand-offs are not confirmed")
-	}
-	for _, tc := range []struct {
-		name string
-		args map[string]any
-	}{
-		{"launch", map[string]any{"machine_id": "box", "cwd": "/code/app", "message_id": "money-launch-1", "text": "Summarize a synthetic monthly budget."}},
-		{"send_main", map[string]any{"machine_id": main.Machine, "session_id": main.Session, "message_id": "money-main-1", "text": "Share synthetic budget with main."}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// Its deadline runs out once the owner is asked (or it refused), not after half a second: nobody answers.
-			ctx := expiringContext{context.WithoutCancel(t.Context()), make(chan struct{})}
-			expire := sync.OnceFunc(func() { close(ctx.done) })
-			defer expire() // should the wait fail
-			raw, _ := json.Marshal(tc.args)
-			done := make(chan proto.ToolResult, 1)
-			go func() { done <- s.mcpCall(ctx, money.Machine, money.Session, "a2a_send", raw, false) }()
-			waitFor(t, "the owner asked, or the send refused", func() bool {
-				return len(done) > 0 || slices.ContainsFunc(s.pendingQuestions(), func(ix proto.Interaction) bool { return ix.OwnerProposal })
-			})
-			expire()
-			res := <-done
-			if got := resultText(res); !res.IsError || strings.Contains(got, errA2AUnavailable.Error()) ||
-				!strings.Contains(got, "nothing was sent") && !strings.Contains(got, context.DeadlineExceeded.Error()) {
-				t.Fatalf("unconfirmed %s = %s", tc.name, got)
-			}
-		})
-	}
-	if len(h.starts) != 0 {
-		t.Fatalf("unconfirmed launch started an Agent: %+v", h.starts)
-	}
-}
-
-// expiringContext carries a context's values and runs out (context.DeadlineExceeded) when done closes, so a test ends a
-// call's deadline once the call is known to wait. Made WithoutCancel, contexts derived from it follow this Done.
-type expiringContext struct {
-	context.Context
-	done chan struct{}
-}
-
-func (c expiringContext) Done() <-chan struct{} { return c.done }
-
-func (c expiringContext) Err() error {
-	select {
-	case <-c.done:
-		return context.DeadlineExceeded
-	default:
-		return nil
-	}
-}
-
 const (
 	rawMainCwd  = "/home/u/.persona/assistant"
 	rawNotesCwd = "/home/u/.persona/tracks/qa-notes"
@@ -399,5 +341,63 @@ func TestA2ASessionsRoundRobinAndByteCap(t *testing.T) {
 	}
 	if bEnv, _ := decodeA2AEnv(t, s, main, map[string]any{"machine_id": "alpha", "presets": true}); !bEnv.Truncated || bEnv.Total != 25 || bEnv.Returned >= 25 || bEnv.Hint == "" {
 		t.Fatalf("byte-capped presets envelope = %+v", bEnv)
+	}
+}
+
+// Drive delivery and the answer to a follow-up through the same task, including concurrent retries.
+func TestA2ADesktopAssignment(t *testing.T) {
+	s, h, st, _, _, main, peer := spaceA2AFixture(t)
+	s.noInfoTag = true
+	setSettings(t, s, func(v *Settings) { v.Main, v.MainMachineID = main.Session, main.Machine })
+	from := a2aRef{Machine: main.Machine, Session: "ordinary-chat"}
+	h.sessions[from.Machine] = append(h.sessions[from.Machine], proto.Session{SessionID: from.Session, Assistant: true, Cwd: rawMainCwd, Status: proto.StatusWorking})
+	target := proto.Session{SessionID: peer.Session, MachineID: peer.Machine, Title: "Independent notes", Agent: "codex",
+		SourceKind: "codex_history", SourceThreadID: "sample-thread", AgentSurface: "desktop", Status: proto.StatusIdle, Capabilities: &proto.SessionCapabilities{Send: true, Read: true}}
+	h.sessions[peer.Machine] = []proto.Session{target}
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	const request = "Review the sample checklist."
+	args := map[string]any{"machine_id": peer.Machine, "session_id": peer.Session, "message_id": "request-1", "text": request}
+	raw, _ := json.Marshal(args)
+	done := make(chan proto.ToolResult, 2)
+	for range 2 {
+		go func() { done <- s.mcpCall(ctx, from.Machine, from.Session, "a2a_send", raw, true) }()
+	}
+	waitFor(t, "a decision or a task", func() bool { return len(done) > 0 || len(s.pendingQuestions()) > 0 })
+	cards := s.pendingQuestions()
+	if len(cards) != 1 || !cards[0].OwnerProposal || cards[0].ToolName != "a2a_send" ||
+		!strings.Contains(cards[0].Summary, target.Title) || !strings.Contains(cards[0].Summary, request) {
+		t.Fatalf("expected one owner card naming the chat and request, got %+v", cards)
+	}
+	if row, err := st.A2ARequest(ctx, a2aSessionCaller(from).Owner, "request-1"); err != nil || row != nil {
+		t.Fatalf("task before approval: %+v, %v", row, err)
+	}
+	answerCard(t, s, cards[0].ID, proto.Resolution{Allow: proto.Bool(true)})
+	var view, other a2aTaskView
+	if res := <-done; res.IsError || json.Unmarshal([]byte(resultText(res)), &view) != nil || view.ID == "" {
+		t.Fatalf("assignment: %s", resultText(res))
+	}
+	if retry := <-done; retry.IsError || json.Unmarshal([]byte(resultText(retry)), &other) != nil || other.ID != view.ID {
+		t.Fatalf("concurrent retry: %s", resultText(retry))
+	}
+	cfg := s.a2aConfig(ctx)
+	processMemA2A(t, s, st.memA2AStore, cfg, view.ID)
+	if retry := sendA2AToolView(t, s, ctx, from, args); retry.ID != view.ID || len(h.sentCalls()) != 1 {
+		t.Fatal("retry changed or duplicated the assignment")
+	}
+	var sent struct {
+		Source *proto.MessageSource `json:"message_source"`
+	}
+	if err := json.Unmarshal(h.sentCalls()[0].Params, &sent); err != nil || sent.Source == nil || sent.Source.ConversationID != from.Session {
+		t.Fatalf("missing sender on the accepted task: %+v, %v", sent, err)
+	}
+	if res := spaceA2ACall(t, s, peer, "a2a_report", map[string]any{
+		"task_id": view.ID, "message_id": "question-1", "state": a2aInput, "text": "Which section?"}); res.IsError {
+		t.Fatal(resultText(res))
+	}
+	sendA2AToolView(t, s, ctx, from, map[string]any{"task_id": view.ID, "message_id": "answer-1", "text": "The first section."})
+	processMemA2A(t, s, st.memA2AStore, cfg, view.ID)
+	if sends := h.sentCalls(); len(sends) != 2 || !strings.Contains(a2aSentText(t, sends[1]), "The first section.") {
+		t.Fatalf("expected the task and its answer, got %d sends", len(sends))
 	}
 }

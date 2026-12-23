@@ -52,6 +52,15 @@ func Key(self, tool, text, summary string, scope ...string) string {
 // Confirm answers hand-off key, with how its card ended: at once when it was allowed within allowedFor (no
 // card, outcome ""), else with the answer of the card already asking about it, else with ask's (and remembers an allow).
 func (o *Once) Confirm(ctx context.Context, key string, ask func() (bool, string, error)) (bool, string, error) {
+	return o.confirm(ctx, key, true, ask)
+}
+
+// ConfirmOnce coalesces concurrent calls waiting on the same card without caching an allow for later calls.
+func (o *Once) ConfirmOnce(ctx context.Context, key string, ask func() (bool, string, error)) (bool, string, error) {
+	return o.confirm(ctx, key, false, ask)
+}
+
+func (o *Once) confirm(ctx context.Context, key string, remember bool, ask func() (bool, string, error)) (bool, string, error) {
 	if err := ctx.Err(); err != nil {
 		return false, "", err
 	}
@@ -65,9 +74,11 @@ func (o *Once) Confirm(ctx context.Context, key string, ask func() (bool, string
 			delete(o.allowed, k)
 		}
 	}
-	if _, ok := o.allowed[key]; ok {
-		o.mu.Unlock()
-		return true, "", nil
+	if remember {
+		if _, ok := o.allowed[key]; ok {
+			o.mu.Unlock()
+			return true, "", nil
+		}
 	}
 	if f, ok := o.flight[key]; ok {
 		f.joined++
@@ -102,7 +113,7 @@ func (o *Once) Confirm(ctx context.Context, key string, ask func() (bool, string
 	if o.flight[key] == f {
 		delete(o.flight, key)
 	}
-	if f.err == nil && f.ok {
+	if remember && f.err == nil && f.ok {
 		o.allowed[key] = time.Now()
 	}
 	o.mu.Unlock()

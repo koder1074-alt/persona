@@ -401,7 +401,7 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 				if err != nil {
 					t.Fatalf("model_led refused otherWork on own task: %v", err)
 				}
-				handed, hErr := s.handTask(ctx, "conv1", am, sess, sendTask{Title: "Completely different title"}, "Continue work")
+				handed, hErr := s.handTask(ctx, "conv1", am, sess, sendTask{Title: "Completely different title"}, "Continue work", nil)
 				if hErr != nil {
 					t.Fatalf("model_led handTask failed: %v", hErr)
 				}

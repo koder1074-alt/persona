@@ -42,6 +42,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/managerhost"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/outboundscan"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
@@ -635,32 +636,13 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			return "", waitErr
 		}
 		var a struct {
-			CommunicationScope           *MessageAuthorization `json:"communication_scope"`
-			CommunicationAuthorizationID string                `json:"communication_authorization_id"`
-			Machine                      string                `json:"machine"`
-			SessionID                    string                `json:"session_id"`
-			Text                         string                `json:"text"`
-			ReplyWake                    json.RawMessage       `json:"reply_wake"`
-			Effort                       string                `json:"effort"`
-			Message                      json.RawMessage       `json:"message"`
-			InboxItem                    string                `json:"inbox_item"`
-			// DismissNotice: close a notice that Enter only closes (no options) before sending; any other dialog
-			// still refuses the send.
-			DismissNotice bool `json:"dismiss_notice"`
-			// Task: new work handed to this agent becomes a supervised task of the main conversation (agent_control.go),
-			// read from RawTask by givenTask (nil: a reply).
-			Task    *sendTask           `json:"-"`
-			RawTask json.RawMessage     `json:"task"`
-			Handoff *taskHandoffRequest `json:"handoff"`
-			// Attachments: the user's pictures and files, by their paths on this conversation's computer (#2437).
-			Attachments []string `json:"attachments"`
-			// Resume: resume a stopped agent with its context, as the user's Resume does, with ResumeWhy said to the
-			// user (agent_resume.go, #8099). Ignored for an agent that runs.
-			Resume    bool   `json:"resume"`
-			ResumeWhy string `json:"resume_why"`
-			// ResumeTodoID: with resume, re-link this stopped agent onto the still-open to-do it last worked on,
-			// instead of adopting it as a new task (agent_resume.go, #13192).
-			ResumeTodoID string `json:"todo_id"`
+			CommunicationScope *MessageAuthorization `json:"communication_scope"`
+			assistantwire.AgentSendInput
+			ReplyWake json.RawMessage     `json:"reply_wake"`
+			Message   json.RawMessage     `json:"message"`
+			RawTask   json.RawMessage     `json:"task"`
+			Task      *sendTask           `json:"-"`
+			Handoff   *taskHandoffRequest `json:"handoff"`
 		}
 		if err := json.Unmarshal(args, &a); err != nil {
 			return "", fmt.Errorf("arguments: %w", err)
@@ -669,25 +651,15 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if err != nil {
 			return "", err
 		}
-		if a.Effort, err = agentwait.ValidateEffortValue(a.Effort); err != nil {
+		if err := agentwait.NormalizeSend(&a.AgentSendInput, a.Message, a.CommunicationScope != nil); err != nil {
 			return "", err
-		}
-		if a.Effort != "" && a.CommunicationScope != nil {
-			return "", errors.New("effort cannot be combined with communication_scope")
-		}
-		if strings.TrimSpace(a.Text) == "" && len(a.Message) != 0 {
-			var message string
-			if err := json.Unmarshal(a.Message, &message); err != nil {
-				return "", fmt.Errorf("arguments: message: %w", err)
-			}
-			a.Text = message
 		}
 		a.Task = givenTask(a.RawTask)
 		var review resumeReview
 		if a.Resume && self != "" && s.ensureTodosLoaded(ctx) == nil {
 			review = beginResumeReview(self)
 		}
-		am, c, err := s.findAgentFor(ctx, machine, self, a.Machine, a.SessionID, custody.ActionSend())
+		am, c, err := s.findAgentFor(ctx, machine, self, a.Machine, string(a.SessionID), custody.ActionSend())
 		if err != nil {
 			return "", err
 		}
@@ -716,7 +688,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		if a.CommunicationAuthorizationID != "" {
 			s.standingMu.Lock()
-			_, err := s.agentCommunicationGrant(ctx, am.ID, c.SessionID, a.CommunicationAuthorizationID, "", time.Now())
+			_, err := s.agentCommunicationGrant(ctx, am.ID, c.SessionID, string(a.CommunicationAuthorizationID), "", time.Now())
 			s.standingMu.Unlock()
 			if err != nil {
 				return "", err
@@ -757,7 +729,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				return "", err
 			}
 		}
-		resume := ""
+		var resume, resumeNote string
 		// A same-session resume onto the agent's own still-open to-do (#13192): non-empty only while the link is
 		var resumeUndo, pendingReopenTodo, needsReopen = resumeTodoUndo{}, Todo{}, false
 		rollbackResume := func() {
@@ -774,7 +746,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				return fmt.Sprintf("%s has already stopped: nothing was sent.", agentLabel(c)), nil
 			}
 			if !a.Resume {
-				if strings.TrimSpace(a.ResumeTodoID) != "" {
+				if strings.TrimSpace(string(a.ResumeTodoID)) != "" {
 					return "", errors.New("todo_id on agent_send only works with resume: send again with resume true and resume_why")
 				}
 				return "", taskapp.StoppedRefusal(agentLabel(c))
@@ -783,14 +755,14 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			if resume == "" && s.modelLedOrchestration(ctx) {
 				resume = "continued by supervisor"
 			}
-			if a.Task != nil && strings.TrimSpace(a.ResumeTodoID) != "" {
+			if a.Task != nil && strings.TrimSpace(string(a.ResumeTodoID)) != "" {
 				return "", errors.New("task and todo_id are alternatives: task adopts the agent as a new task, todo_id resumes it onto its existing to-do")
 			}
 			if _, err := s.placeStart(ctx, &PlanTask{Machine: am.ID, Cwd: c.Cwd, Launcher: c.Launcher, noRecommendation: true}, placementPreflight); err != nil {
 				return "", err
 			}
-			if strings.TrimSpace(a.ResumeTodoID) != "" {
-				todo, _, reopen, err := s.checkResumeTodo(ctx, self, am, c, a.ResumeTodoID)
+			if strings.TrimSpace(string(a.ResumeTodoID)) != "" {
+				todo, _, reopen, err := s.checkResumeTodo(ctx, self, am, c, string(a.ResumeTodoID))
 				if err != nil {
 					return "", fmt.Errorf("%w. Nothing was started or sent", err)
 				}
@@ -800,7 +772,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 					}
 					pendingReopenTodo, needsReopen = todo, true
 				} else {
-					_, undo, err := s.activateResumeTodo(ctx, self, am, c, a.ResumeTodoID)
+					_, undo, err := s.activateResumeTodo(ctx, self, am, c, string(a.ResumeTodoID))
 					if err != nil {
 						return "", fmt.Errorf("%w. Nothing was started or sent", err)
 					}
@@ -813,7 +785,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			} else if err := s.resumeAllowed(ctx, self, am, c, resume, a.Task, review); err != nil {
 				return "", err
 			}
-		} else if cur, _ := s.todoOfSession(ctx, am.ID, c.SessionID); strings.TrimSpace(a.ResumeTodoID) != "" && cur.ID != strings.TrimSpace(a.ResumeTodoID) { // its own to-do: send (#36517)
+		} else if cur, _ := s.todoOfSession(ctx, am.ID, c.SessionID); strings.TrimSpace(string(a.ResumeTodoID)) != "" && cur.ID != strings.TrimSpace(string(a.ResumeTodoID)) { // its own to-do: send (#36517)
 			return "", errors.New("todo_id on agent_send is for a stopped agent: this one is running, not on that to-do; send it without todo_id")
 		}
 		atts, err := cleanAttachments(a.Attachments)
@@ -858,26 +830,15 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				return "", err
 			}
 		}
-		summary := agentLabel(c) + " · " + am.Name + "\n\n" + a.Text
-		if a.Effort != "" {
-			summary = fmt.Sprintf("%s · %s [effort: %s]\n\n%s", agentLabel(c), am.Name, a.Effort, a.Text)
+		if resume != "" {
+			resumeNote = s.resumeNote(ctx, c, am, resume)
 		}
-		if resume != "" { // the phone says it resumes the agent, and why
-			summary = s.resumeNote(ctx, c, am, resume) + "\n\n" + a.Text
-		}
+		summary := agentwait.SendSummary(a.AgentSendInput, c, am.Name, resumeNote)
 		words := a.Text // the words the agent gets: the text, and a task's title and done_when
 		if a.Task != nil {
 			words = strings.Join(append([]string{a.Task.Title, a.Text}, a.Task.DoneWhen...), "\n\n")
 		}
-		// Bind approval to the resolved address, even when the caller used a prefix or machine alias.
-		var proposal map[string]json.RawMessage
-		if err := json.Unmarshal(args, &proposal); err != nil {
-			rollbackResume()
-			return "", err
-		}
-		proposal["machine"], _ = json.Marshal(am.ID)
-		proposal["session_id"], _ = json.Marshal(c.SessionID)
-		approvalInput, err := json.Marshal(proposal)
+		approvalInput, err := agentwait.ApprovalInput(args, am.ID, c.SessionID)
 		if err != nil {
 			rollbackResume()
 			return "", err
@@ -894,7 +855,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			if !stoppedAgent(c) {
 				return "", errors.New("the Agent is no longer stopped; nothing was reopened or sent")
 			}
-			_, undo, err := s.activateResumeTodo(ctx, self, am, c, a.ResumeTodoID)
+			_, undo, err := s.activateResumeTodo(ctx, self, am, c, string(a.ResumeTodoID))
 			if err != nil {
 				return "", fmt.Errorf("%w. Nothing was started or sent", err)
 			}
@@ -904,14 +865,26 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				return "", err
 			}
 		}
+		var desktop *proto.Session
+		var recipient *outboundonce.Recipient
+		if a.Task != nil {
+			current, _ := s.openTodoOfAgent(am.ID, c.SessionID)
+			recipient, err = outboundonce.Bind(ctx, am, c, current.ID, resume != "", outboundonce.NewSessionLookup(s.session, s.fleetOn(), s.decoratedSession, s.sessions))
+			if err != nil {
+				return "", err
+			}
+			desktop, summary = recipient.Desktop(am.Name, a.Effort, resumeNote, words, summary)
+		}
 		ownedFollowUp := a.Task == nil && resume == "" && s.ownedAgentFollowUp(ctx, machine, self, am, c)
-		internalDelegation := ownedFollowUp || s.sameOwnerInternalAgentSend(ctx, machine, self, am, c)
-		if ok, outcome, err := s.confirmAgentSend(ctx, internalDelegation, machine, self, am, c, words, summary, approvalInput); err != nil {
-			rollbackResume()
-			return "", err
-		} else if !ok {
-			rollbackResume()
-			return outboundNotDone(outcome, "The user declined on the phone: nothing was sent to that agent.", "nothing was sent to that agent"), nil
+		internalDelegation := ownedFollowUp || desktop == nil && s.sameOwnerInternalAgentSend(ctx, machine, self, am, c)
+		if !internalDelegation {
+			if ok, outcome, err := s.confirmOutboundHandoff(ctx, machine, self, am.ID, c.SessionID, false, desktop, "agent_send", words, summary, approvalInput); err != nil {
+				rollbackResume()
+				return "", err
+			} else if !ok {
+				rollbackResume()
+				return outboundNotDone(outcome, "The user declined on the phone: nothing was sent to that agent.", "nothing was sent to that agent"), nil
+			}
 		}
 		// Approval may have waited while the target moved to another privacy space or runtime.
 		am, c, err = s.findAgentFor(ctx, machine, self, am.ID, c.SessionID, custody.ActionSend())
@@ -963,7 +936,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		var task *handedTask
 		if a.Task != nil {
-			if task, err = s.handTask(ctx, self, am, c, *a.Task, a.Text); err != nil {
+			if task, err = s.handTask(ctx, self, am, c, *a.Task, a.Text, recipient); err != nil {
 				return "", err
 			}
 			if source.InboxItem != "" {
@@ -1027,6 +1000,14 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				Deliverables: handoff.Deliverables, OpenRisks: handoff.OpenRisks,
 			})
 		}
+		// Adoption, effort changes and attachment preparation can all outlive the approved thread.
+		checkRecipient := func(ctx context.Context) error {
+			if err := recipient.Check(ctx, am, c); err != nil || recipient == nil {
+				return rpc.NotSent(err)
+			}
+			now, _ := s.openTodoOfAgent(am.ID, c.SessionID)
+			return rpc.NotSent(recipient.CheckAssignment(now.ID, task.todo.ID))
+		}
 		priorEffort, priorPending := agentwait.PriorEffortSnapshot(c)
 		effortNote, effortMutated, effortQueued := "", false, false
 		pollEffortTarget := func(pctx context.Context) (proto.Session, error) {
@@ -1050,7 +1031,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			if (ownedFollowUp && !s.ownedAgentFollowUp(rctx, machine, self, am, c)) || (internalDelegation && !ownedFollowUp && !s.sameOwnerInternalAgentSend(rctx, machine, self, am, c)) {
 				return errors.New("the Agent's supervision, workspace, or privacy space changed while updating effort; nothing was sent")
 			}
-			return nil
+			return checkRecipient(rctx)
 		}
 		compensateEffort := func(sendErr error, unknown bool) error {
 			if !effortMutated || sendErr == nil {
@@ -1145,6 +1126,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		// A resume goes through the user's Resume's node call, the text as its first message (agent_resume.go).
 		if resume != "" {
+			if err := checkRecipient(ctx); err != nil {
+				return "", task.sendFailed(ctx, s, err)
+			}
 			result, err := s.resumeAndSend(ctx, self, am, c, params, resume, a.Text, handed.said(), task)
 			if err != nil {
 				if resumeUndo.todoID != "" && startResultUnknown(err) {
@@ -1178,6 +1162,10 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				var ccancel context.CancelFunc
 				lctx, ccancel = context.WithTimeout(context.WithoutCancel(ctx), compactSendWait)
 				defer ccancel()
+			}
+			if err := checkRecipient(lctx); err != nil {
+				note.sent(lctx, err)
+				return "", task.sendFailed(ctx, s, err)
 			}
 			var sent agentSendReply
 			if handoff != nil {
@@ -1228,7 +1216,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if err != nil {
 			return "", task.sendFailed(sctx, s, err)
 		}
-		err = s.call(sctx, am.ID, DeviceSessionSend, params, nil)
+		if err = checkRecipient(sctx); err == nil {
+			err = s.call(sctx, am.ID, DeviceSessionSend, params, nil)
+		}
 		note.sent(sctx, err)
 		if err != nil {
 			return "", task.sendFailed(sctx, s, err)

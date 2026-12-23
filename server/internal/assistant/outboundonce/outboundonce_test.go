@@ -2,12 +2,17 @@ package outboundonce
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // The same hand-off asked twice while its card waits is one card, answered for both; once allowed it goes again
@@ -177,4 +182,127 @@ func TestOutboundOnceAlreadyDoneContextSkipsAskAndWaiterJoin(t *testing.T) {
 
 	close(release)
 	<-leaderDone
+}
+
+func TestOutboundOnceConfirmOnceCoalescesWithoutCaching(t *testing.T) {
+	var o Once
+	ctx := context.Background()
+	var asked atomic.Int32
+	release := make(chan bool)
+	ask := func() (bool, string, error) { asked.Add(1); return <-release, "allowed", nil }
+	key := Key("lead", "agent_send", "words", "desktop")
+
+	var wg sync.WaitGroup
+	got := make([]bool, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func() { defer wg.Done(); got[i], _, _ = o.ConfirmOnce(ctx, key, ask) }()
+	}
+	waitFor(t, "first card", func() bool { return asked.Load() == 1 })
+	waitFor(t, "second caller to join flight", func() bool {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		f := o.flight[key]
+		return f != nil && f.joined == 1
+	})
+	release <- true
+	wg.Wait()
+	if asked.Load() != 1 || !got[0] || !got[1] {
+		t.Fatalf("concurrent ConfirmOnce: asked=%d got=%v", asked.Load(), got)
+	}
+
+	ok, outcome, err := o.ConfirmOnce(ctx, key, func() (bool, string, error) {
+		asked.Add(1)
+		return false, "declined", nil
+	})
+	if ok || outcome != "declined" || err != nil || asked.Load() != 2 {
+		t.Fatalf("later ConfirmOnce reused stale allow: ok=%v outcome=%q err=%v asked=%d", ok, outcome, err, asked.Load())
+	}
+}
+
+func TestRecipientArchivedResumeAndConfirmProposal(t *testing.T) {
+	ctx := context.Background()
+	dev := assistantwire.Device{ID: "box", Name: "Box", Reachable: true, Online: true}
+
+	stoppedArchived := proto.Session{
+		SessionID:    "stop0001",
+		MachineID:    "box",
+		Agent:        "codex",
+		SourceKind:   "codex_history",
+		Archived:     true,
+		Status:       proto.StatusOffline,
+		Capabilities: &proto.SessionCapabilities{Read: true, Terminal: true},
+	}
+	if IndependentDesktop(stoppedArchived) {
+		t.Fatal("archived stopped codex_history without desktop surface should not classify as independent desktop")
+	}
+	archiveOnly := NewSessionLookup(
+		func(context.Context, string, string) (proto.Session, bool) { return proto.Session{}, false },
+		false, nil,
+		func(context.Context, string) ([]proto.Session, error) { return []proto.Session{stoppedArchived}, nil },
+	)
+	if _, err := Bind(ctx, dev, stoppedArchived, "", false, archiveOnly); err == nil {
+		t.Fatal("non-resume Bind accepted archive-only row")
+	}
+	r, err := Bind(ctx, dev, stoppedArchived, "", true, archiveOnly)
+	if err != nil {
+		t.Fatalf("archived stopped resume Bind failed: %v", err)
+	}
+	if desktop, _ := r.Desktop("Box", "", "Resuming", "fix", "summary"); desktop != nil {
+		t.Fatalf("unexpected desktop confirmation for archived stopped codex_history: %+v", desktop)
+	}
+	if err := r.Check(ctx, dev, stoppedArchived); err != nil {
+		t.Fatalf("archived stopped resume Check failed: %v", err)
+	}
+
+	archivedDesktop := stoppedArchived
+	archivedDesktop.AgentSurface = transcript.SurfaceDesktop
+	if !IndependentDesktop(archivedDesktop) {
+		t.Fatal("explicit desktop archived row should classify as independent desktop")
+	}
+	desktopLookup := NewSessionLookup(
+		func(context.Context, string, string) (proto.Session, bool) { return proto.Session{}, false },
+		true,
+		func(string, string) (proto.Session, bool) {
+			return archivedDesktop, true
+		},
+		nil,
+	)
+	dr, err := Bind(ctx, dev, archivedDesktop, "", true, desktopLookup)
+	if err != nil {
+		t.Fatalf("archived stopped desktop Bind failed: %v", err)
+	}
+	desktop, summary := dr.Desktop("Box", "", "Resuming", "fix", "summary")
+	if desktop == nil || summary == "summary" {
+		t.Fatalf("expected desktop confirmation for archived stopped desktop chat, got desktop=%+v summary=%q", desktop, summary)
+	}
+	if err := dr.Check(ctx, dev, archivedDesktop); err != nil {
+		t.Fatalf("archived stopped desktop Check failed: %v", err)
+	}
+
+	var o Once
+	var asks int
+	ask := func() (bool, string, error) { asks++; return true, "allowed", nil }
+	raw := json.RawMessage(`{"machine":"box","session_id":"desk1","text":"Review"}`)
+	agentProp := NewProposal("main", "agent_send", "Review", "summary", raw, &archivedDesktop)
+	if ok, _, err := o.ConfirmProposal(ctx, agentProp, "", "secret", "box", "desk1", ask); !ok || err != nil {
+		t.Fatalf("first agent_send desktop ConfirmProposal: ok=%v err=%v", ok, err)
+	}
+	if ok, _, err := o.ConfirmProposal(ctx, agentProp, "", "secret", "box", "desk1", ask); !ok || err != nil {
+		t.Fatalf("second agent_send desktop ConfirmProposal: ok=%v err=%v", ok, err)
+	}
+	if asks != 2 {
+		t.Fatalf("agent_send desktop ConfirmProposal asks = %d, want 2", asks)
+	}
+
+	a2aProp := NewProposal("main", "a2a_send", "Review", "summary", raw, &archivedDesktop)
+	if ok, _, err := o.ConfirmProposal(ctx, a2aProp, "", "secret", "box", "desk1", ask); !ok || err != nil {
+		t.Fatalf("first a2a_send desktop ConfirmProposal: ok=%v err=%v", ok, err)
+	}
+	if ok, _, err := o.ConfirmProposal(ctx, a2aProp, "", "secret", "box", "desk1", ask); !ok || err != nil {
+		t.Fatalf("second a2a_send desktop ConfirmProposal: ok=%v err=%v", ok, err)
+	}
+	if asks != 3 {
+		t.Fatalf("a2a_send desktop ConfirmProposal asks = %d, want 3", asks)
+	}
 }

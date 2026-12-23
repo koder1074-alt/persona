@@ -16,7 +16,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/privacy"
 	"github.com/nwverse/persona/server/internal/assistant/spacework"
@@ -385,15 +384,8 @@ func (s *Service) ownedAgentFollowUp(ctx context.Context, machine, self string, 
 // sameOwnerInternalAgentSend reports whether an agent_send from (machine, self) to (target, agent)
 // stays strictly inside the owner's own managed workspace on a non-isolated, non-redacting track.
 func (s *Service) sameOwnerInternalAgentSend(ctx context.Context, machine, self string, target Device, agent proto.Session) bool {
-	_, ok := s.internalAgentSendSafe(ctx, machine, self, target, agent)
-	return ok
-}
-
-func (s *Service) confirmAgentSend(ctx context.Context, internalDelegation bool, machine, self string, target Device, agent proto.Session, text, summary string, input json.RawMessage) (bool, string, error) {
-	if internalDelegation {
-		return true, "", nil
-	}
-	return s.confirmOutboundTo(ctx, machine, self, target.ID, agent.SessionID, false, "agent_send", text, summary, input)
+	live, ok := s.internalAgentSendSafe(ctx, machine, self, target, agent)
+	return ok && !outboundonce.IndependentDesktop(live)
 }
 
 // custodyBoundaryInside says whether handing outbound text from conversation (callerMachine, self) to target stays
@@ -501,10 +493,10 @@ func (s *Service) confirmOutbound(ctx context.Context, machine, self, tool, text
 // descendant being launched when newDescendant is true). Handing work to one's own custody descendant stays inside the
 // boundary; a source space whose default categories require confirmation (such as health) still confirms every time.
 func (s *Service) confirmOutboundTo(ctx context.Context, machine, self, targetMachine, targetSession string, newDescendant bool, tool, text, summary string, input json.RawMessage) (allowed bool, outcome string, err error) {
-	space, known := s.selfSpace(ctx, self)
-	if _, ok := ctx.Value(ownerConfirmedKey{}).(bool); ok && known && !s.trackPolicy(ctx, space).ConfirmOutbound {
-		return true, "", nil // fresh confirmation covers these words, never an isolated track boundary
-	}
+	return s.confirmOutboundHandoff(ctx, machine, self, targetMachine, targetSession, newDescendant, nil, tool, text, summary, input)
+}
+
+func (s *Service) outboundAllowed(ctx context.Context, machine, self, targetMachine, targetSession string, newDescendant bool, tool, text, space string, known bool) bool {
 	boundary := privacy.BoundaryOutside()
 	// Empty targets are outside by default. Only local task storage and a verified
 	// managed workspace have an implicit destination on the same machine.
@@ -523,7 +515,17 @@ func (s *Service) confirmOutboundTo(ctx context.Context, machine, self, targetMa
 	}
 	verdict, _ := s.privacyDecide(ctx, text, self, space, boundary)
 	unverifiedMainRelay := !known && tool == "conversation_send" && s.isMain(ctx, targetSession)
-	if verdict.Allows() && !unverifiedMainRelay {
+	return verdict.Allows() && !unverifiedMainRelay
+}
+
+// A new desktop assignment needs the owner's decision even for ordinary text. Use the same
+// card, exact-proposal cache and live source checks when privacy also requires confirmation.
+func (s *Service) confirmOutboundHandoff(ctx context.Context, machine, self, targetMachine, targetSession string, newDescendant bool, desktop *proto.Session, tool, text, summary string, input json.RawMessage) (allowed bool, outcome string, err error) {
+	space, known := s.selfSpace(ctx, self)
+	if _, ok := ctx.Value(ownerConfirmedKey{}).(bool); ok && desktop == nil && known && !s.trackPolicy(ctx, space).ConfirmOutbound {
+		return true, "", nil // fresh confirmation covers these words, never an isolated track boundary
+	}
+	if desktop == nil && s.outboundAllowed(ctx, machine, self, targetMachine, targetSession, newDescendant, tool, text, space, known) {
 		return true, "", nil
 	}
 	home := machine
@@ -534,20 +536,14 @@ func (s *Service) confirmOutboundTo(ctx context.Context, machine, self, targetMa
 	if self != "" && home != "" {
 		_, wasPresent = s.session(ctx, home, self)
 	}
-	source := cardSecretForm
-	// Approval belongs to this exact proposal, track and decision authority, including cache hits.
-	key := outboundonce.Key(self, tool, text, summary, space, source, string(input))
-	allowed, outcome, err = s.outbound.Confirm(ctx, key, func() (bool, string, error) {
+	proposal := outboundonce.NewProposal(self, tool, text, summary, input, desktop)
+	return s.outbound.ConfirmProposal(ctx, proposal, space, cardSecretForm, targetMachine, targetSession, func() (bool, string, error) {
 		l := s.lang(ctx)
-		now := time.Now().UTC()
-		ix := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: home, SessionID: self, Kind: proto.IxPermission, ToolName: tool,
-			Summary: s.outboundSummary(ctx, l, space, summary), ToolInput: input, SessionTitle: "Persona",
-			OwnerProposal: true, Reason: "only_owner_knows: authorize sensitive information across this data boundary",
-			CreatedAt: now, ExpiresAt: now.Add(15 * time.Minute)}
+		ix := proposal.Permission("ix_"+randomHex(6), home, l, s.outboundSummary(ctx, l, space, summary), desktop != nil && (!known || s.trackPolicy(ctx, space).ConfirmOutbound))
 		if c, ok := s.session(ctx, home, self); ok {
 			ix.Cwd = c.Cwd
 		}
-		r, err := s.ask(withCard(ctx, source), ix)
+		r, err := s.ask(withCard(ctx, cardSecretForm), ix)
 		if err != nil {
 			return false, "", err
 		}
@@ -566,7 +562,6 @@ func (s *Service) confirmOutboundTo(ctx context.Context, machine, self, targetMa
 		}
 		return true, r.Outcome(), nil
 	})
-	return allowed, outcome, err
 }
 
 // outboundNotDone is what a tool tells the model when confirmOutbound did not let it go (outcome: how its card ended):

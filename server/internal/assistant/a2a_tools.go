@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/toolscope"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -157,22 +158,23 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 			if opts, err = s.a2aValidateSendOpts(ctx, c, a2aSendOpts{Priority: a.Priority, OwnerAuthorized: a.OwnerAuthorized, Interrupt: a.Interrupt}); err != nil {
 				return nil, err
 			}
-			if old, err := decodeA2A(st.A2ARequest(ctx, c.Owner, a.ID)); err == nil && old == nil && relaypriority.ValidA2AID(a.ID) && relaypriority.ValidA2AText(a.Text) &&
-				(a.Context == "" || relaypriority.ValidA2AID(a.Context)) && a.a2aRef != c.Ref && (launch != nil || !s.a2aTargetHiddenByPrivacy(ctx, c.Ref, a.a2aRef) && s.a2aAllowed(ctx, cfg, a.a2aRef)) {
-				// A new hand-off, not a retry of one already made (a2aStart answers those). Resolve ONCE via
-				// DraftFromA2ASend -> launch.Resolve before confirmation and persistence so a2aLaunch reuses it.
-				where := a.CWD
-				if launch != nil {
-					if err := s.resolveA2ALaunch(ctx, cfg, c.Ref, a.a2aRef, a.Context, launch); err != nil {
-						return nil, err
-					}
-					launch.Resolved.DelegatedReadScopes, err = readAccess(s).Grant(ctx, c.Ref.Machine, c.Ref.Session, toolscope.AssistantCaller(ctx), a.ReadScopes)
-					if err != nil {
-						return nil, err
-					}
-					where = models.LaunchWhere(s.lang(ctx), launch.CWD, launch.Tier, launch.Resolved)
+			if launch == nil {
+				// Let admission resolve the peer and recognize retries before asking about a new task.
+				opts.ConfirmPeer = func(peer proto.Session) error {
+					return s.a2aConfirm(ctx, c.Ref, a.a2aRef, &peer, "", a.Text, args)
 				}
-				if err := s.a2aConfirm(ctx, c.Ref, a.a2aRef, launch != nil, where, a.Text, args); err != nil {
+			} else if old, err := decodeA2A(st.A2ARequest(ctx, c.Owner, a.ID)); err == nil && old == nil && relaypriority.ValidA2AID(a.ID) && relaypriority.ValidA2AText(a.Text) &&
+				(a.Context == "" || relaypriority.ValidA2AID(a.Context)) && a.a2aRef != c.Ref {
+				// Resolve a new launch once, before confirmation and persistence.
+				if err := s.resolveA2ALaunch(ctx, cfg, c.Ref, a.a2aRef, a.Context, launch); err != nil {
+					return nil, err
+				}
+				launch.Resolved.DelegatedReadScopes, err = readAccess(s).Grant(ctx, c.Ref.Machine, c.Ref.Session, toolscope.AssistantCaller(ctx), a.ReadScopes)
+				if err != nil {
+					return nil, err
+				}
+				where := models.LaunchWhere(s.lang(ctx), launch.CWD, launch.Tier, launch.Resolved)
+				if err := s.a2aConfirm(ctx, c.Ref, a.a2aRef, nil, where, a.Text, args); err != nil {
 					return nil, err
 				}
 			}
@@ -188,7 +190,7 @@ func (s *Service) a2aToolCall(ctx context.Context, st a2aStore, cfg assistantwir
 			if err := s.a2aCanSendMessage(ctx, c.Ref, t.Target(), a.Text); err != nil {
 				return nil, err
 			}
-			if err := s.a2aConfirm(ctx, c.Ref, t.Target(), false, "", a.Text, args); err != nil {
+			if err := s.a2aConfirm(ctx, c.Ref, t.Target(), nil, "", a.Text, args); err != nil {
 				return nil, err
 			}
 		}
@@ -325,12 +327,13 @@ func (s *Service) convergeInterruptedA2ATask(ctx context.Context, targetMachine,
 	}
 }
 
-// a2aConfirm asks the phone before an assistant conversation hands text to another session, or to a new one in
-// folder where, through A2A (health.go confirmOutboundTo / privacy.Decide: at once when the text stays inside the
-// caller's custody boundary or needs no confirming). Other senders are not asked.
-func (s *Service) a2aConfirm(ctx context.Context, from, to a2aRef, newDescendant bool, where, text string, args json.RawMessage) error {
-	if !s.isAssistantConversation(ctx, from.Machine, from.Session) {
-		return nil
+// A peer is supplied only for a new assignment. Launches and replies on an existing task
+// keep their usual outbound privacy checks.
+func (s *Service) a2aConfirm(ctx context.Context, from, to a2aRef, peer *proto.Session, where, text string, args json.RawMessage) error {
+	if !toolscope.AssistantCaller(ctx) && !s.isAssistantConversation(ctx, from.Machine, from.Session) {
+		if row, ok := s.a2aSessionRow(ctx, from); !ok || !row.Assistant {
+			return nil
+		}
 	}
 	label := to.Machine
 	if m, ok := s.device(ctx, to.Machine); ok && m.Name != "" {
@@ -339,7 +342,21 @@ func (s *Service) a2aConfirm(ctx context.Context, from, to a2aRef, newDescendant
 	if where != "" {
 		label += " · " + where
 	}
-	ok, outcome, err := s.confirmOutboundTo(ctx, from.Machine, from.Session, to.Machine, to.Session, newDescendant, "a2a_send", text, label+"\n\n"+text, args)
+	var desktop *proto.Session
+	if peer != nil && outboundonce.IndependentDesktop(*peer) {
+		desktop = peer
+		label += " · " + firstNonEmpty(clip(oneLine(peer.Title), 100), to.Session)
+	}
+	ok, outcome, err := s.confirmOutboundHandoff(ctx, from.Machine, from.Session, to.Machine, to.Session, where != "", desktop, "a2a_send", text, label+"\n\n"+text, args)
+	if ok && peer != nil && (desktop != nil || outcome != "") {
+		// A decision may have waited while the peer changed threads or became private.
+		cfg := s.a2aConfig(ctx)
+		live, lookupErr := s.a2aSession(ctx, cfg, to)
+		if lookupErr != nil || !s.a2aAllowed(ctx, cfg, from) || s.a2aTargetHiddenByPrivacy(ctx, from, to) ||
+			!outboundonce.SameTarget(*peer, live) {
+			return errA2AUnavailable
+		}
+	}
 	if err != nil || ok {
 		return err
 	}

@@ -292,7 +292,7 @@ func TestTransferredTaskRejectsFormerSpaceSupervisor(t *testing.T) {
 		if _, err := s.toolAgentSupervise(ctx, "side0001", []byte(`{"machine":"box","session_id":"sidew001"}`)); err == nil {
 			t.Fatal("adoption succeeded")
 		}
-		if _, err := s.handTask(ctx, "side0001", Device{ID: "box"}, boxAgent("sidew001"), sendTask{Title: task.Title}, "continue"); err == nil {
+		if _, err := s.handTask(ctx, "side0001", Device{ID: "box"}, boxAgent("sidew001"), sendTask{Title: task.Title}, "continue", nil); err == nil {
 			t.Fatal("handTask succeeded")
 		}
 		if _, err := s.toolTaskScope(ctx, "server", "side0001", []byte(`{"todo_id":"`+task.ID+`","change":"extend","why":"more work","expect_minutes":45}`)); err == nil {

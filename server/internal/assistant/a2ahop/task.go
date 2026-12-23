@@ -124,6 +124,8 @@ type a2aSendOpts struct {
 	Priority        string
 	OwnerAuthorized bool
 	Interrupt       bool
+	// ConfirmPeer runs only for a new tool request to an existing session, with the resolved, sendable row.
+	ConfirmPeer func(proto.Session) error
 }
 
 type a2aBody struct {
@@ -597,12 +599,19 @@ func (s *Engine) A2AStart(ctx context.Context, st a2aStore, cfg assistantwire.A2
 			}
 		}
 	}
+	// Concurrent retries may share an approval. Compare only the context supplied by the caller.
+	requestContext := contextID
 	if contextID == "" {
 		contextID = randomHex(16)
 	} else if rows, err := st.A2AList(ctx, c.Owner, to.Machine, to.Session, contextID, "", "", false, nil, 1); err != nil {
 		return nil, err
 	} else if len(rows) == 0 {
 		return nil, errA2ANotFound
+	}
+	if launch == nil && opts.ConfirmPeer != nil {
+		if err := opts.ConfirmPeer(targetSess); err != nil {
+			return nil, err
+		}
 	}
 	var initialReason string
 	var disconnected, hopAnswer bool
@@ -646,7 +655,7 @@ func (s *Engine) A2AStart(ctx context.Context, st a2aStore, cfg assistantwire.A2
 	t.Append(a2aEvent{ID: id, Kind: "message", Text: text, State: a2aSubmitted, Delivery: a2aQueued, DeliveryReason: initialReason})
 	t.Body, _ = json.Marshal(t.TaskBody)
 	created, err := DecodeA2A(st.A2ACreate(ctx, t.A2ARow))
-	out, err := CheckRetry(created, err, to, contextID, text, wake, launch, opts)
+	out, err := CheckRetry(created, err, to, requestContext, text, wake, launch, opts)
 	if err == nil && out != nil {
 		if out.Launch != nil {
 			s.recordA2ASubagent(out)
