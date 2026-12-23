@@ -103,6 +103,9 @@ type UsageAccount struct {
 	// A client that keeps this answer while refreshes fail judges stale itself, Stale || now >= StaleAt, so old numbers
 	// fade however long ago it last heard from the hub, and no client hard-codes the thresholds.
 	StaleAt *time.Time `json:"stale_at,omitempty"`
+	// HideStaleWindows is the manager's display policy. Once stale, exclude these windows from
+	// meters, rankings and reset estimates. The raw readings are unchanged.
+	HideStaleWindows bool `json:"hide_stale_windows,omitempty"`
 
 	// Where the numbers came from (#2595), set by the hub. Local: read on one of the machines
 	// (docs/server/usage-windows.md); Sources: the names of the account-pool gateways that reported it

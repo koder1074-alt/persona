@@ -336,6 +336,45 @@ struct HomeWidgetTests {
         #expect(u.costToday == nil)
     }
 
+    @Test func usageExpiresBetweenSnapshotWrites() throws {
+        struct Sample: Decodable {
+            let now: Date
+            let accounts: [UsageAccount]
+            let visible: [String]
+        }
+        let file = Self.repo.appending(path: "spec/fixtures/usage-windows/visibility.json")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let sample = try decoder.decode(Sample.self, from: Data(contentsOf: file))
+        var live = UsageWindows.live(sample.accounts, now: sample.now)
+        let deadline = try #require(live.first?.staleAt)
+        let other = try #require(live.firstIndex { $0.id == "other" })
+        live[other].staleAt = deadline // The unflagged provider keeps its faded windows.
+        var snapshot = HomeSnapshot(at: sample.now.timeIntervalSince1970, paired: true)
+        snapshot.usage = HomeUsage.build(live, tokens: 10, tpm: 0, hourly: [])
+        let saved = try JSONDecoder().decode(HomeSnapshot.self, from: JSONEncoder().encode(snapshot))
+        let before = HomeContext(snapshot: saved, date: deadline.addingTimeInterval(-1))
+        #expect(before.accounts.map(\.id) == sample.visible)
+        #expect(before.accounts.first?.windows.first?.percent == 100)
+        #expect(before.usageExpiryDates == [deadline])
+        #expect(HomeContext(snapshot: saved, date: sample.now, account: "other").usageExpiryDates.isEmpty)
+        let at = HomeContext(snapshot: saved, date: deadline)
+        #expect(at.accounts.map(\.id) == ["other"])
+        #expect(at.usageExpiryDates.isEmpty)
+        #expect(HomeContext(snapshot: saved, date: deadline, account: "current").accounts.isEmpty)
+        let later = HomeContext(snapshot: saved, date: sample.now.addingTimeInterval(HomeSnapshot.staleAfter))
+        #expect(later.accounts.map(\.id) == ["other"])
+        #expect(later.snapshot.usage?.tokensToday == 10)
+    }
+
+    @Test func usageReadsSnapshotsWithoutDeadlines() throws {
+        let old = Data(#"{"id":"plan","name":"Plan","windows":[{"label":"5h","minutes":300,"percent":37}],"stale":true}"#.utf8)
+        let row = try JSONDecoder().decode(HomeSnapshot.Account.self, from: old)
+        let context = HomeContext(snapshot: HomeSnapshot(usage: .init(accounts: [row])), date: .now)
+        #expect(context.accounts.first?.windows.first?.percent == 37)
+        #expect(context.usageExpiryDates.isEmpty)
+    }
+
     // MARK: Part three (Edit Widget, the Smart Stack)
 
     /// Edit Widget lists the snapshot's computers and accounts in its order; an empty choice is no filter.

@@ -18,6 +18,18 @@ registerHooks({
 const {MachineSubscriptionUsage,SubscriptionAccount,subscriptionGroups,usageTimelinePosition,usageProviderTitle}=await import('../entry/src/main/ets/models/MachineSubscriptionUsage.ets');
 const {HttpFailure}=await import('usage-test:../platform/HubTransport');
 const now=Date.parse('2026-11-23T12:00:00Z'), hour=3600000;
+test('shared visibility policy also removes expired windows from reset ordering', () => {
+  const file = new URL('../../spec/fixtures/usage-windows/visibility.json', import.meta.url);
+  const fixture = JSON.parse(readFileSync(file, 'utf8'));
+  const at = Date.parse(fixture.now);
+  const rows = fixture.accounts.map(a => new SubscriptionAccount(a, 'hub'));
+  assert.deepEqual(fixture.accounts.filter((_, i) => rows[i].visible(at)).map(a => a.id), fixture.visible);
+  assert.deepEqual(rows.flatMap(a => a.liveWindows(at)).map(w => w.percent), [100, 0]);
+  assert.equal(rows[1].visible(at - 1), true);
+  assert.equal(Number.isNaN(rows[1].planReset(10080, at)), true);
+  const legacy = new SubscriptionAccount({...fixture.accounts[1], hide_stale_windows: undefined}, 'hub');
+  assert.equal(legacy.visible(at), true);
+});
 const win=(label,hours,extra={})=>({label,used_percent:50,window_minutes:0,resets_at:new Date(now+hours*hour).toISOString(),...extra});
 const account=(name,provider,windows,extra={})=>new SubscriptionAccount({id:name,name,provider,sampled_at:new Date(now).toISOString(),windows,...extra},'hub');
 test('provider and account order, model-specific windows, expired samples and stale pace match the Swift card rules',()=>{
@@ -107,6 +119,41 @@ test('quota cards, reset timeline and window descriptions identify the same acco
 });
 
 const { ResourcesModel } = await import('../entry/src/main/ets/models/ResourcesModel.ets');
+
+test('the workbench drops expired meters and their cooling labels together', async t => {
+  const { QuotaTileExpiry } = await import('../entry/src/main/ets/core/ResourcesCore.ts');
+  const data = JSON.parse(readFileSync(new URL('../../spec/fixtures/usage-windows/visibility.json', import.meta.url), 'utf8'));
+  const start = Date.parse(data.now) - 1000;
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: start });
+  const use = { state: 'cooling', cooling_until: '2026-12-02T12:00:00Z' };
+  let rows = data.accounts.map(a => new SubscriptionAccount({ ...a, use }, 'hub')).filter(a => a.visible(start));
+  const clock = new QuotaTileExpiry();
+  clock.setActive(true);
+  clock.watchDeadlines(rows.filter(a => a.hideStaleWindows).map(a => a.staleAt), start, at => {
+    rows = rows.filter(a => !a.hideStaleWindows || !a.outdated(at));
+  });
+  assert.equal(rows.length, 3);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(rows.map(a => a.name), ['Current', 'Other']);
+  t.mock.timers.tick(29 * 60 * 1000);
+  assert.deepEqual(rows.map(a => a.name), ['Other']);
+});
+
+test('visible quota tiles retire at the manager deadline without a second network read', async t => {
+  const data = JSON.parse(readFileSync(new URL('../../spec/fixtures/usage-windows/visibility.json', import.meta.url), 'utf8'));
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse(data.now) - 1000 });
+  const client = quotaClient([{ accounts: [data.accounts[1], data.accounts[3]] }]);
+  const model = new ResourcesModel();
+  model.quotaExpiry.setActive(true);
+  await model.refreshQuotas(client);
+  assert.equal(model.tightestQuota.accountId, 'expired');
+  t.mock.timers.tick(999);
+  assert.equal(model.tightestQuota.remainingPercent, 63);
+  t.mock.timers.tick(1);
+  assert.equal(model.tightestQuota.accountId, 'other');
+  assert.equal(model.tightestQuota.accountCount, 1);
+  assert.equal(client.requests(), 1);
+});
 function quotaClient(records) {
   const owner = create('work', () => ({}));
   let calls = 0;

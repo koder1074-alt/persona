@@ -75,6 +75,7 @@ data class UsageAccount(
     @SerialName("account_label") val accountLabel: String? = null,
     /** How an Antigravity account is used now (docs/server/usage-windows.md); absent for other providers and older hubs. */
     @SerialName("use") val use: UsageAccountUse? = null,
+    @SerialName("hide_stale_windows") val hideStaleWindows: Boolean = false,
 )
 
 /** `GET /api/v1/usage/windows`. */

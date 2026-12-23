@@ -35,6 +35,46 @@ const tokenUsage = await import('../entry/src/main/ets/core/TokenUsage.ts');
 const resourcesCore = await import('../entry/src/main/ets/core/ResourcesCore.ts');
 const overviewCore = await import('../entry/src/main/ets/core/OverviewCore.ts');
 
+test('quota expiry pauses off screen, catches up on return and discards replaced rows', t => {
+  const data = JSON.parse(readFileSync(new URL('../../spec/fixtures/usage-windows/visibility.json', import.meta.url), 'utf8'));
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse(data.now) - 1000 });
+  const accounts = resourcesCore.parseResourcesQuotaAccounts(data);
+  const expiry = new resourcesCore.QuotaTileExpiry();
+  const updates = [];
+  const changed = tile => updates.push(tile?.accountId ?? null);
+  expiry.setActive(true);
+  expiry.watch([accounts[1]], Date.now(), changed);
+  expiry.setActive(false);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(updates, []);
+  expiry.setActive(true);
+  assert.deepEqual(updates, [null]);
+  expiry.watch([accounts[0]], Date.now(), changed);
+  expiry.watch([accounts[3]], Date.now(), changed);
+  t.mock.timers.tick(30 * 60 * 1000);
+  assert.deepEqual(updates, [null]);
+  expiry.watch([{ ...accounts[0], staleAtMs: Date.now() + 1000 }], Date.now(), changed);
+  expiry.clear();
+  t.mock.timers.tick(1000);
+  assert.deepEqual(updates, [null]);
+});
+
+test('Resources and Overview omit retired quotas even when no current account remains', () => {
+  const fixture = JSON.parse(readFileSync(new URL('../../spec/fixtures/usage-windows/visibility.json', import.meta.url), 'utf8'));
+  const now = Date.parse(fixture.now);
+  const accounts = resourcesCore.parseResourcesQuotaAccounts(fixture);
+  const expired = accounts.filter(a => a.id === 'expired' || a.id === 'flagged');
+  assert.equal(expired.length, 2);
+  assert.equal(resourcesCore.selectTightestQuotaSummary(expired, now - 1).remainingPercent, 63);
+  assert.equal(resourcesCore.selectTightestQuotaSummary(expired, now), null);
+  assert.equal(overviewCore.buildOverviewTokensSummary(null, { todayTokensTotal: 0 }, expired, now).tightestQuota, null);
+  const current = resourcesCore.selectTightestQuotaSummary(accounts, now);
+  assert.equal(current.accountCount, fixture.visible.length);
+  assert.equal(current.remainingPercent, 0);
+  const legacy = resourcesCore.parseResourcesQuotaAccounts({ accounts: [{ ...fixture.accounts[1], hide_stale_windows: undefined }] });
+  assert.equal(resourcesCore.selectTightestQuotaSummary(legacy, now).remainingPercent, 63);
+});
+
 const ETS_ROOT = new URL('../entry/src/main/ets/', import.meta.url);
 const RES_ROOT = new URL('../entry/src/main/resources/', import.meta.url);
 

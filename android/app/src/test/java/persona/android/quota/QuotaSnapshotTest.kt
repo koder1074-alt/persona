@@ -34,6 +34,16 @@ class QuotaSnapshotTest {
             listOf(0, 5, 6, 20, 21, null).map { QuotaRow("Example", "5h", it, null).level })
     }
 
+    @Test fun cachedQuotaRetiresAtTheManagersDeadlineWithoutAnotherPoll() {
+        val account = UsageAccount("seat", "agy", windows = listOf(UsageWindow("7d", 10080, 100.0)),
+            staleAt = now.plusSeconds(10).toString(), hideStaleWindows = true)
+        val row = subscriptions(listOf(account), now).single()
+        assertEquals(0, row.left)
+        assertTrue(row.live(at + 9))
+        assertFalse(row.live(at + 10))
+        assertTrue(row.copy(hideStaleWindows = false).live(at + 10))
+    }
+
     @Test fun liveWindowsAndGatewaysShareAnOrderAndExpireEvenWithoutAnotherPoll() {
         val plan = UsageAccount("private-id", "claude", name = "private-name", windows = listOf(
             UsageWindow("week", 10080, 45.0), UsageWindow("5h", usedPercent = 96.0, resetsAt = now.plusSeconds(80).toString()),

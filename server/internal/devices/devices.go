@@ -997,6 +997,7 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	if err != nil {
 		return nil, err
 	}
+	d.observeQuotaCheck(p.Method, out)
 	if p.Method == "sessions.list" { // the hub had the node list them again (its agent filters): the manager's list
 		var list struct {
 			Sessions   []proto.Session `json:"sessions"`
@@ -1476,10 +1477,22 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	if record {
 		m.recordModeSet(actor, sid, from, to, out)
 	}
+	d.observeQuotaCheck(method, out)
 	if method == "node.doctor" || method == "node.doctor.fix" {
 		out = m.enrichDoctor(ctx, method, params, out)
 	}
 	return out, nil
+}
+
+// Both a direct check and one relayed by the hub can publish a new snapshot on this manager's node.
+func (d *Devices) observeQuotaCheck(method string, out json.RawMessage) {
+	if method != assistantwire.DeviceLaunchersCheck {
+		return
+	}
+	var check proto.LauncherCheck
+	if json.Unmarshal(out, &check) == nil && check.QuotaRefreshed {
+		d.usageWin.invalidateQuota()
+	}
 }
 
 // ErrNoMachine: no machine has the id.

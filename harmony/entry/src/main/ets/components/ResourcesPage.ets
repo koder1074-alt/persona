@@ -63,8 +63,13 @@ export struct ResourcesPage {
   @Computed get isCompact(): boolean { return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth); }
 
   aboutToAppear(): void {
+    this.resources.quotaExpiry.setActive(this.active);
     this.resources.setSection(parseResourcesSection(this.initialSection));
     this.syncSubscriptionsAndRefresh();
+  }
+
+  aboutToDisappear(): void {
+    this.resources.quotaExpiry.setActive(false);
   }
 
   @Monitor('initialSection')
@@ -74,6 +79,7 @@ export struct ResourcesPage {
 
   @Monitor('model.connected', 'model.profile', 'model.demo', 'active')
   onScopeOrConnectionChanged(): void {
+    this.resources.quotaExpiry.setActive(this.active);
     if (this.active) {
       this.syncSubscriptionsAndRefresh();
     }

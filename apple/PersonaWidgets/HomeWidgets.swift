@@ -24,8 +24,7 @@ enum HomeTimeline {
         return e
     }
 
-    /// Now; when the snapshot turns stale, so old numbers step back without a reload; for the Calendar widget also
-    /// midnight (the date and the grids move on) and when a picked day goes back to today. At most four entries.
+    /// Include time-based changes between snapshot writes. Usage has at most one deadline per saved account.
     static func timeline(_ kind: HomeKind, family: WidgetFamily, calendar: HomeCalendarState? = nil,
                          edit: (inout HomeEntry) -> Void) -> Timeline<HomeEntry> {
         let snapshot = HomeSnapshotStore.shared.read()
@@ -39,6 +38,7 @@ enum HomeTimeline {
         if kind == .attention, let snapshot {
             dates.formUnion(HomeAttentionTimeline.dates(snapshot, scope: first.attentionScope, after: now))
         }
+        if kind == .usage { dates.formUnion(first.context.usageExpiryDates) }
         if kind == .today {
             dates.insert(HomeDays.nextMidnight(after: now))
             if let back = HomeCalendarState.pickEnds(first.calendarSlot, after: now) { dates.insert(back) }

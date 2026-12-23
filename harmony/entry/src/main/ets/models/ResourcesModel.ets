@@ -17,6 +17,7 @@ import {
   createDemoResourcesSnapshot,
   parseMetricsMachines,
   parseResourcesQuotaAccounts,
+  QuotaTileExpiry,
   selectTightestQuotaSummary
 } from '../core/ResourcesCore';
 import type {
@@ -28,6 +29,7 @@ import type {
 
 @ObservedV2
 export class ResourcesModel {
+  readonly quotaExpiry: QuotaTileExpiry = new QuotaTileExpiry();
   @Trace section: ResourcesSection = 'usage';
   @Trace loading: boolean = false;
   @Trace quotaLoaded: boolean = false;
@@ -49,6 +51,7 @@ export class ResourcesModel {
   }
 
   reset(): void {
+    this.quotaExpiry.clear();
     this.loadRevision++;
     this.quotaRevision++;
     this.subscriptions.cancel();
@@ -99,7 +102,12 @@ export class ResourcesModel {
     if (revision !== this.quotaRevision || !client.owns(generation, scope)) return;
     const rows = source.accounts.map((account: SubscriptionAccount) => Wire.parse(account.snapshot));
     const accounts = parseResourcesQuotaAccounts(Wire.payload(['accounts'], [rows]));
-    this.tightestQuota = selectTightestQuotaSummary(accounts, Date.now());
+    const now = Date.now();
+    this.tightestQuota = selectTightestQuotaSummary(accounts, now);
+    this.quotaExpiry.watch(accounts, now, (tile: ResourcesQuotaTileSummary | null) => {
+      this.tightestQuota = tile;
+      this.quotaError = source.lastReadFailed && tile === null;
+    });
     this.quotaLoaded = true;
     this.quotaError = source.lastReadFailed && this.tightestQuota === null;
   }
@@ -113,6 +121,7 @@ export class ResourcesModel {
     this.loadedScope = scope;
 
     if (client.demo) {
+      this.quotaExpiry.clear();
       const demo = createDemoResourcesSnapshot();
       this.todaySummary = demo.todaySummary;
       this.todayCurve = demo.todayCurve;

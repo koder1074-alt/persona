@@ -6,13 +6,14 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { initI18n, t } from "../i18n";
+import { setToken } from "../lib/api";
 import { chooseManager } from "../lib/manager-choice";
 import { onDraftEvent, type DraftEvent } from "../lib/drafts";
 import { openFirstScreenGateForRoute } from "../lib/first-screen-gate";
 import { closePanel } from "../lib/panel";
 import { remainingText, timelinePosition } from "../lib/usage-popover";
 import { createUsageAliasStore, resetUsageTimelineOpen, resetUsageViewMode, USAGE_TIMELINE_OPEN_KEY, USAGE_VIEW_MODE_KEY } from "../lib/usage-popover-model";
-import { PINNED_USAGE_ACCOUNTS_KEY, remainingTone, resetPinnedUsageAccounts, resetUsagePercentScale, setUsagePercentScale, USAGE_PERCENT_SCALE_KEY, usageWindowPinId, type UsageAccount, type UnconnectedProvider } from "../lib/usage-windows";
+import { displayUsageAccounts, PINNED_USAGE_ACCOUNTS_KEY, remainingTone, resetPinnedUsageAccounts, resetUsagePercentScale, setUsagePercentScale, USAGE_PERCENT_SCALE_KEY, usageWindowPinId, type UsageAccount, type UnconnectedProvider } from "../lib/usage-windows";
 import { SidePanel } from "./shell/overlays/SidePanel";
 import { UsageBars } from "./UsageBars";
 import { compactResetText, computeUsagePopoverLayout, packedColumnHeight, POPOVER_HYSTERESIS_PX, providerHue, UsagePanel, UsagePopover, visibleTimelineTickHours } from "./UsagePopover";
@@ -227,6 +228,30 @@ describe("a prepaid balance in the sidebar (#11825)", () => {
     expect(html).toContain("CNY 0.00");
     expect(html).toMatch(/text-orange[^>]*>CNY 0\.00/);
     expect(html).not.toContain("无法读取余额");
+  });
+  it("reports a partial refresh for a stale prepaid balance and success for a fresh zero", async () => {
+    const kept = balanceAccount("ds", "12.34", { stale: true, problem: "unreachable" });
+    const zero = balanceAccount("ds", "0.00");
+    const history = account("old", 10, 20, { stale: true, reading_source: "rollout" });
+    const fetcher = vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ accounts: [kept, account("current", 10, 20)] }))
+      .mockResolvedValueOnce(Response.json({ accounts: [zero, history] }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<UsagePopover accounts={[kept]} now={NOW} refreshable />));
+      const refresh = host.querySelector<HTMLButtonElement>("[data-usage-refresh] button")!;
+      const status = () => host.querySelector("[data-usage-refresh-status]")?.textContent;
+      await act(async () => refresh.click());
+      expect(status()).toBe(t("usage.refresh_partial"));
+      await act(async () => root.render(<UsagePopover accounts={[zero]} now={NOW} refreshable />));
+      await act(async () => refresh.click());
+      expect(status()).toBe(t("usage.refresh_success"));
+      expect(host.textContent).toContain("CNY 0.00");
+    } finally {
+      await act(async () => root.unmount());
+      fetcher.mockRestore();
+    }
   });
   it("shows a failed read as no amount and keeps healthy window accounts", () => {
     const failed = balanceAccount("ds", "12.34", { balance: undefined, problem: "unreachable", stale: true });
@@ -2950,19 +2975,19 @@ it("refreshes general windows and AGY quota together, respects 30s AGY cooldown,
     calls.length = 0; // ignore initial mount poll
     const btn = () => host.querySelector<HTMLButtonElement>("[data-usage-refresh] button")!;
 
-    // First click: AGY fails, general refresh succeeds -> overall refresh succeeds without blocking non-AGY accounts.
+    // The collector still lands when the native check fails. Only a complete refresh reports success.
     agyFails = true;
     await act(async () => btn().click());
     expect(calls.filter((c) => c.path === "/usage/windows/refresh")).toHaveLength(1);
     expect(calls.filter((c) => c.path.startsWith("/launchers/health/quota/check"))).toHaveLength(1);
-    expect(host.querySelector("[data-usage-refresh-status]")?.textContent).toBe(t("usage.refresh_success"));
+    expect(host.querySelector("[data-usage-refresh-status]")?.textContent).toBe(t("usage.refresh_partial"));
 
     // Second click after failure: AGY retries and succeeds -> triggers readback and enters 30s cooldown.
     agyFails = false;
     await act(async () => btn().click());
     expect(calls.filter((c) => c.path === "/usage/windows/refresh")).toHaveLength(2);
     expect(calls.filter((c) => c.path.startsWith("/launchers/health/quota/check"))).toHaveLength(2);
-    expect(calls.filter((c) => c.path === "/usage/windows")).toHaveLength(1);
+    expect(calls.filter((c) => c.path === "/usage/windows")).toHaveLength(2);
     expect(host.querySelector("[data-usage-refresh-status]")?.textContent).toBe(t("usage.refresh_success"));
 
     // Third click within 30s cooldown: refreshes general windows without re-calling AGY quota check.
@@ -3169,5 +3194,245 @@ describe("subscription account hierarchy", () => {
     expect(host.querySelectorAll("[data-usage-account-label]")).toHaveLength(1);
     expect(host.querySelector("[data-usage-account-label]")?.textContent).toBe("<script>label</script>");
     expect(host.querySelector("script")).toBeNull();
+  });
+});
+
+describe("Antigravity account freshness", () => {
+  const seat = (id: string, used: number, age: number): UsageAccount => ({
+    id, name: id, provider: id === "Pro" ? "antigravity" : "agy", local: true,
+    machines: id === "Pro" ? ["Computer A", "Computer B"] : ["Computer B"],
+    sampled_at: iso(-age), stale_at: iso(H / 2 - age), hide_stale_windows: true,
+    windows: [{ label: "7d", window_minutes: 10080, used_percent: used, resets_at: iso(2 * H) }],
+  });
+  const pro = seat("Pro", 27, 0);
+  const old = seat("Ultra", 37, 20 * H);
+  const empty = seat("Ultra", 100, 0);
+
+  it("retires cooling resets while keeping active and standby labels and the original sample", async () => {
+    const until = iso(2 * H);
+    const active = { ...old, use: { state: "active", active_on: ["Desk"], cooling_until: until } };
+    const cooling = { ...old, id: "Cooling", use: { state: "cooling", cooling_until: until } };
+    const standby = { ...old, id: "Standby", use: { state: "standby" } };
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<UsagePopover accounts={[active, cooling, standby]} now={NOW} defaultViewMode="cards" />));
+      const line = (state: string) => host.querySelector(`[data-usage-account-use="${state}"]`)?.textContent;
+      expect(line("active")).toBe(t("usage.use_active", { machines: "Desk" }));
+      expect(line("standby")).toBe(t("usage.use_standby"));
+      expect(line("cooling")).toBeUndefined();
+      expect(active.use.cooling_until).toBe(until);
+      const current = { ...empty, use: cooling.use };
+      await act(async () => root.render(<UsagePopover accounts={[current]} now={NOW} defaultViewMode="cards" />));
+      expect(line("cooling")).toBeTruthy();
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it.each(["cards", "table"] as const)("keeps only matching private identity on stale Antigravity rows in %s", async (view) => {
+    const shared = { ...old, has_account_details: true, problem: "unreachable" };
+    const detail = { ...empty, sampled_at: old.sampled_at, name: "Private seat", account_label: "seat@example.com", plan: "Plus" };
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ accounts: [detail] }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      const hidden = displayUsageAccounts([shared], NOW)[0];
+      for (const row of [shared, hidden, { ...shared, stale: true }]) {
+        await act(async () => root.render(<UsagePopover accounts={[row]} now={NOW} defaultViewMode={view} />));
+        expect(host.textContent).toContain("Private seat");
+        expect(host.textContent).toContain("seat@example.com");
+        expect(host.textContent).toContain("Plus");
+        expect(host.textContent).toContain(t("usage.problem_unreachable_no_quota"));
+        expect(host.textContent).toContain(t("usage.stale_quota"));
+        expect(host.querySelector("[data-usage-stale]")?.textContent).toContain("20");
+        expect(host.querySelector("[data-usage-percent]")).toBeNull();
+        expect(row.account_label).toBeUndefined();
+      }
+      for (const row of [{ ...shared, sampled_at: iso(-19 * H) }, { ...shared, id: "other" }]) {
+        await act(async () => root.render(<UsagePopover accounts={[row]} now={NOW} defaultViewMode={view} />));
+        expect(host.textContent).not.toContain("seat@example.com");
+      }
+    } finally {
+      await act(async () => root.unmount());
+      fetcher.mockRestore();
+    }
+  });
+
+  it.each(["cards", "table"] as const)("shows only current windows and resets in %s, including zero on recovery", (view) => {
+    const host = document.createElement("div");
+    const render = (a: UsageAccount) => {
+      host.innerHTML = renderToStaticMarkup(<UsagePanel accounts={[pro, a]} unconnected={[]} now={NOW}
+        defaultTimelineOpen defaultViewMode={view} onClose={() => {}} />);
+    };
+    render(old);
+    expect(host.querySelector("[data-usage-stale]")?.textContent).toContain(t("usage.stale_quota"));
+    expect(host.querySelector("[data-usage-stale]")?.textContent).toContain("20");
+    expect(host.querySelector("[data-usage-stale] [data-usage-percent]")).toBeNull();
+    expect(host.querySelector("[data-usage-percent]")?.textContent).toBe("73%");
+    expect(host.querySelector('[data-timeline-row="Pro"]')).not.toBeNull();
+    expect(host.querySelector('[data-timeline-row="Ultra"]')).toBeNull();
+    render(empty);
+    expect(host.querySelector("[data-usage-stale]")).toBeNull();
+    expect(host.querySelector('[data-timeline-row="Ultra"]')).not.toBeNull();
+    expect([...host.querySelectorAll("[data-usage-percent]")].map((el) => el.textContent)).toContain("0%");
+  });
+
+  it.each([
+    ["rejected", "管理界面 → 用量来源"],
+    ["unreachable", "暂时无法连接网关"],
+    ["failed", "读取网关数据失败"],
+    ["error", "网关刚才未能读取此账号的数据"],
+  ])("explains the gateway problem %s without claiming to show hidden values", (problem, reason) => {
+    const gateway = { ...old, local: false, machines: [], sources: ["Relay"], problem };
+    for (const view of ["cards", "table"] as const) {
+      const host = document.createElement("div");
+      host.innerHTML = renderToStaticMarkup(<UsagePopover accounts={[gateway]} now={NOW} defaultViewMode={view} />);
+      expect(host.textContent).toContain(t("usage.stale_quota"));
+      expect(host.textContent).toContain(reason);
+      expect(host.textContent).not.toContain("当前显示的是");
+      expect(host.querySelector("[data-usage-percent]")).toBeNull();
+    }
+  });
+
+  it.each(["icon", "compact", "summary"] as const)("keeps expired values out of the %s sidebar and its accessible label", (variant) => {
+    const markup = renderToStaticMarkup(<UsageBars accounts={[{ ...old, stale: true }]} variant={variant} now={NOW} />);
+    expect(markup).toContain(t("usage.stale_quota"));
+    expect(markup).not.toContain("63%");
+    expect(markup).not.toContain('role="progressbar"');
+  });
+
+  it("gives the stale notice its own row next to a fresh account", () => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(<UsageBars accounts={[pro, old]} now={NOW} />);
+    const notice = host.querySelector('[data-usage-notice-strip="Ultra"]')!;
+    expect(notice.parentElement?.classList.contains("flex-wrap")).toBe(true);
+    expect(notice.classList.contains("basis-full")).toBe(true);
+    expect(notice.lastElementChild?.classList.contains("truncate")).toBe(false);
+    expect(host.textContent).toContain("73%");
+  });
+
+  it("checks the deadline at completion when a reading expires during refresh", async () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(NOW);
+    const expiring = { ...pro, stale_at: iso(1000) };
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      if (String(url).endsWith("/usage/windows")) clock.mockReturnValue(NOW + 1000);
+      return Response.json({ accounts: [expiring] });
+    });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<UsagePopover accounts={[expiring]} refreshable />));
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-usage-refresh] button")!.click());
+      expect(host.querySelector("[data-usage-refresh-status]")?.textContent).toBe(t("usage.refresh_partial"));
+    } finally {
+      await act(async () => root.unmount());
+      fetcher.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  it.each(["collector", "readback", "stale", "missing", "both"])("does not claim full success after %s", async (failure) => {
+    const unavailable = () => Response.json({ error: "unavailable" }, { status: 503 });
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const path = String(url).split("/api/v1")[1] ?? "";
+      if (path.startsWith("/launchers/health/quota/check")) return failure === "both" ? unavailable() : Response.json({});
+      if (path === "/usage/windows/refresh") {
+        return failure === "collector" || failure === "both" ? unavailable() : Response.json({ accounts: [pro] });
+      }
+      if (path === "/usage/windows" && failure === "readback") return unavailable();
+      return Response.json({ accounts: failure === "missing" ? [] : [pro, failure === "stale" ? old : empty] });
+    });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<UsagePopover accounts={[pro, old]} now={NOW} refreshable />));
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-usage-refresh] button")!.click());
+      expect(host.querySelector("[data-usage-refresh-status]")?.textContent).toBe(
+        t(failure === "both" ? "usage.refresh_error" : "usage.refresh_partial"),
+      );
+    } finally {
+      await act(async () => root.unmount());
+      fetcher.mockRestore();
+    }
+  });
+
+  it("does not promise last numbers after a failed refresh with only hidden quota", async () => {
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}, { status: 503 }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<UsagePopover accounts={[old]} now={NOW} refreshable />));
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-usage-refresh] button")!.click());
+      const status = () => host.querySelector("[data-usage-refresh-status]")?.textContent;
+      expect(host.textContent).toContain(t("usage.stale_quota"));
+      expect(status()).toBe("刷新失败");
+      await act(async () => root.render(<UsagePopover accounts={[empty]} now={NOW} refreshable />));
+      expect(status()).toBe(t("usage.refresh_error"));
+      expect(host.textContent).toContain("0%");
+    } finally {
+      await act(async () => root.unmount());
+      fetcher.mockRestore();
+    }
+  });
+
+  it("does not start a readback under another sign-in while waiting for the collector", async () => {
+    let complete!: (response: Response) => void;
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      if (String(url).endsWith("/usage/windows/refresh")) return new Promise<Response>((resolve) => { complete = resolve; });
+      return Response.json({});
+    });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(<UsagePopover accounts={[pro]} now={NOW} refreshable />));
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-usage-refresh] button")!.click());
+      act(() => setToken("other-session"));
+      await act(async () => complete(Response.json({ accounts: [old] })));
+      expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/usage/windows"))).toBe(false);
+      expect(host.querySelector("[data-usage-refresh-status]")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      setToken("");
+      fetcher.mockRestore();
+    }
+  });
+
+  it("publishes the collector while native quota is pending and judges the final reading, including cooldown", async () => {
+    openFirstScreenGateForRoute({ name: "settings" });
+    let complete!: (response: Response) => void;
+    let checks = 0;
+    let polls = 0;
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+      const path = String(url).split("/api/v1")[1] ?? "";
+      if (path.startsWith("/launchers/health/quota/check")) {
+        checks++;
+        return new Promise<Response>((resolve) => { complete = resolve; });
+      }
+      if (path === "/usage/windows/refresh") return Response.json({ accounts: [pro, old], can_refresh: true });
+      if (path === "/usage/windows") return Response.json({ accounts: ++polls === 1 ? [old] : [pro, empty], can_refresh: true });
+      return Response.json({});
+    });
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const click = () => host.querySelector<HTMLButtonElement>("[data-usage-refresh] button")!.click();
+    const status = () => host.querySelector("[data-usage-refresh-status]")?.textContent;
+    try {
+      await act(async () => root.render(<UsagePanel unconnected={[]} now={NOW} refreshable onClose={() => {}} />));
+      await act(async () => { click(); click(); });
+      expect(status()).toBe(t("usage.refresh_loading"));
+      expect(host.textContent).toContain("73%");
+      expect(host.textContent).not.toContain("63%");
+      await act(async () => complete(Response.json({ records: [] })));
+      expect(status()).toBe(t("usage.refresh_success"));
+      expect(host.textContent).toContain("0%");
+      await act(async () => click());
+      expect(status()).toBe(t("usage.refresh_partial"));
+      expect(checks).toBe(1);
+      expect(polls).toBe(2);
+    } finally {
+      await act(async () => root.unmount());
+      fetcher.mockRestore();
+    }
   });
 });

@@ -265,6 +265,7 @@ export interface ResourcesQuotaAccountInput {
   readonly sampledAtMs: number | null;
   readonly stale: boolean;
   readonly staleAtMs: number | null;
+  readonly hideStaleWindows?: boolean;
   readonly problem: string;
 }
 
@@ -349,6 +350,7 @@ export function parseResourcesQuotaAccounts(raw: Object | null | undefined): Res
       sampledAtMs: parseIsoTimeMs(obj['sampled_at']),
       stale: asBool(obj['stale']),
       staleAtMs: parseIsoTimeMs(obj['stale_at']),
+      hideStaleWindows: asBool(obj['hide_stale_windows']),
       problem: asText(obj['problem']).trim()
     });
   }
@@ -465,11 +467,12 @@ export function selectTightestQuotaSummary(
     if (a.sampledAtMs !== null && a.sampledAtMs > 946684800000 && nowMs - a.sampledAtMs > USAGE_WINDOW_SAMPLE_MAX_AGE_MS) {
       continue;
     }
+    const isStale = a.stale || (a.staleAtMs !== null && nowMs >= a.staleAtMs);
+    if (isStale && a.hideStaleWindows) continue;
     const activeWindows = a.windows.filter((w: ResourcesQuotaWindowInput) => w.resetsAtMs === null || w.resetsAtMs > nowMs);
     if (!activeWindows.length) continue;
     const tightest = pickTightestWindowForAccount(activeWindows);
     if (!tightest) continue;
-    const isStale = a.stale || (a.staleAtMs !== null && nowMs >= a.staleAtMs);
     liveCandidates.push({ account: a, stale: isStale, tightness: tightest, order: i });
   }
   if (!liveCandidates.length) return null;
@@ -509,6 +512,60 @@ export function selectTightestQuotaSummary(
     resetClockText: resetInfo.clockText,
     accountCount: liveCandidates.length
   };
+}
+
+// Only a flagged sample can retire a meter at stale_at. Keep one deadline per visible page
+// and reselect from the last response, without polling or touching the network.
+export class QuotaTileExpiry {
+  private active: boolean = false;
+  private timer: number = -1;
+  private deadline: number = 0;
+  private refresh: (() => void) | null = null;
+
+  watch(accounts: ResourcesQuotaAccountInput[], now: number, changed: (tile: ResourcesQuotaTileSummary | null) => void): void {
+    const deadlines: number[] = [];
+    for (const account of accounts) {
+      if (account.hideStaleWindows && !account.stale && account.staleAtMs !== null) {
+        deadlines.push(account.staleAtMs);
+      }
+    }
+    this.watchDeadlines(deadlines, now, (at: number) => changed(selectTightestQuotaSummary(accounts, at)));
+  }
+
+  watchDeadlines(deadlines: number[], now: number, changed: (at: number) => void): void {
+    this.clear();
+    let next = Number.POSITIVE_INFINITY;
+    for (const deadline of deadlines) {
+      if (deadline > now) next = Math.min(next, deadline);
+    }
+    if (!Number.isFinite(next)) return;
+    this.deadline = next;
+    this.refresh = (): void => {
+      const at = Date.now();
+      this.watchDeadlines(deadlines, at, changed);
+      changed(at);
+    };
+    this.schedule();
+  }
+
+  setActive(active: boolean): void {
+    this.active = active;
+    if (active && this.refresh && Date.now() >= this.deadline) this.refresh();
+    else this.schedule();
+  }
+
+  clear(): void {
+    this.refresh = null;
+    this.schedule();
+  }
+
+  private schedule(): void {
+    if (this.timer !== -1) clearTimeout(this.timer);
+    this.timer = -1;
+    if (!this.active || !this.refresh) return;
+    const delay = Math.max(0, Math.min(2147483647, this.deadline - Date.now()));
+    this.timer = setTimeout(() => { this.refresh?.(); }, delay);
+  }
 }
 
 export interface DemoResourcesSnapshot {

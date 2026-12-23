@@ -139,9 +139,15 @@ struct HomeContext {
     }
 
     var accounts: [HomeSnapshot.Account] {
-        let all = snapshot.usage?.accounts ?? []
-        guard let account else { return all }
-        return all.filter { $0.id == account }
+        (snapshot.usage?.accounts ?? []).filter { row in
+            if let account, row.id != account { return false }
+            return row.hideAt.map { now < $0 } ?? true
+        }
+    }
+
+    /// Only visible accounts can expire later in this timeline, including when one account is pinned.
+    var usageExpiryDates: [Date] {
+        accounts.compactMap(\.hideAt).map { Date(timeIntervalSince1970: $0) }
     }
 
     /// The rest of today. The snapshot's list is the day it was written on; after midnight, until the app writes

@@ -340,6 +340,9 @@ The manager shows gateway accounts alongside each computer's samples using "Coll
   - `unreachable` (`unreachable`, `timeout`): "The gateway can't be reached; these are its last numbers";
   - `failed` (any other code: `not_found`, `server_error`, `bad_response`, `too_large`, `redirect`, `bad_config`): "Couldn't read the gateway; these are its last numbers".
 
+  For stale Antigravity accounts, the web hides the stored numbers. It still explains the gateway failure, including
+  where to update a rejected key.
+
   The source failing replaces a relay's own per-account `error` (it is the newer news). Clients show no text for a value they don't know, but still fade the account.
 - Sorting is unchanged: by the fullest of the account's plan windows, highest first, out-of-date ones last. With no data at all (and no sources), the whole block is not drawn.
 
@@ -436,7 +439,17 @@ User decision: the hub is only a communication center, and computers belong to t
 - **Pace** (`pace` in `lib/usage-pace.ts`) uses the window length from the label (`5h`, `7d`, falling back to `window_minutes`). Expected progress is elapsed time divided by the window length.
   More than 5 percentage points above expected is "Ahead of pace", more than 5 below is "Behind pace", nothing in between; a tick on the bar marks the expected position.
   No judgment and no tick in the first 5% of a window (in the first few minutes, using even a little counts as "ahead").
-  No judgment and no tick for an out-of-date account either (`accountPace`; iOS `UsageWindows.pace(_:stale:now:)`, Android `pace(w, now, stale)`, #12411): an old reading says nothing about how fast the window is used now, so its numbers and reset stay, faded and dated, without a verdict.
+  No judgment and no tick for an out-of-date account either (`accountPace`; iOS `UsageWindows.pace(_:stale:now:)`, Android `pace(w, now, stale)`, #12411): an old reading says nothing about how fast the window is used now, so its numbers and reset normally stay faded and dated.
+- **Stale Antigravity sign-ins** (#33701). A weekly window can outlive its sign-in. The manager sets the optional
+  `hide_stale_windows` flag on Antigravity accounts with windows in shared, details and refresh replies, even while
+  fresh. When `stale` is true or the client clock reaches `stale_at`, a flagged reading no longer contributes meters,
+  rankings or resets, including the cooling estimate from `use.cooling_until`. The web keeps the account name,
+  age and independent active or standby status with an unavailable notice. A current reading restores
+  the windows, including zero remaining. Older hubs omit the flag and keep the previous faded display. Raw windows
+  and scheduling inputs never change. HarmonyOS Resources and Overview recalculate the tile from the retained
+  accounts at the next flagged deadline and on return to a page whose deadline passed, without another request.
+  Web, Apple, Android and HarmonyOS check the same examples in
+  `spec/fixtures/usage-windows/visibility.json`.
 - **Providers without data**: an active launcher with no account gets a row that says why in plain words, with **Set up with assistant** handing a prompt to the main chat. Claude Code's and the other built-in subscriptions (Codex, Antigravity) "haven't been read yet"; any other launcher, a provider run through Claude Code included, is one Persona "can't read by itself" unless its relay reports usage. Engineering terms (status line, gateway source) stay in the prompt, not the row (#12411).
 - Refreshes once a minute; no requests while the page is not in the foreground. A failed refresh keeps the last answer (iOS / Mac and Android do the same), which turns out of date at its `stale_at`; only a 404 (an older hub) hides the block.
 
@@ -447,8 +460,10 @@ The dialog's header has **Refresh now** next to the view switch, shown only when
 upgrade, answers the press 404, which the dialog shows as a failed refresh). It sends `POST /api/v1/usage/windows/refresh` (the
 hub answers it only for one of the user's own signed-in devices, as the details above). The manager does not answer from
 its kept result: after a poll already in flight, it asks every online computer for `usage.windows.refresh`, for up to 90
-seconds each; a press while another is in flight takes that one's answer, and an ordinary read meanwhile gets the kept
-answer at once. The manager cancels a computer's call when it stops waiting. The node runs one polling round as its schedule does (Codex app-server, rollouts, status line drops,
+seconds each. A press while another is in flight shares its answer. An ordinary read gets the kept answer immediately
+unless a native quota check has published a new sample. Readers then wait for any pre-check round to finish and
+share the next snapshot read without repeating the native check. Both waits together take at most one second
+before the reader returns the available data. The manager cancels a computer's call when it stops waiting. The node runs one polling round as its schedule does (Codex app-server, rollouts, status line drops,
 local usage snapshots, the Claude probe within its own minimum interval, and Antigravity wrapper probes bypassing their interval/backoff to re-verify cached wrapper identities via ACP, #26807) and answers the new snapshot. A node from before this method answers
 "unknown method" and is read as usual. The answer is the ordinary one plus `details`, the same accounts as the details
 route names them; the shared sidebar takes only `accounts`.
@@ -457,6 +472,16 @@ It fails with 503 only when no computer answered; the dialog then says the refre
 refresh reads again what the sources have: a status line file changes only when the agent writes it, and a gateway is
 read on its own schedule.
 
+With Antigravity present, the web starts the native check alongside the collector so other accounts can update
+immediately. A launcher reporting `quota_refreshed` invalidates its owning manager's merged answer, including any merge
+already in flight, whether the call was direct or relayed through the hub. Once both operations settle, the web reads
+the collected snapshots once without running another
+collector or model check. It reports an incomplete refresh if only part succeeded, the readback failed after a
+successful collection, or a current reading is still missing. A stale local Codex session in history does not count.
+If the only readings are hidden Antigravity quotas, the failure message simply says "Couldn't refresh."
+
+A stale prepaid balance also makes the refresh incomplete, even without any quota windows. A fresh zero is a valid balance.
+
 ## Provider cards and the reset timeline (#13173)
 
 One rule on every client; web first (`web/src/lib/usage-windows.ts`: `remainingTone`, `tightestRemaining`; `web/src/lib/usage-popover.ts`: `groupByProvider`, `sortForCard`, `sortedWindows`; `web/src/lib/usage-timeline.ts`: `unifiedTimeline`; view `web/src/views/UsagePopover.tsx`). It is computed on the client from data already loaded: no new request, and the hub's answer is unchanged. Since #14690 the web draws what is left; iOS and Android still draw the used scale and a timeline per card until they follow.
@@ -464,7 +489,7 @@ One rule on every client; web first (`web/src/lib/usage-windows.ts`: `remainingT
 - **Remaining / Used scale (#14690, #26051)**: by default a window shows remaining quota `r = 100 − used`. With a protection line its reserve is `R = 100 − protect_percent` (0 without one) and its headroom `h = r − R`. Colour (`remainingTone(r, R)`): green from the alert level (`h = 20` by default, above), orange from 5, red under 5. At `r ≤ R` the account is paused for scheduling. On the web, the Subscription limits header offers a browser-local **Remaining / Used** toggle (`persona.usage.percentScale`, defaulting to Remaining and storing nothing when untouched) shared by Cards, Table, and the sidebar summary strip: switching to Used displays `used%`, fills bars/rings to `used%`, places the pace tick at `expected used`, mirrors the protection zone to the right `[protect_percent, 100]` with the line/flag at `protect_percent`, and keeps the same headroom-based warning/danger colours.
 - **Cards**: the accounts are grouped by provider (account type) in the order the hub listed them. A card has the provider's name, its account count and the newest sample age. **Every account is listed** (no folding to two in the details view; the collapsed sidebar strip shows the two with the least headroom).
 - **Order inside a card**: by the plan's 7d window reset, soonest first; accounts without a 7d window or reset time last, then by name.
-- **Rows**: per account the 5h window, then 7d, then other plan windows by length, then per-model allowances; each with the bar (filled left to right to `r%` in Remaining mode or `used%` in Used mode), the percentage in the headroom-based tone colour, the pace tick at `100 − expected used` in Remaining mode or `expected used` in Used mode (a bar shorter than the Remaining tick, or extending past the Used tick, is "Ahead of pace") and the reset countdown. Out-of-date accounts stay faded and have no pace.
+- **Rows**: per account the 5h window, then 7d, then other plan windows by length, then per-model allowances; each with the bar (filled left to right to `r%` in Remaining mode or `used%` in Used mode), the percentage in the headroom-based tone colour, the pace tick at `100 − expected used` in Remaining mode or `expected used` in Used mode (a bar shorter than the Remaining tick, or extending past the Used tick, is "Ahead of pace") and the reset countdown. Out-of-date accounts have no pace. Antigravity shows the notice described above.
 - **Reset timeline**: one chart for the whole popover, under the cards and across every column, drawn when any account has a reset time. A shared axis (now, 6h, 12h, 1d, 3d, 5d, 7d; the first 24 hours take 45% of the width, 1 to 7 days the other 55%, `timelinePosition`), one row per account in card order and then the card's account order, a hairline between providers, the name with the provider's dot, without its provider prefix (`stripProviderPrefix`: "Codex #alpha" reads "#alpha"), and the plan under it; in each row a teal capsule for the 5h window over a blue one for the 7d window, from the now line to the reset, with an end dot and the time left. Windows of one length merge into one lane at the soonest reset (a provider's per-model windows, listed in the tooltip); a lane whose own window is paused ends in an orange dot. Windows without a reset time and ended ones are left out; an account with none has no row. A row's accessible label lists each lane's reset ("5h · Resets in 4h", "7d · Paused · …").
 - **Protection line**: a window may carry `protect_percent` (0-100; it can differ per account and per window): the use at which scheduling stops using the account. When present, Remaining mode shows the reserve as a hatched warning-colour zone on the left `[0, R]`, a thin line at `R` and a small "Keep R%" flag; Used mode mirrors it to the right `[protect_percent, 100]` with a thin line at `protect_percent` and a small "Cap P%" flag. At `r ≤ R` (`used ≥ protect_percent`) the bar is red and its reset reads "Paused · …"; the bar's accessible label says the displayed percentage and where scheduling pauses. When absent (an older hub, or no such rule) nothing is drawn. The hub side of the field is a separate change; clients only read it.
 - **Layout (web)**: the popover sits fixed above its trigger, one 320 px column while everything fits the window's height. Otherwise it takes the fewest columns (at most 3, as the width allows) in which the provider cards, kept whole and in order, plus the full-width blocks fit without scrolling, re-measured on resize with 24 px of hysteresis; only when 3 columns still overflow does it scroll, with faded edges.

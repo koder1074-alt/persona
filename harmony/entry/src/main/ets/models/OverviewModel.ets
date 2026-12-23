@@ -10,10 +10,12 @@ import { parseUsageHoursResponse } from '../core/TokenUsage';
 import type { UsageHoursResponse } from '../core/TokenUsage';
 import {
   parseMetricsMachines,
+  QuotaTileExpiry,
   parseResourcesQuotaAccounts
 } from '../core/ResourcesCore';
 import type {
   ResourcesFleetMachineInput,
+  ResourcesQuotaTileSummary,
   ResourcesQuotaAccountInput
 } from '../core/ResourcesCore';
 import {
@@ -79,6 +81,7 @@ function overviewPersonalTodosEnabled(client: ClientModel): boolean {
 
 @ObservedV2
 export class OverviewModel {
+  readonly quotaExpiry: QuotaTileExpiry = new QuotaTileExpiry();
   @Trace loading: boolean = false;
   @Trace greetingPeriod: OverviewGreetingPeriod = greetingPeriodForHour(new Date().getHours());
   @Trace openTodosCount: number = 0;
@@ -98,6 +101,7 @@ export class OverviewModel {
   private loadedScope: string = '';
 
   reset(): void {
+    this.quotaExpiry.clear();
     this.loadRevision++;
     this.loadedScope = '';
     this.loading = false;
@@ -220,6 +224,7 @@ export class OverviewModel {
     this.greetingPeriod = greetingPeriodForHour(new Date().getHours());
 
     if (client.demo) {
+      this.quotaExpiry.clear();
       const demo = createDemoOverviewSnapshot();
       this.openTodosCount = demo.openTodosCount;
       this.computers = demo.computers;
@@ -570,10 +575,16 @@ export class OverviewModel {
       : this.computers;
     this.computers = computersSummary;
 
+    const quotaNow = Date.now();
+    if (hoursOk || windowsOk) {
+      this.quotaExpiry.watch(quotaAccounts, quotaNow, (tile: ResourcesQuotaTileSummary | null) => {
+        this.tokens = { today: this.tokens.today, tightestQuota: tile };
+      });
+    }
     if (hoursOk) {
-      this.tokens = buildOverviewTokensSummary(hoursResp, computersSummary.fleet, quotaAccounts, Date.now());
+      this.tokens = buildOverviewTokensSummary(hoursResp, computersSummary.fleet, quotaAccounts, quotaNow);
     } else if (windowsOk) {
-      const fallback = buildOverviewTokensSummary(null, computersSummary.fleet, quotaAccounts, Date.now());
+      const fallback = buildOverviewTokensSummary(null, computersSummary.fleet, quotaAccounts, quotaNow);
       if (this.tokens.today.source === 'pace' || this.tokens.today.source === 'hours') {
         this.tokens = { today: this.tokens.today, tightestQuota: fallback.tightestQuota };
       } else {

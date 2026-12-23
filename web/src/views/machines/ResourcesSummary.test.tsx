@@ -219,6 +219,39 @@ describe("subscription quotas", () => {
   const soon = new Date(Date.now() + 50 * 60_000).toISOString();
   const account = (id: string, windows: UsageAccount["windows"]): UsageAccount => ({ id, provider: "claude", name: id, windows, sampled_at: new Date().toISOString() });
 
+  it("honors a quota deadline before the next Resources clock tick", async () => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      hub.accounts = [{
+        ...account("plan", [{ label: "7d", window_minutes: 10080, used_percent: 95, resets_at: soon }]),
+        provider: "agy", hide_stale_windows: true, stale_at: new Date(now + 1000).toISOString(),
+      }];
+      await show([], []);
+      expect(host.querySelector("[data-rs-account=plan] .rs-window-value")?.textContent).toBe("5%");
+      clock.mockReturnValue(now + 1000);
+      hub.accounts = hub.accounts.slice();
+      await show([], []);
+      expect(host.querySelector("[data-rs-account=plan] [data-rs-notice]")).not.toBeNull();
+      expect(host.querySelector("[data-rs-account=plan] .rs-window")).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps an expired Antigravity account visible without its meter or reset", async () => {
+    const weekly = { label: "7d", window_minutes: 10080, used_percent: 99, resets_at: soon };
+    hub.accounts = [
+      { ...account("old", [weekly]), provider: "agy", stale: true, hide_stale_windows: true },
+      { ...account("empty", [{ ...weekly, used_percent: 100 }]), provider: "antigravity" },
+    ];
+    await show([], []);
+    const old = host.querySelector("[data-rs-account=old]")!;
+    expect(old.querySelector("[data-rs-notice]")).not.toBeNull();
+    expect(old.querySelector(".rs-window, .rs-window-note")).toBeNull();
+    expect(host.querySelector("[data-rs-account=empty] .rs-window-value")?.textContent).toBe("0%");
+  });
+
   it("draws each window left in its tone, a reset time only on the ones running low, the tightest account first", async () => {
     hub.accounts = [
       account("calm", [{ label: "7d", window_minutes: 10080, used_percent: 30 }]),

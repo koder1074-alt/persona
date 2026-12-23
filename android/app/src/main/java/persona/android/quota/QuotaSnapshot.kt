@@ -39,6 +39,7 @@ internal data class QuotaRow(
     val expires: Long? = null,
     // Empty for snapshots saved before per-widget selection was available.
     val identity: String = "",
+    val hideStaleWindows: Boolean = false,
 ) {
     init { require(left == null || left in 0..100) }
 
@@ -49,7 +50,8 @@ internal data class QuotaRow(
         else -> Level.Normal
     }
 
-    fun live(now: Long) = (reset == null || reset > now) && (expires == null || expires >= now)
+    fun live(now: Long) = (reset == null || reset > now) && (expires == null || expires >= now) &&
+        (!hideStaleWindows || staleAt == null || now < staleAt)
 }
 
 private fun String.caption() = trim().replace(Regex("\\s+"), " ").take(40)
@@ -67,7 +69,8 @@ internal fun subscriptions(accounts: List<UsageAccount>, now: Instant): List<Quo
             QuotaRow(name, listOfNotNull(w.model?.caption(), period).joinToString(" ").trim(),
                 remaining(w.usedPercent), seconds(w.resetsAt), if (account.stale) 0 else seconds(account.staleAt),
                 seconds(account.sampledAt)?.plus(SAMPLE_MAX_AGE_SECONDS),
-                windowId(account.provider, account.id, w.model.orEmpty(), windowMinutes(w).takeIf { it > 0 }?.toString() ?: w.label))
+                windowId(account.provider, account.id, w.model.orEmpty(), windowMinutes(w).takeIf { it > 0 }?.toString() ?: w.label),
+                hideStaleWindows = account.hideStaleWindows)
         }
     }
 

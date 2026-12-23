@@ -164,6 +164,7 @@ fun liveAccounts(accounts: List<UsageAccount>, now: Instant): List<UsageAccount>
     if (sampled != null && now.epochSecond - sampled.epochSecond > SAMPLE_MAX_AGE_SECONDS) return@mapNotNull null
     val windows = a.windows.filter { w -> parseTime(w.resetsAt)?.isAfter(now) ?: true }
     val stale = a.stale || parseTime(a.staleAt)?.let { !now.isBefore(it) } == true
+    if (stale && a.hideStaleWindows) return@mapNotNull null
     if (windows.isEmpty()) null else a.copy(windows = windows, stale = stale, accountLabel = normalizeUsageAccountLabel(a.accountLabel))
 }
 

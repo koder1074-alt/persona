@@ -56,6 +56,7 @@ public nonisolated struct UsageAccount: Decodable, Hashable, Sendable, Identifia
     public var stale: Bool
     /// When it turns stale if nothing newer comes (#1905): kept numbers are judged again against it (`live`).
     public var staleAt: Date?
+    public var hideStaleWindows: Bool = false
     /// Where the numbers came from (#2595): an agent's files on one of the computers, and/or gateways by name.
     public var local: Bool
     public var sources: [String]
@@ -71,6 +72,7 @@ public nonisolated struct UsageAccount: Decodable, Hashable, Sendable, Identifia
         case id, provider, name, plan, windows, stale, local, sources, machines, problem
         case sampledAt = "sampled_at"
         case staleAt = "stale_at"
+        case hideStaleWindows = "hide_stale_windows"
         case machineLaunchers = "machine_launchers"
     }
 
@@ -101,6 +103,7 @@ public nonisolated struct UsageAccount: Decodable, Hashable, Sendable, Identifia
         windows = try c.decodeIfPresent([UsageWindow].self, forKey: .windows) ?? []
         sampledAt = (try? c.decodeIfPresent(String.self, forKey: .sampledAt)).flatMap { $0.flatMap(JSON.parseDate) }
         stale = try c.decodeIfPresent(Bool.self, forKey: .stale) ?? false
+        hideStaleWindows = try c.decodeIfPresent(Bool.self, forKey: .hideStaleWindows) ?? false
         staleAt = (try? c.decodeIfPresent(String.self, forKey: .staleAt)).flatMap { $0.flatMap(JSON.parseDate) }
         local = try c.decodeIfPresent(Bool.self, forKey: .local) ?? false
         sources = try c.decodeIfPresent([String].self, forKey: .sources) ?? []
@@ -224,6 +227,7 @@ public nonisolated enum UsageWindows {
             var a = a
             a.windows = a.windows.filter { $0.resetsAt.map { $0 > now } ?? true }
             if let at = a.staleAt, now >= at { a.stale = true }
+            if a.stale && a.hideStaleWindows { return nil }
             return a.windows.isEmpty ? nil : a
         }
     }

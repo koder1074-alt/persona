@@ -226,6 +226,8 @@ nonisolated struct HomeSnapshot: Codable, Hashable, Sendable {
         var name: String
         var windows: [Window] = []
         var stale = false
+        /// The hub can require the widget to stop showing these windows while the app is asleep.
+        var hideAt: Double?
     }
 
     nonisolated struct Window: Codable, Hashable, Sendable {

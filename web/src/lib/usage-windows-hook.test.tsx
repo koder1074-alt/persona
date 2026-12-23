@@ -96,6 +96,63 @@ describe("usage on the first screen", () => {
     expect(host.querySelector("[data-usage-bars]")?.textContent).toContain("Claude");
   });
 
+  it("retires a flagged sidebar meter between polls and restores a fresh zero", async () => {
+    const { SidebarUsage } = await import("../views/UsageBars");
+    vi.useFakeTimers();
+    gate.openFirstScreenGate();
+    act(() => root!.render(<SidebarUsage />));
+    const reading = {
+      ...account("Plan"), provider: "antigravity", hide_stale_windows: true,
+      stale_at: new Date(Date.now() + 1_000).toISOString(),
+      windows: [{ label: "7d", window_minutes: 10080, used_percent: 95 }],
+    };
+    await settle(() => calls[0].resolve({ accounts: [reading] }));
+    const meter = () => host.querySelector('[data-usage-item="quota"]');
+    await act(async () => { await vi.advanceTimersByTimeAsync(999); });
+    expect(meter()).not.toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(meter()).toBeNull();
+    expect(host.querySelector('[data-usage-notice-strip="Plan"]')).not.toBeNull();
+    expect(calls).toHaveLength(1);
+    expect(reading).not.toHaveProperty("stale");
+    backToFront();
+    const fresh = {
+      ...reading, stale_at: new Date(Date.now() + 5_000).toISOString(),
+      windows: [{ ...reading.windows[0], used_percent: 100 }],
+    };
+    await settle(() => calls[1].resolve({ accounts: [fresh] }));
+    expect(meter()?.textContent).toContain("0%");
+    expect(host.querySelector('[data-usage-notice-strip="Plan"]')).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(meter()).toBeNull();
+    expect(calls).toHaveLength(2);
+  });
+
+  it("shares one deadline across subscribers and cancels it when the last reader leaves", async () => {
+    vi.useFakeTimers();
+    gate.openFirstScreenGate();
+    const timers = vi.getTimerCount();
+    function Readings() {
+      const rows = usage.displayUsageAccounts(usage.useUsageWindows());
+      return <output>{rows.filter((a) => !a.windows.length).map((a) => a.id).join(",")}</output>;
+    }
+    act(() => root!.render(<><Readings /><Readings /></>));
+    const polling = vi.getTimerCount();
+    const row = (id: string, ms: number) => ({
+      ...account(id), provider: "agy", hide_stale_windows: true, stale_at: new Date(Date.now() + ms).toISOString(),
+      windows: [{ label: "7d", window_minutes: 10080, used_percent: 25 }],
+    });
+    const legacy = { ...row("legacy", 500), hide_stale_windows: false };
+    await settle(() => calls[0].resolve({ accounts: [legacy, row("a", 1000), row("b", 1000), row("c", 2000)] }));
+    expect(vi.getTimerCount()).toBe(polling + 1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(Array.from(host.querySelectorAll("output"), (node) => node.textContent)).toEqual(["a,b", "a,b"]);
+    expect(vi.getTimerCount()).toBe(polling + 1);
+    act(() => root!.render(null));
+    expect(vi.getTimerCount()).toBe(timers);
+    expect(calls).toHaveLength(1);
+  });
+
   it("reads immediately when the usage panel opens from Settings", async () => {
     const { UsagePanel } = await import("../views/UsagePopover");
     gate.openFirstScreenGateForRoute({ name: "settings" });

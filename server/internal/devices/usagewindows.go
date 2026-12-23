@@ -62,12 +62,14 @@ type usageAnswer struct {
 }
 
 type usageWindowsHub struct {
-	mu        sync.Mutex
-	byMachine map[string]usageAnswer
-	merged    []proto.UsageAccount
-	at        time.Time
-	loading   chan struct{}      // closed when the poll in flight is done
-	manual    *usageRefreshRound // the Refresh now in flight, if loading is one: another press joins it
+	mu           sync.Mutex
+	byMachine    map[string]usageAnswer
+	merged       []proto.UsageAccount
+	at           time.Time
+	loading      chan struct{}      // closed when the poll in flight is done
+	quotaPending bool               // a native check published a sample the manager has yet to read
+	invalidated  bool               // the running poll started before that publication
+	manual       *usageRefreshRound // the Refresh now in flight, if loading is one: another press joins it
 	// gateways gives the samples of the account-pool gateways (usagegateways.go, #2595); nil: none.
 	gateways func(now time.Time) []proto.UsageAccount
 	// balances gives the launchers' prepaid balances (usagebalance.go, #11825); nil: none.
@@ -79,6 +81,15 @@ type usageWindowsHub struct {
 func (u *usageWindowsHub) invalidate() {
 	u.mu.Lock()
 	u.at = time.Time{}
+	u.mu.Unlock()
+}
+
+// A native check updates a node, so re-merging the manager's cached answers cannot show the new quota.
+func (u *usageWindowsHub) invalidateQuota() {
+	u.mu.Lock()
+	u.at = time.Time{}
+	u.quotaPending = true
+	u.invalidated = u.loading != nil
 	u.mu.Unlock()
 }
 
@@ -134,7 +145,8 @@ func (d *Devices) usageSourcesAsking(refresh bool) []usageSource {
 // gateways or balances when invalidated) while at most one background refresh polls online machines. A cold read with
 // no cached answer yet, or a cached answer at least usageHubKept old, waits for online machines up to usageHubReadWait
 // before returning whatever responsive machines, cached snapshots, gateways, and balances are available while slow or
-// unresponsive machines finish in the background. The scheduler's capacity view keeps calling poll itself.
+// unresponsive machines finish in the background. A native quota publication uses that same wait limit to read
+// the updated node snapshot. The scheduler's capacity view keeps calling poll itself.
 func (u *usageWindowsHub) read(ctx context.Context, sources []usageSource, now time.Time) []proto.UsageAccount {
 	u.mu.Lock()
 	if u.merged != nil && !u.at.IsZero() && now.Sub(u.at) < usageHubFresh {
@@ -142,7 +154,7 @@ func (u *usageWindowsHub) read(ctx context.Context, sources []usageSource, now t
 		u.mu.Unlock()
 		return out
 	}
-	if u.merged != nil && u.manual != nil { // a Refresh now asks the computers for up to usageHubRefreshAsk: keep answering
+	if !u.quotaPending && u.merged != nil && u.manual != nil { // a Refresh now asks the computers for up to usageHubRefreshAsk: keep answering
 		out := u.merged
 		if (u.at.IsZero() || now.Sub(u.at) >= usageHubKept) &&
 			(u.byMachine != nil || (u.at.IsZero() && (u.gateways != nil || u.balances != nil))) {
@@ -152,73 +164,69 @@ func (u *usageWindowsHub) read(ctx context.Context, sources []usageSource, now t
 		u.mu.Unlock()
 		return out
 	}
-	if u.merged != nil && (u.at.IsZero() || now.Sub(u.at) < usageHubKept) {
+	if !u.quotaPending && u.merged != nil && (u.at.IsZero() || now.Sub(u.at) < usageHubKept) {
 		out := u.merged
 		if u.at.IsZero() && (u.byMachine != nil || u.gateways != nil || u.balances != nil) {
 			out = u.mergeLocked(sources, now)
 			u.merged = out
 		}
-		if u.loading == nil {
-			done := make(chan struct{})
-			u.loading = done
-			go u.refresh(ctx, sources, now, done, usageHubAsk) // detaches each machine's call from ctx, bounded by usageHubAsk
-		}
+		u.readRoundLocked(ctx, sources, now)
 		u.mu.Unlock()
 		return out
 	}
 
-	wait := u.loading
-	if wait == nil {
-		wait = make(chan struct{})
-		u.loading = wait
-		go u.refresh(ctx, sources, now, wait, usageHubAsk)
-	}
+	// A native check can publish either before or during this wait. Skip at most one
+	// pre-check round and share the replacement, all within the original read limit.
+	wait := u.readRoundLocked(ctx, sources, now)
 	u.mu.Unlock()
-
 	timer := time.NewTimer(usageHubReadWait)
 	defer timer.Stop()
-	select {
-	case <-wait:
-		u.mu.Lock()
-		out := u.merged
-		u.mu.Unlock()
-		return out
-	case <-timer.C:
-		u.mu.Lock()
+	for retried := false; ; retried = true {
+		timedOut := false
 		select {
 		case <-wait:
+			u.mu.Lock()
+			if !retried && u.quotaPending && ctx.Err() == nil {
+				wait = u.readRoundLocked(ctx, sources, now)
+				u.mu.Unlock()
+				continue
+			}
 			out := u.merged
 			u.mu.Unlock()
 			return out
+		case <-timer.C:
+			timedOut = true
+		case <-ctx.Done():
+		}
+
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		select {
+		case <-wait:
+			return u.merged
 		default:
 		}
 		out := u.merged
-		if u.byMachine != nil || u.gateways != nil || u.balances != nil || u.merged == nil {
+		if u.byMachine != nil || u.gateways != nil || u.balances != nil || (timedOut && u.merged == nil) {
 			out = u.mergeLocked(sources, now)
 		}
 		// Keep u.merged nil during a cold-start manual Refresh now so poll() still waits for the full round.
-		if u.merged != nil || u.manual == nil {
+		if timedOut && (u.merged != nil || u.manual == nil) {
 			u.merged = out
 			u.at = time.Time{}
 		}
-		u.mu.Unlock()
-		return out
-	case <-ctx.Done():
-		u.mu.Lock()
-		select {
-		case <-wait:
-			out := u.merged
-			u.mu.Unlock()
-			return out
-		default:
-		}
-		out := u.merged
-		if u.byMachine != nil || u.gateways != nil || u.balances != nil {
-			out = u.mergeLocked(sources, now)
-		}
-		u.mu.Unlock()
 		return out
 	}
+}
+
+// readRoundLocked joins the current round or starts a snapshot read. The caller holds
+// u.mu while choosing the round and releases it before waiting for the result.
+func (u *usageWindowsHub) readRoundLocked(ctx context.Context, sources []usageSource, now time.Time) <-chan struct{} {
+	if u.loading == nil {
+		u.loading = make(chan struct{})
+		go u.refresh(ctx, sources, now, u.loading, usageHubAsk)
+	}
+	return u.loading
 }
 
 // poll asks the online machines (in parallel) and returns the merged accounts. Concurrent callers share one poll.
@@ -347,6 +355,13 @@ func (u *usageWindowsHub) refresh(ctx context.Context, sources []usageSource, no
 		u.byMachine = map[string]usageAnswer{}
 	}
 	u.merged, u.at = u.mergeLocked(sources, now), now
+	u.quotaPending = u.invalidated
+	if u.invalidated {
+		// A native quota publication arrived while this poll was collecting; keep the merged snapshot available but
+		// mark it stale so the next read rebuilds from the newly published sample.
+		u.at = time.Time{}
+		u.invalidated = false
+	}
 	u.loading, u.manual = nil, nil // a Refresh now in flight is this load; its presses take r from refreshNow
 	close(done)
 	answered := 0
@@ -2140,6 +2155,9 @@ func publicUsageAccounts(accounts []proto.UsageAccount) []proto.UsageAccount {
 	out := slices.Clone(accounts)
 	for i := range out {
 		out[i].MachineLaunchers = usageMachineLaunchers(out[i].LocalReadings)
+		// A weekly window can outlive the sign-in. Send the policy even on a fresh sample
+		// so a client holding this answer can retire its meters at stale_at.
+		out[i].HideStaleWindows = len(out[i].Windows) > 0 && canonicalUsageProvider(out[i].Provider) == antigravityUsageProvider
 		if out[i].ReadingSource == proto.UsageReadingLocalFile {
 			out[i].ReadingSource = "" // The file source marker is only used by the node and manager.
 		}

@@ -93,11 +93,17 @@ export struct OverviewPage {
   }
 
   aboutToAppear(): void {
+    this.overview.quotaExpiry.setActive(this.active);
     this.refreshOverview(false);
+  }
+
+  aboutToDisappear(): void {
+    this.overview.quotaExpiry.setActive(false);
   }
 
   @Monitor('model.connected', 'model.profile', 'model.demo', 'active')
   onScopeChanged(): void {
+    this.overview.quotaExpiry.setActive(this.active);
     if (this.active) {
       this.refreshOverview(false);
     }
