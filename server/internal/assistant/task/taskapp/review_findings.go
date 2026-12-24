@@ -441,6 +441,53 @@ func DeletedOwnerAbandonmentValid(d db.TodoDecisionRow, deletedDecisionID string
 		strings.TrimSpace(d.Choice) != "" && !d.CreatedAt.Before(reportedAt.Truncate(time.Microsecond))
 }
 
+// UpdateDeletedOwnerAbandonment updates (*deleted)[childID] in place for one source finding
+// before deleting a cancelled follow-up (mark=true) or rolling back that marker (mark=false).
+// Findings already covered without abandonment skip cleanly unless a recorded abandonment is
+// present; findings relying on abandonment fail closed on read errors or inactive decisions.
+func UpdateDeletedOwnerAbandonment(
+	deleted *map[string]string,
+	childID string,
+	mark bool,
+	d db.TodoDecisionRow,
+	reportedAt time.Time,
+	reopenedAt *time.Time,
+	covered bool,
+	loadDecisions func() ([]db.TodoDecisionRow, error),
+) (bool, error) {
+	if !mark {
+		if _, ok := (*deleted)[childID]; !ok {
+			return false, nil
+		}
+		delete(*deleted, childID)
+		return true, nil
+	}
+	if covered && d.ID == "" {
+		return false, nil
+	}
+	if d.ID == "" {
+		return false, errors.New("missing recorded owner abandonment for follow-up")
+	}
+	rows, err := loadDecisions()
+	if err != nil {
+		return false, err
+	}
+	if !OwnerAbandonedDecisionActive(d, rows, reportedAt, reopenedAt) {
+		if covered {
+			return false, nil
+		}
+		return false, errors.New("owner abandonment is no longer active for follow-up")
+	}
+	if (*deleted)[childID] == d.ID {
+		return false, nil
+	}
+	if *deleted == nil {
+		*deleted = map[string]string{}
+	}
+	(*deleted)[childID] = d.ID
+	return true, nil
+}
+
 // FindOwnerCancellationDecision selects decision id from rows when it is a current,
 // non-superseded owner answer on todoID after createdAt and reopenedAt.
 func FindOwnerCancellationDecision(
