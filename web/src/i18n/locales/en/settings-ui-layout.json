@@ -767,6 +767,8 @@
   "item_sidebar_main_chat_desc": "Always-pinned main conversation entry.",
   "item_sidebar_new_chat": "New Chat",
   "item_sidebar_new_chat_desc": "Start a new conversation.",
+  "item_sidebar_new_direction": "New Direction",
+  "item_sidebar_new_direction_desc": "Show a + button in the Directions or Pinned heading to create a new direction directly.",
   "item_sidebar_row_display": "List Display",
   "item_sidebar_row_display_desc": "Open quick toggles to choose which extra details (timestamps, tags, computer badges) appear on chat rows.",
   "item_sidebar_search": "Global Search",

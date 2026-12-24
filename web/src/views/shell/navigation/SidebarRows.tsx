@@ -229,7 +229,7 @@ export const PersonaRow = memo(function PersonaRow({ active, go, main, chord, wa
 
 /** A subgroup title with a tally for folded rows and optional scope help when expanded. */
 const SUB_HEADING_TYPE = "text-[11px] font-semibold text-ink-3";
-export function SubHeading({ label, folded, onToggle, help, tally }: { label: string; folded?: boolean; onToggle?: () => void; help?: string; tally?: ReactNode }) {
+export function SubHeading({ label, folded, onToggle, help, tally, action, trailing }: { label: string; folded?: boolean; onToggle?: () => void; help?: string; tally?: ReactNode; action?: ReactNode; trailing?: ReactNode }) {
   return (
     <div data-conv-heading="" className="flex items-center gap-1 px-2 py-0.5">
       <div role="heading" aria-level={3} className={cx("min-w-0 flex-1", !onToggle && "truncate", SUB_HEADING_TYPE)}>
@@ -242,6 +242,7 @@ export function SubHeading({ label, folded, onToggle, help, tally }: { label: st
       </div>
       {tally}
       {!folded && help && <InfoTip name={label} text={help} className="justify-end [@media(pointer:coarse)]:size-11 [@media(pointer:coarse)]:justify-center" />}
+      {trailing ?? action}
     </div>
   );
 }

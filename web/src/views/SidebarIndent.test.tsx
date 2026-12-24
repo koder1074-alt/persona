@@ -113,9 +113,9 @@ function indentChoices(scope: "web:regular" | "web:compact"): UIPlacementIndentC
 }
 
 function makePlacements(overrides: UIPlacementBucket[] = [], choices?: UIPlacementIndentChoices[]): PublicPlacements {
-  const entries = Object.keys(sidebarConversationsPlacementBinding.entries).map((id) => ({
+  const entries = Object.entries(sidebarConversationsPlacementBinding.entries).map(([id, entry]) => ({
     id: uIPlacementID(id),
-    visibility: "pinned" as const,
+    visibility: entry.defaultVisibility,
     binding: { hosts: ["web"] },
   }));
   const baseBucket: UIPlacementBucket = { scope: GLOBAL, region_id: CONV_REGION, limit: 5, entries };

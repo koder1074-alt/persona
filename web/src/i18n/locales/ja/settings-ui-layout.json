@@ -761,6 +761,8 @@
   "item_sidebar_main_chat_desc": "常に先頭に固定されるメイン会話。",
   "item_sidebar_new_chat": "新規チャット",
   "item_sidebar_new_chat_desc": "新しい会話を開始。",
+  "item_sidebar_new_direction": "新しい方向",
+  "item_sidebar_new_direction_desc": "「方向」または「ピン留め」の見出しに + ボタンを表示し、新しい方向をすぐ作成できるようにします。",
   "item_sidebar_row_display": "一覧表示設定",
   "item_sidebar_row_display_desc": "クリックして会話行に表示する補足情報（時刻・タスク・実行端末など）をすばやく切り替えられます。",
   "item_sidebar_search": "全体検索",

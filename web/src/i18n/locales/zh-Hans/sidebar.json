@@ -49,6 +49,7 @@
   "pinned_section": "置顶",
   "machine_tabs_all": "所有电脑",
   "directions": "方向",
+  "new_direction": "新建方向",
   "direction_badge": "方向",
   "task_agents": "「{name}」的 Agent",
   "open_task_agent": "打开「{name}」的 Agent 会话",

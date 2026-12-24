@@ -761,6 +761,8 @@
   "item_sidebar_main_chat_desc": "始终置顶的主对话入口。",
   "item_sidebar_new_chat": "新建对话",
   "item_sidebar_new_chat_desc": "发起一段新的对话。",
+  "item_sidebar_new_direction": "新建方向",
+  "item_sidebar_new_direction_desc": "在「方向」或「置顶」标题栏显示 + 按钮，方便直接新建方向。",
   "item_sidebar_row_display": "列表显示选项",
   "item_sidebar_row_display_desc": "点击可快速勾选对话列表每一行要显示哪些附加信息（如时间、待办标记、电脑来源）。",
   "item_sidebar_search": "全局搜索",

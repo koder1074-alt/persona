@@ -49,6 +49,7 @@
   "pinned_section": "ピン留め",
   "machine_tabs_all": "すべてのコンピューター",
   "directions": "方向",
+  "new_direction": "新しい方向",
   "direction_badge": "方向",
   "task_agents": "{name}のエージェント",
   "open_task_agent": "{name}のエージェントのチャットを開く",

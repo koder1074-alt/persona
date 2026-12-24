@@ -59,5 +59,18 @@
   "handoff_busy": "現在の処理が終わってから、新しい方向チャットを始めてください。",
   "handoff_not_found": "このチャットはすでに有効な方向ではありません。",
   "handoff_failed": "新しい方向チャットを始められませんでした：{error}",
-  "handoff_refresh_failed": "新しい方向チャットは作成されましたが、更新できませんでした：{error}"
+  "handoff_refresh_failed": "新しい方向チャットは作成されましたが、更新できませんでした：{error}",
+  "create_title": "新しい方向",
+  "create_name_label": "方向の名前",
+  "create_name_placeholder": "例：リリース準備、旅行の計画",
+  "create_name_required": "方向の名前を入力してください。",
+  "create_prompt_label": "最初のメッセージ（任意）",
+  "create_prompt_placeholder": "目標や最初の一歩を入力すると、作成後にすぐ送信されます",
+  "create_prompt_hint": "空のままにすると、メッセージを送らずに空の方向チャットを作成します。",
+  "create_submit": "方向を作成",
+  "create_done": "方向「{name}」を作成しました",
+  "create_start_failed": "チャットを作成できませんでした：{error}",
+  "create_make_failed": "チャットは作成されましたが、方向として設定できませんでした：{error}",
+  "create_open_chat": "このままチャットを開く",
+  "create_limit_reached": "有効な方向が上限（{used}/{limit}）に達しています。不要な方向を下から終了してから作成してください。"
 }

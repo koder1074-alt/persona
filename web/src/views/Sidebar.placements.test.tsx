@@ -100,6 +100,7 @@ import { ConversationTopicsBarRow, RecentChatsRow, SidebarUsageRow } from "./set
 import { CONVERSATION_CHROME_REGION, CONVERSATION_TOPICS_BAR } from "./chat/conversation-chrome-placements";
 import {
   NAV_CONVERSATION_CREATE,
+  NAV_CONVERSATION_CREATE_DIRECTION,
   NAV_CONVERSATION_DIRECTION_DETAILS,
   NAV_CONVERSATION_DIRECTION_TODOS,
   NAV_CONVERSATION_DISPLAY,
@@ -213,6 +214,7 @@ function makeSnapshot(overrides: UIPlacementBucket[] = [], opts?: { includePhase
     webEntry(NAV_CONVERSATION_ROW_TIMESTAMP, "pinned"),
     webEntry(NAV_CONVERSATION_ROW_SECONDARY_HINTS, "pinned"),
     webEntry(NAV_CONVERSATION_ROW_DIRECTION_BADGE, "pinned"),
+    webEntry(NAV_CONVERSATION_CREATE_DIRECTION, "hidden"),
   ];
   const convBucket: UIPlacementBucket = opts?.includePhase7 || opts?.includePhase8
     ? {
@@ -614,6 +616,27 @@ describe("sidebar placement pure projections", () => {
     expect(projectSidebarConversations(disabled, "compact", 5).rowDisplay.directionBadge).toBe(true);
     expect(projectSidebarConversations(disabled, "regular", 5).rowDisplay.machineBadge).toBe(true);
     expect(projectSidebarConversations(disabled, "compact", 5).rowDisplay.machineBadge).toBe(false);
+  });
+
+  it("defaults showCreateDirection to false on legacy, unadopted, and fresh installs, and enables per scope when pinned", () => {
+    expect(projectSidebarConversations(undefined, "regular", 5).showCreateDirection).toBe(false);
+    expect(projectSidebarConversations(undefined, "compact", 5).showCreateDirection).toBe(false);
+    expect(projectSidebarConversations(makeSnapshot([], { includePhase7: true }), "regular", 5).showCreateDirection).toBe(false);
+    expect(projectSidebarConversations(makeSnapshot([], { includePhase8: true }), "regular", 5).showCreateDirection).toBe(false);
+    expect(projectSidebarConversations(makeSnapshot([], { includePhase8: true }), "compact", 5).showCreateDirection).toBe(false);
+
+    const enabledRegular = makeSnapshot(
+      [
+        {
+          scope: uIPlacementScope("web:regular"),
+          region_id: uIPlacementRegionID(SIDEBAR_CONVERSATIONS_REGION),
+          entries: [{ id: uIPlacementID(NAV_CONVERSATION_CREATE_DIRECTION), visibility: "pinned" }],
+        },
+      ],
+      { includePhase8: true },
+    );
+    expect(projectSidebarConversations(enabledRegular, "regular", 5).showCreateDirection).toBe(true);
+    expect(projectSidebarConversations(enabledRegular, "compact", 5).showCreateDirection).toBe(false);
   });
 });
 
@@ -1828,5 +1851,87 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     expect([...host.querySelectorAll<HTMLElement>("[data-primary-tab]")].map((el) => el.getAttribute("data-primary-tab"))).toEqual([
       "chats", "dispatched", "local",
     ]);
+  });
+
+  it("gates the sidebar create-direction button behind NAV_CONVERSATION_CREATE_DIRECTION across Sidebar and SidebarDerived in both Pinned and Directions modes, including 0 directions", async () => {
+    const enabledSnapshot = makeSnapshot(
+      [
+        {
+          scope: uIPlacementScope("web:regular"),
+          region_id: uIPlacementRegionID(SIDEBAR_CONVERSATIONS_REGION),
+          entries: [{ id: uIPlacementID(NAV_CONVERSATION_CREATE_DIRECTION), visibility: "pinned" }],
+        },
+      ],
+      { includePhase8: true },
+    );
+    const hiddenSnapshot = makeSnapshot([], { includePhase8: true });
+
+    const cases = [
+      { hostKind: "Sidebar", derived: false, orthogonal: true, containerAttr: "[data-pinned-conversations]" },
+      { hostKind: "Sidebar", derived: false, orthogonal: false, containerAttr: "[data-directions-section]" },
+      { hostKind: "SidebarDerived", derived: true, orthogonal: true, containerAttr: "[data-pinned-conversations]" },
+      { hostKind: "SidebarDerived", derived: true, orthogonal: false, containerAttr: "[data-directions-section]" },
+    ] as const;
+
+    for (const tc of cases) {
+      placementsState.assistant = {
+        machine_id: "m1",
+        main: "main-chat",
+        leaders: [],
+        pinned_conversations: [],
+        conversation_pins_orthogonal: tc.orthogonal,
+        sidebar_derived_nav: tc.derived,
+        features: [{ id: "sidebar_derived_nav", stage: "beta", effective: tc.derived, source: "override" }],
+        conversations: [
+          { machine_id: "m1", session_id: "main-chat", title: "Persona", cwd: "/work", status: "idle", state: "idle", assistant: true },
+          chats[0]!,
+        ],
+      };
+
+      // 1. Default hidden: 0 directions renders neither the empty heading nor the + button.
+      placementsState.value = hiddenSnapshot;
+      await act(async () => {
+        root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+        await vi.dynamicImportSettled();
+      });
+      await act(async () => {
+        await vi.dynamicImportSettled();
+      });
+      expect(host.querySelector(`[data-ui-placement="${NAV_CONVERSATION_CREATE_DIRECTION}"]`), `${tc.hostKind} orthogonal=${tc.orthogonal} hidden`).toBeNull();
+      expect(host.querySelector(tc.containerAttr), `${tc.hostKind} orthogonal=${tc.orthogonal} hidden empty`).toBeNull();
+
+      // 2. Enabled (pinned): keeps heading with + button even when 0 directions exist, and clicking opens CreateDirectionDialog.
+      placementsState.value = enabledSnapshot;
+      await act(async () => {
+        root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+        await vi.dynamicImportSettled();
+      });
+      await act(async () => {
+        await vi.dynamicImportSettled();
+      });
+      const container = host.querySelector(tc.containerAttr);
+      expect(container, `${tc.hostKind} orthogonal=${tc.orthogonal} enabled container`).not.toBeNull();
+      const trigger = container!.querySelector<HTMLButtonElement>(`[data-ui-placement="${NAV_CONVERSATION_CREATE_DIRECTION}"]`);
+      expect(trigger, `${tc.hostKind} orthogonal=${tc.orthogonal} trigger`).not.toBeNull();
+      expect(trigger!.getAttribute("aria-label")).toBe(t("sidebar.new_direction"));
+
+      await act(async () => {
+        trigger!.click();
+        await vi.dynamicImportSettled();
+      });
+      await act(async () => {
+        await vi.dynamicImportSettled();
+      });
+      expect(document.querySelector("[data-create-direction-dialog]"), `${tc.hostKind} orthogonal=${tc.orthogonal} dialog`).not.toBeNull();
+
+      // Close the dialog before next matrix case.
+      const cancelBtn = [...document.querySelectorAll<HTMLButtonElement>("[role='dialog'] button")].find(
+        (btn) => btn.textContent?.trim() === t("common.cancel"),
+      );
+      expect(cancelBtn).not.toBeNull();
+      await act(async () => {
+        cancelBtn!.click();
+      });
+    }
   });
 });

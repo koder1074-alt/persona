@@ -50,6 +50,7 @@
   "pinned_section": "Pinned",
   "machine_tabs_all": "All computers",
   "directions": "Directions",
+  "new_direction": "New direction",
   "direction_badge": "Direction",
   "task_agents": "Agents of {name}",
   "open_task_agent": "Open Agent chat for {name}",

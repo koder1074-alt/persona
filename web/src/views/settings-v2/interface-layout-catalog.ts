@@ -431,6 +431,13 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
         icon: "target",
         defaultVisibility: "pinned",
       },
+      {
+        id: "core/navigation.conversation-create-direction",
+        titleKey: "settings-ui-layout.item_sidebar_new_direction",
+        descKey: "settings-ui-layout.item_sidebar_new_direction_desc",
+        icon: "plus",
+        defaultVisibility: "hidden",
+      },
     ],
   },
   {

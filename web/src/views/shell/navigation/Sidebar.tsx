@@ -147,6 +147,7 @@ import { usePublicUIPlacements, usePublicUIPlacementsReadOnly } from "../../../l
 import {
   DEFAULT_SIDEBAR_AGENTS,
   DEFAULT_SIDEBAR_CONVERSATION_INDENT,
+  NAV_CONVERSATION_CREATE_DIRECTION,
   NAV_CONVERSATION_DISPLAY,
   NAV_CONVERSATION_PINNED_SECTION,
   NAV_CONVERSATION_RECENT_SECTION,
@@ -211,6 +212,7 @@ const HubNoticeLine = memo(HubNoticeLineContent);
 const SidebarUsage = drawnWhenIn(lazyPage(() => import("../../UsageBars").then((m) => m.SidebarUsage)), "sidebar_usage");
 const LinkTodoDialog = memo(lazyDialog(() => import("../../LinkTodoDialog").then((m) => m.LinkTodoDialog)));
 const MoveToDirectionDialog = memo(lazyDialog(() => import("../../MoveToDirectionDialog").then((m) => m.MoveToDirectionDialog)));
+const CreateDirectionDialog = memo(lazyDialog(() => import("../../CreateDirectionDialog").then((m) => m.CreateDirectionDialog)));
 // All Persona chats as a panel beside the sidebar, from its own chunk on the first open
 const AllChatsPopover = lazyDialog(() => import("./AllChatsPopover").then((m) => m.AllChatsPopover));
 const PinnedQuickChip = lazy(() => import("../../agents/PinnedQuickChip"));
@@ -361,6 +363,10 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   const listedChats = useMemo(() => allConversations.filter((c) => c.session_id !== assistant?.main && !isBackgroundSupervisor(assistant, c.session_id)), [allConversations, assistant]);
   const chatRoute = useCallback((c: Session) => conversationPage(c.session_id, c.machine_id, c.manager), []);
   const readOnlySession = useStore((s) => s.readOnlySession);
+  const hubUnreachable = useHubUnreachable();
+  const [createDirectionOpen, setCreateDirectionOpen] = useState(false);
+  const openCreateDirection = useCallback(() => setCreateDirectionOpen(true), []);
+  const closeCreateDirection = useCallback(() => setCreateDirectionOpen(false), []);
   const publicPlacements = usePublicUIPlacements();
   const readOnly = Boolean(usePublicUIPlacementsReadOnly());
   const localRecentCount = useRecentCount();
@@ -480,8 +486,9 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
   const holdsRecent = activeOffWindow ? activeKey : activeInRecent;
   // Directions, Pinned conversations, and tag groups set the section a level in. Waiting for you only adds its subheading
   // and Recent's (#28535): its rows and Recent's start where a flat list's do, so a narrow sidebar keeps the titles' room.
-  const showDirectionsSubsection = !orthogonal && convPlacement.showPinnedSection && directions.length > 0;
-  const showPinnedChatsSubsection = convPlacement.showPinnedSection && (pinnedChats.length > 0 || externalDirections.length > 0);
+  const canCreateDirection = convPlacement.showCreateDirection && !readOnlySession && !hubUnreachable;
+  const showDirectionsSubsection = !orthogonal && convPlacement.showPinnedSection && (directions.length > 0 || canCreateDirection);
+  const showPinnedChatsSubsection = convPlacement.showPinnedSection && (pinnedChats.length > 0 || externalDirections.length > 0 || (orthogonal && canCreateDirection));
   const showPinnedSection = showDirectionsSubsection || showPinnedChatsSubsection;
   const showTagGroupsSection = convPlacement.showTagGroups && hasPinnedTags;
   const showWaitingSection = convPlacement.showWaitingSection && waitingChats.length > 0;
@@ -884,11 +891,28 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
                           activeId={activeDirectionId(orthogonalPinnedEntries, revealKey)}
                           counts={counts}
                           maxVisible={0}
+                          onCreateDirection={canCreateDirection ? openCreateDirection : undefined}
+                          createPlacementId={NAV_CONVERSATION_CREATE_DIRECTION}
                         />
                       ) : (
                         <>
                           {showDirectionsSubsection && (
-                            <SidebarDirectionsSection directions={directions} nameOf={directionName} renderRow={directionRow} reg={reg} hover={hover} go={go} onNavigate={onNavigate} onReorder={directionsOrder === "manual" ? onReorderDirections : undefined} directionTree={directionTree ?? null} isHiddenFiledSession={isHiddenFiledSession} activeId={activeDirection} counts={counts} />
+                            <SidebarDirectionsSection
+                              directions={directions}
+                              nameOf={directionName}
+                              renderRow={directionRow}
+                              reg={reg}
+                              hover={hover}
+                              go={go}
+                              onNavigate={onNavigate}
+                              onReorder={directionsOrder === "manual" ? onReorderDirections : undefined}
+                              directionTree={directionTree ?? null}
+                              isHiddenFiledSession={isHiddenFiledSession}
+                              activeId={activeDirection}
+                              counts={counts}
+                              onCreateDirection={canCreateDirection ? openCreateDirection : undefined}
+                              createPlacementId={NAV_CONVERSATION_CREATE_DIRECTION}
+                            />
                           )}
                           {showPinnedChatsSubsection && (
                             <div data-pinned-conversations>
@@ -1023,6 +1047,7 @@ function SidebarDefault({ route, onSearch, onNewAgent, onNavigate, workspaceActi
           <ConversationGroupEditor key={groups.editor.action.opId} source={groups.editor} conversations={groupableChats} onClose={groups.closeEditor} />
         </Suspense>
       )}
+      <CreateDirectionDialog open={createDirectionOpen} onClose={closeCreateDirection} onNavigate={onNavigate} />
       {/* what a module keeps live away from its page (a voice call, #20622): nothing is drawn while nothing is */}
       <ShellLive place="sidebar" />
       {/* hub update notice (#30097): quiet single-line footer strip, outside every fold */}

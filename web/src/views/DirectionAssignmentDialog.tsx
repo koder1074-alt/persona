@@ -13,8 +13,13 @@ import {
 } from "../lib/direction-sessions";
 import { canFileSessionToDirection, useDirectionSessionsOn } from "../lib/direction-sessions-gate";
 import {
+  DEFAULT_DIRECTION_LIMIT,
+  parseDirectionLimitError,
+  resolveActiveDirections,
+  resolveDirectionLimit,
+} from "../lib/direction-quota";
+import {
   directionTitle,
-  leaderDirections,
   refreshDirectionTree,
   useDirectionTree,
   type Direction,
@@ -29,20 +34,6 @@ import { SearchField } from "../ui/SearchField";
 import { runDirectionMove, type MoveNotifyFn } from "./MoveToDirectionDialog";
 
 type AssignmentMode = "standalone" | "filed" | "direction";
-
-const DEFAULT_DIRECTION_LIMIT = 100;
-
-/** Extracts the numeric cap from a server direction-limit refusal (supports en/zh-Hans/ja and older 20-cap hubs). */
-function parseDirectionLimitError(message: string): number | null {
-  if (!message) return null;
-  const match =
-    /at most\s+(\d+)\s+directions/i.exec(message)
-    ?? /最多只能同时开启\s*(\d+)\s*个方向/.exec(message) // i18n-ignore: matches server zh-Hans direction_limit response
-    ?? /同時に有効にできる方向は最大\s*(\d+)\s*件/.exec(message); // i18n-ignore: matches server ja direction_limit response
-  if (!match) return null;
-  const parsed = Number(match[1]);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
-}
 
 export interface DirectionAssignmentDialogProps {
   open: boolean;
@@ -90,28 +81,11 @@ function StoreDirectionAssignmentDialog(props: DirectionAssignmentDialogProps) {
   const tree = useDirectionTree();
   const assistant = useStore((s) => s.assistant);
   const sessionsEnabled = useDirectionSessionsOn();
-  const directions = useMemo(() => {
-    if (props.directions) return props.directions;
-    const fromTree = leaderDirections(tree);
-    const knownIds = new Set(fromTree.map((d) => d.id));
-    const missingFromTree: Direction[] = [];
-    for (const id of assistant?.leaders ?? []) {
-      if (!id || knownIds.has(id)) continue;
-      const conv = assistant?.conversations?.find((c) => c.session_id === id);
-      missingFromTree.push({
-        id,
-        name: conv?.title || id,
-        counts: { working: 0, needs_you: 0, stuck: 0, review: 0 },
-        running: false,
-        tasks: [],
-      });
-    }
-    return missingFromTree.length > 0 ? [...fromTree, ...missingFromTree] : fromTree;
-  }, [props.directions, tree, assistant?.leaders, assistant?.conversations]);
-  const directionLimit = props.directionLimit
-    ?? (typeof assistant?.direction_limit === "number" && assistant.direction_limit > 0
-      ? assistant.direction_limit
-      : DEFAULT_DIRECTION_LIMIT);
+  const directions = useMemo(
+    () => props.directions ?? resolveActiveDirections(tree, assistant),
+    [props.directions, tree, assistant],
+  );
+  const directionLimit = props.directionLimit ?? resolveDirectionLimit(assistant);
   const pinnedIds = useMemo(
     () => props.pinnedIds ?? conversationPinIds(assistant),
     [props.pinnedIds, assistant],

@@ -243,3 +243,102 @@ func TestDirectionBadgeDefaultsHiddenAndAdoptsPerScope(t *testing.T) {
 		t.Fatalf("%s after regular-only adoption = %v, want %v", compact, got, wantBefore)
 	}
 }
+
+func TestCreateDirectionDefaultsHiddenWebOnlyAndAdoptsPerScope(t *testing.T) {
+	const (
+		hub                                             = "example-hub"
+		conversations assistantwire.UIPlacementRegionID = "core/navigation.sidebar-conversations"
+		createDir     assistantwire.UIPlacementID       = "core/navigation.conversation-create-direction"
+		regular       assistantwire.UIPlacementScope    = "web:regular"
+		compact       assistantwire.UIPlacementScope    = "web:compact"
+	)
+
+	// 1. Fresh install initializes conversation-create-direction as hidden on Web scopes and omits it from native scopes.
+	freshStore := &platformtest.MemStore{}
+	freshMux := http.NewServeMux()
+	Routes(muxBinder(freshMux), "carrier", func() Store { return freshStore }, nil, nil)
+	fresh := response[assistantwire.UIPlacementState](t,
+		uiPlacementRequest(freshMux, http.MethodGet, assistantwire.UIPlacementsPath, hub, "full", nil), http.StatusOK)
+	for _, scope := range []assistantwire.UIPlacementScope{regular, compact} {
+		got := placementsOn(fresh.Effective, scope, conversations, "web")
+		if !slices.Contains(got, createDir.String()+"=hidden") {
+			t.Fatalf("%s fresh install placements = %v, want %s=hidden", scope, got, createDir)
+		}
+	}
+	for _, scope := range []assistantwire.UIPlacementScope{
+		"android:compact", "android:regular", "harmony:compact", "harmony:regular",
+		"ios:compact", "ios:regular", "macos:regular",
+	} {
+		host, _, _ := strings.Cut(scope.String(), ":")
+		got := placementsOn(fresh.Effective, scope, conversations, host)
+		if slices.Contains(got, createDir.String()+"=hidden") || slices.Contains(got, createDir.String()+"=pinned") {
+			t.Fatalf("%s native scope unexpectedly includes %s: %v", scope, createDir, got)
+		}
+	}
+
+	// 2. Upgraded Hub with an existing accepted layout omits conversation-create-direction until adopted.
+	owner := assistantwire.UIPlacementOwnerRef{Kind: assistantwire.UIPlacementOwnerKindHubPublic, HubScope: hub, ManagerID: "carrier"}
+	accepted := assistantwire.UIPlacementLayout{
+		Owner:    owner,
+		Revision: "accepted-before-create-direction",
+		Baseline: []assistantwire.UIPlacementBucket{{
+			Scope: "global", RegionID: conversations, Limit: new(5),
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/navigation.conversation-pinned-section", pinned),
+				web("core/navigation.conversation-recent-section", pinned),
+			},
+		}},
+	}
+	store := &platformtest.MemStore{}
+	key, original := settingKey(owner), encode(t, accepted)
+	store.SetRaw(key, original)
+	mux := http.NewServeMux()
+	Routes(muxBinder(mux), "carrier", func() Store { return store }, func(context.Context, assistantwire.UIPlacementInvalidation) {}, nil)
+	get := func() assistantwire.UIPlacementState {
+		t.Helper()
+		return response[assistantwire.UIPlacementState](t,
+			uiPlacementRequest(mux, http.MethodGet, assistantwire.UIPlacementsPath, hub, "full", nil), http.StatusOK)
+	}
+
+	before := get()
+	if raw, _ := store.Raw(key); !bytes.Equal(raw, original) {
+		t.Fatal("adding conversation-create-direction recommendation rewrote the accepted layout")
+	}
+	wantBefore := []string{"core/navigation.conversation-pinned-section=pinned", "core/navigation.conversation-recent-section=pinned"}
+	for _, scope := range []assistantwire.UIPlacementScope{regular, compact} {
+		if got := placementsOn(before.Effective, scope, conversations, "web"); !slices.Equal(got, wantBefore) {
+			t.Fatalf("%s before adoption = %v, want %v", scope, got, wantBefore)
+		}
+	}
+
+	// 3. Explicit adoption + pin on web:regular enables create-direction there while leaving web:compact untouched.
+	target := assistantwire.UIPlacementTarget{Scope: regular, RegionID: conversations, ID: createDir}
+	patch := assistantwire.UIPlacementPatch{
+		Owner:    owner,
+		Revision: before.Layout.Revision,
+		Operations: []assistantwire.UIPlacementOp{
+			{
+				Op:                   assistantwire.UIPlacementOpAdoptRecommendation,
+				Revision:             before.Layout.Revision,
+				RecommendationDigest: before.Recommendation.Digest,
+				Confirmed:            []assistantwire.UIPlacementConfirmation{{Target: target, Leaf: assistantwire.UIPlacementLeafBinding}},
+			},
+			{
+				Op:         assistantwire.UIPlacementOpSetVisibility,
+				Target:     &target,
+				Visibility: pinned,
+			},
+		},
+	}
+	response[assistantwire.UIPlacementReceipt](t,
+		uiPlacementRequest(mux, http.MethodPatch, assistantwire.UIPlacementsPath, hub, "full", encode(t, patch)), http.StatusOK)
+
+	after := get()
+	wantRegularAfter := append(slices.Clone(wantBefore), createDir.String()+"=pinned")
+	if got := placementsOn(after.Effective, regular, conversations, "web"); !slices.Equal(got, wantRegularAfter) {
+		t.Fatalf("%s after adoption+pin = %v, want %v", regular, got, wantRegularAfter)
+	}
+	if got := placementsOn(after.Effective, compact, conversations, "web"); !slices.Equal(got, wantBefore) {
+		t.Fatalf("%s after regular-only adoption = %v, want %v", compact, got, wantBefore)
+	}
+}
