@@ -8,6 +8,57 @@ import type { WaitReason } from "./state-labels";
 import type { Todo, TodoStatus } from "./todos";
 
 const DAY_MS = 86_400_000;
+export const DISMISSED_RECAP_FAILURES_KEY = "persona.overview.dismissed_recap_failures.v1";
+const DISMISSED_RECAP_TTL_MS = 7 * DAY_MS;
+const DISMISSED_RECAP_MAX = 100;
+
+/** Epoch milliseconds for a valid hub timestamp, or undefined for empty, unparsable, or Go's zero time. */
+function validTimeMs(iso?: string | null): number | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return undefined;
+  return new Date(ms).getUTCFullYear() < 2000 ? undefined : ms;
+}
+
+/** Prune expired entries and cap size to the newest DISMISSED_RECAP_MAX keys. */
+function pruneDismissed(entries: Record<string, number>, now: number): Record<string, number> {
+  const cutoff = now - DISMISSED_RECAP_TTL_MS;
+  const kept = Object.entries(entries)
+    .filter(([key, at]) => Boolean(key) && typeof at === "number" && Number.isFinite(at) && at >= cutoff)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, DISMISSED_RECAP_MAX);
+  return Object.fromEntries(kept);
+}
+
+/** Read locally dismissed overview failure keys from localStorage, pruning expired or malformed entries. */
+export function readDismissedRecapFailures(now = Date.now(), storageKey = DISMISSED_RECAP_FAILURES_KEY): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return pruneDismissed(parsed as Record<string, number>, now);
+  } catch {
+    return {};
+  }
+}
+
+/** Record one overview failure key as dismissed in this browser, keeping storage bounded and TTL-pruned. */
+export function dismissRecapFailure(
+  current: Readonly<Record<string, number>>,
+  key: string,
+  now = Date.now(),
+  storageKey = DISMISSED_RECAP_FAILURES_KEY,
+): Record<string, number> {
+  if (!key) return { ...current };
+  const next = pruneDismissed({ ...current, [key]: now }, now);
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(next));
+  } catch {
+    // Private browsing or quota errors still dismiss in the current view.
+  }
+  return next;
+}
 
 /** The conversations the briefing routines (`facts`: the morning and evening ones) write their `brief` into, the one
  *  that ran last first: the routine's own chat, or the chat it posts into. */
@@ -32,24 +83,59 @@ export function latestBrief(feeds: readonly (readonly FeedItem[] | undefined)[],
   return best?.body as BriefBody | undefined;
 }
 
-/** `stopped`: a routine run that did not go through while that routine is switched off now. It stays in the list as
- *  history but is not something to see to, so the page neither counts nor colours it as a failure. */
-export type RecapRow = { key: string; ok: boolean; title: string; at?: string; why?: string; stopped?: boolean };
+/** `stopped`: a routine run that did not go through while that routine is switched off now.
+ *  `recovered`: a routine run that did not go through, followed by a later successful run of that routine.
+ *  `dismissed`: a failure the owner dismissed in this browser.
+ *  Each stays in the list as history but is not something to see to now, so the page neither counts nor colours it as a failure. */
+export type RecapRow = { key: string; ok: boolean; title: string; at?: string; why?: string; stopped?: boolean; recovered?: boolean; dismissed?: boolean };
+
+export type RecapRoutine = Pick<Task, "id" | "enabled" | "last_status" | "last_phase" | "last_run" | "last_phase_at">;
+
+/** Whether a recap row is an active failure that still needs attention in the headline and timeline. */
+export function isActiveRecapFailure(row: Pick<RecapRow, "ok" | "stopped" | "recovered" | "dismissed">): boolean {
+  return !row.ok && !row.stopped && !row.recovered && !row.dismissed;
+}
+
+/** Timestamp of the routine's latest resolved successful run, or undefined if unresolved, failed, skipped, or missing. */
+function routineSucceededAt(routine: RecapRoutine): number | undefined {
+  const succeeded = routine.last_phase ? routine.last_phase === "succeeded" : routine.last_status === "ok";
+  if (!succeeded) return undefined;
+  return validTimeMs(routine.last_run) ?? validTimeMs(routine.last_phase_at);
+}
 
 /** Since yesterday, newest first: the to-dos the brief says were done and what did not go through (a routine, a task's
  *  start). Without a brief, the Today card's: what was done (no times there) and what failed. `routines`, when read,
- *  marks the failed runs of routines that are off now as `stopped`. */
-export function recapRows(brief: BriefBody | undefined, today: TodayBody | undefined, routines: readonly Pick<Task, "id" | "enabled">[] = []): RecapRow[] {
-  const off = new Set(routines.filter((r) => r.enabled === false).map((r) => r.id));
+ *  marks failed runs of disabled routines as `stopped` and routines whose latest resolved run succeeded after the
+ *  failure as `recovered`; `dismissed` marks locally dismissed failure keys as `dismissed`. */
+export function recapRows(
+  brief: BriefBody | undefined,
+  today: TodayBody | undefined,
+  routines: readonly RecapRoutine[] = [],
+  dismissed?: ReadonlySet<string>,
+): RecapRow[] {
+  const byId = new Map(routines.map((r) => [r.id, r]));
   const done: RecapRow[] = brief ? brief.done.map((x) => ({ key: `done:${x.id}`, ok: true, title: x.title, at: x.at })) : (today?.done ?? []).map((x) => ({ key: `done:${x.id}`, ok: true, title: x.title }));
-  const failed: RecapRow[] = (brief?.failed ?? today?.failed ?? []).map((x) => ({
-    key: `failed:${x.kind}:${x.id}:${x.at}`,
-    ok: false,
-    title: x.title,
-    at: x.at,
-    why: x.why?.trim() || undefined,
-    ...(x.kind === "routine" && off.has(x.id) ? { stopped: true } : {}),
-  }));
+  const seenFailed = new Set<string>();
+  const failed: RecapRow[] = [];
+  for (const x of brief?.failed ?? today?.failed ?? []) {
+    const key = `failed:${x.kind}:${x.id}:${x.at}`;
+    if (seenFailed.has(key)) continue;
+    seenFailed.add(key);
+    const routine = x.kind === "routine" ? byId.get(x.id) : undefined;
+    const stopped = routine?.enabled === false;
+    const failedMs = validTimeMs(x.at);
+    const okMs = !stopped && routine ? routineSucceededAt(routine) : undefined;
+    const recovered = !stopped && okMs !== undefined && failedMs !== undefined && okMs > failedMs;
+    const isDismissed = !stopped && !recovered && Boolean(dismissed?.has(key));
+    failed.push({
+      key,
+      ok: false,
+      title: x.title,
+      at: x.at,
+      why: x.why?.trim() || undefined,
+      ...(stopped ? { stopped: true } : recovered ? { recovered: true } : isDismissed ? { dismissed: true } : {}),
+    });
+  }
   return [...done, ...failed].sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));
 }
 

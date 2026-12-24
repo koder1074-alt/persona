@@ -1,6 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BriefBody, FeedItem, TodayBody } from "./feed";
-import { agendaRows, briefConversations, dueOf, followRows, latestBrief, recapDay, recapRows } from "./morning";
+import {
+  agendaRows,
+  briefConversations,
+  DISMISSED_RECAP_FAILURES_KEY,
+  dismissRecapFailure,
+  dueOf,
+  followRows,
+  isActiveRecapFailure,
+  latestBrief,
+  readDismissedRecapFailures,
+  recapDay,
+  recapRows,
+} from "./morning";
 import type { Task } from "./routines";
 import type { Todo, TodoStatus } from "./todos";
 
@@ -68,6 +80,116 @@ describe("recapRows with routines", () => {
   it("marks nothing stopped before the routines are read", () => {
     const rows = recapRows(brief({ failed: [{ kind: "routine", id: "morning", title: "Morning briefing", at: iso(1, 7) }] }), undefined);
     expect(rows[0]?.stopped).toBeUndefined();
+    expect(rows[0]?.recovered).toBeUndefined();
+  });
+
+  it("converges a routine failure to recovered when the routine later succeeded", () => {
+    const failed = [
+      { kind: "routine" as const, id: "patrol", title: "Patrol", at: iso(1, 6, 30), why: "503" },
+      { kind: "routine" as const, id: "patrol", title: "Patrol", at: iso(1, 7, 0), why: "503" },
+      { kind: "routine" as const, id: "legacy", title: "Legacy hub routine", at: iso(1, 7, 0) },
+      { kind: "routine" as const, id: "still-bad", title: "Still failing", at: iso(1, 7, 0) },
+      { kind: "routine" as const, id: "in-flight", title: "Currently running", at: iso(1, 7, 0) },
+      { kind: "routine" as const, id: "older-ok", title: "Succeeded earlier only", at: iso(1, 7, 0) },
+      { kind: "routine" as const, id: "same-ts", title: "Same timestamp", at: iso(1, 7, 0) },
+      { kind: "routine" as const, id: "off-but-ok", title: "Off after recovery", at: iso(1, 7, 0) },
+      { kind: "task" as const, id: "patrol", title: "Task sharing id", at: iso(1, 6, 30) },
+    ];
+    const routines = [
+      task({ id: "patrol", enabled: true, last_status: "ok", last_phase: "succeeded", last_run: iso(1, 7, 30) }),
+      task({ id: "legacy", enabled: true, last_status: "ok", last_run: iso(1, 7, 15) }),
+      task({ id: "still-bad", enabled: true, last_status: "failed", last_phase: "failed", last_run: iso(1, 8, 0) }),
+      task({ id: "in-flight", enabled: true, last_status: "ok", last_phase: "running", last_phase_at: iso(1, 8, 0), last_run: iso(1, 8, 0) }),
+      task({ id: "older-ok", enabled: true, last_status: "ok", last_phase: "succeeded", last_run: iso(1, 6, 0) }),
+      task({ id: "same-ts", enabled: true, last_status: "ok", last_phase: "succeeded", last_run: iso(1, 7, 0) }),
+      task({ id: "off-but-ok", enabled: false, last_status: "ok", last_phase: "succeeded", last_run: iso(1, 8, 0) }),
+    ];
+    const rows = recapRows(brief({ failed }), undefined, routines);
+    const byKey = Object.fromEntries(rows.map((r) => [r.key, r]));
+    expect(byKey[`failed:routine:patrol:${iso(1, 6, 30)}`]?.recovered).toBe(true);
+    expect(byKey[`failed:routine:patrol:${iso(1, 7, 0)}`]?.recovered).toBe(true);
+    expect(byKey[`failed:routine:legacy:${iso(1, 7, 0)}`]?.recovered).toBe(true);
+    expect(byKey[`failed:routine:still-bad:${iso(1, 7, 0)}`]?.recovered).toBeUndefined();
+    expect(byKey[`failed:routine:in-flight:${iso(1, 7, 0)}`]?.recovered).toBeUndefined();
+    expect(byKey[`failed:routine:older-ok:${iso(1, 7, 0)}`]?.recovered).toBeUndefined();
+    expect(byKey[`failed:routine:same-ts:${iso(1, 7, 0)}`]?.recovered).toBeUndefined();
+    expect(byKey[`failed:routine:off-but-ok:${iso(1, 7, 0)}`]?.stopped).toBe(true);
+    expect(byKey[`failed:routine:off-but-ok:${iso(1, 7, 0)}`]?.recovered).toBeUndefined();
+    expect(byKey[`failed:task:patrol:${iso(1, 6, 30)}`]?.recovered).toBeUndefined();
+    expect(rows.filter(isActiveRecapFailure).map((r) => r.title)).toEqual([
+      "Still failing",
+      "Currently running",
+      "Succeeded earlier only",
+      "Same timestamp",
+      "Task sharing id",
+    ]);
+  });
+
+  it("ignores Go zero or invalid timestamps and deduplicates identical failure keys", () => {
+    const failed = [
+      { kind: "routine" as const, id: "zero", title: "Zero time", at: iso(1, 7, 0) },
+      { kind: "routine" as const, id: "zero", title: "Zero time", at: iso(1, 7, 0) },
+      { kind: "routine" as const, id: "bad-at", title: "Bad failed time", at: "not-a-date" },
+    ];
+    const rows = recapRows(brief({ failed }), undefined, [
+      task({ id: "zero", enabled: true, last_status: "ok", last_run: "0001-01-01T00:00:00Z" }),
+      task({ id: "bad-at", enabled: true, last_status: "ok", last_run: iso(1, 8, 0) }),
+    ]);
+    expect(rows).toHaveLength(2);
+    expect(rows.every(isActiveRecapFailure)).toBe(true);
+  });
+
+  it("marks locally dismissed failure keys without suppressing a newer failure of the same routine", () => {
+    const oldAt = iso(1, 6, 0);
+    const newAt = iso(1, 8, 0);
+    const failed = [
+      { kind: "routine" as const, id: "patrol", title: "Patrol", at: oldAt },
+      { kind: "routine" as const, id: "patrol", title: "Patrol", at: newAt },
+      { kind: "task" as const, id: "deploy", title: "Deploy", at: oldAt },
+    ];
+    const dismissed = new Set([`failed:routine:patrol:${oldAt}`, `failed:task:deploy:${oldAt}`]);
+    const rows = recapRows(brief({ failed }), undefined, [], dismissed);
+    expect(rows.map((r) => [r.key, Boolean(r.dismissed), isActiveRecapFailure(r)])).toEqual([
+      [`failed:routine:patrol:${newAt}`, false, true],
+      [`failed:routine:patrol:${oldAt}`, true, false],
+      [`failed:task:deploy:${oldAt}`, true, false],
+    ]);
+  });
+});
+
+describe("dismissed recap failure storage", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("persists dismissed keys, prunes entries older than 7 days, caps size, and handles storage failures", () => {
+    const bag = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => bag.get(k) ?? null,
+      setItem: (k: string, v: string) => { bag.set(k, v); },
+      removeItem: (k: string) => { bag.delete(k); },
+    });
+    const t0 = now.getTime();
+    const expired = t0 - 8 * 86_400_000;
+    bag.set(DISMISSED_RECAP_FAILURES_KEY, JSON.stringify({ old: expired, kept: t0 - 1000, bad: "nope" }));
+    expect(readDismissedRecapFailures(t0)).toEqual({ kept: t0 - 1000 });
+
+    let state = readDismissedRecapFailures(t0);
+    for (let i = 0; i < 120; i++) state = dismissRecapFailure(state, `k${i}`, t0 + i);
+    expect(Object.keys(state)).toHaveLength(100);
+    expect(state.k119).toBe(t0 + 119);
+    expect(state.k0).toBeUndefined();
+    expect(readDismissedRecapFailures(t0 + 120)).toEqual(state);
+
+    bag.set(DISMISSED_RECAP_FAILURES_KEY, "{broken");
+    expect(readDismissedRecapFailures(t0)).toEqual({});
+
+    vi.stubGlobal("localStorage", {
+      getItem: () => { throw new Error("blocked"); },
+      setItem: () => { throw new Error("quota"); },
+    });
+    expect(readDismissedRecapFailures(t0)).toEqual({});
+    expect(dismissRecapFailure({}, "k", t0)).toEqual({ k: t0 });
   });
 });
 

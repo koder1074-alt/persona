@@ -4,7 +4,7 @@
 import { Fragment } from "react";
 import { runStatusWord } from "../../lib/routines";
 import { formatDate, t } from "../../i18n";
-import { recapDay, type AgendaRow, type FollowRow, type RecapRow } from "../../lib/morning";
+import { isActiveRecapFailure, recapDay, type AgendaRow, type FollowRow, type RecapRow } from "../../lib/morning";
 import type { Todo } from "../../lib/todos";
 import { href, onLinkClick, type Route } from "../../lib/router";
 import { showOnlyTodos } from "../../lib/todo-only";
@@ -19,7 +19,7 @@ function Line({ to, className, children, before }: { to: Route; className?: stri
 }
 
 /** Since yesterday, newest first: a time, a tick or a cross on a thread, the title and why one failed. */
-export function Yesterday({ rows, fromBrief, now = new Date() }: { rows: RecapRow[]; fromBrief: boolean; now?: Date }) {
+export function Yesterday({ rows, fromBrief, now = new Date(), onDismiss }: { rows: RecapRow[]; fromBrief: boolean; now?: Date; onDismiss?: (key: string) => void }) {
   return (
     <section>
       <Rule title={t("overview-morning.yesterday")} link={fromBrief ? { to: { name: "routines" }, label: t("overview-morning.from_brief") } : undefined} />
@@ -28,12 +28,26 @@ export function Yesterday({ rows, fromBrief, now = new Date() }: { rows: RecapRo
           {rows.map((r, i) => {
             const last = i === rows.length - 1;
             const to: Route = r.ok ? { name: "todos", id: r.key.slice("done:".length) } : r.key.startsWith("failed:routine:") ? { name: "routines" } : { name: "todos" };
-            const failed = !r.ok && !r.stopped;
+            const failed = isActiveRecapFailure(r);
             // the list spans two days: each row says which, in the same time zone its clock is read in
             const day = recapDay(r.at, now);
             const dayWord = day === "today" ? t("overview-morning.recap_today") : day === "yesterday" ? t("overview-morning.recap_yesterday") : day === "earlier" && r.at ? formatDate(r.at, { month: "short", day: "numeric" }) : "";
+            const note = r.stopped
+              ? t("overview-morning.recap_routine_off")
+              : r.recovered
+                ? t("overview-morning.recap_routine_recovered")
+                : r.dismissed
+                  ? t("overview-morning.recap_dismissed")
+                  : "";
             return (
-              <li key={r.key} className="flex gap-2" data-recap-row={r.key} data-recap-stopped={r.stopped || undefined}>
+              <li
+                key={r.key}
+                className="flex gap-2"
+                data-recap-row={r.key}
+                data-recap-stopped={r.stopped || undefined}
+                data-recap-recovered={r.recovered || undefined}
+                data-recap-dismissed={r.dismissed || undefined}
+              >
                 <span className="w-12 shrink-0 pt-0.5 font-mono text-label text-ink-3 tabular-nums">
                   {dayWord && <span data-recap-day={day} className="block font-sans text-submeta leading-tight">{dayWord}</span>}
                   {clock(r.at)}
@@ -43,9 +57,21 @@ export function Yesterday({ rows, fromBrief, now = new Date() }: { rows: RecapRo
                   {!last && <span className="mt-1 w-px flex-1 bg-line" />}
                 </span>
                 <div className={cx("min-w-0 flex-1", !last && "pb-4")}>
-                  <Line to={to} className={cx("block truncate text-card-title font-semibold", r.ok ? "text-ink" : failed ? "text-red" : "text-ink-2")}>{r.title}</Line>
+                  <div className="flex items-start gap-2">
+                    <Line to={to} className={cx("block min-w-0 flex-1 truncate text-card-title font-semibold", r.ok ? "text-ink" : failed ? "text-red" : "text-ink-2")}>{r.title}</Line>
+                    {failed && onDismiss && (
+                      <button
+                        type="button"
+                        onClick={() => onDismiss(r.key)}
+                        aria-label={t("overview-morning.recap_dismiss_aria", { title: r.title })}
+                        className="shrink-0 rounded-control px-1.5 py-0.5 text-label text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                      >
+                        {t("overview-morning.recap_dismiss")}
+                      </button>
+                    )}
+                  </div>
                   {r.why && <p className="mt-0.5 truncate text-meta text-ink-2">{r.why}</p>}
-                  {r.stopped && <p className="mt-0.5 text-meta text-ink-3">{t("overview-morning.recap_routine_off")}</p>}
+                  {note && <p className="mt-0.5 text-meta text-ink-3">{note}</p>}
                 </div>
               </li>
             );

@@ -109,5 +109,9 @@
   "recap_today": "Today",
   "recap_yesterday": "Yesterday",
   "recap_routine_off": "This routine is off now; kept here as history.",
+  "recap_routine_recovered": "Ran successfully later; kept here as history.",
+  "recap_dismiss": "Dismiss",
+  "recap_dismiss_aria": "Dismiss {title}",
+  "recap_dismissed": "Dismissed; kept here as history.",
   "act_now": "Needs your action now"
 }

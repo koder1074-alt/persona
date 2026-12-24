@@ -11,6 +11,7 @@ import { api } from "../lib/api";
 import { classifyConnection } from "../lib/connection-failure";
 import { scoped, useScope, useScopedInteractions, useScopedMachines } from "../lib/current-assistant";
 import { loadFeed, loadToday, useFeed, type TodayBody } from "../lib/feed";
+import { feedCacheScope, scopedKey } from "../lib/feed-cache";
 import { homeKey } from "../lib/folded-rows";
 import { agentKey } from "../lib/pins";
 import * as projection from "./overview/overview-actions";
@@ -19,7 +20,17 @@ import { useDirectionOutlineLab } from "../lib/labs";
 import { lazyPage } from "../lib/lazy-page";
 import { disconnectExpected } from "../lib/machine-connection-state";
 import { stampedHeaders, chosenManager } from "../lib/manager-choice";
-import { agendaRows, briefConversations, followRows, latestBrief, recapRows } from "../lib/morning";
+import {
+  agendaRows,
+  briefConversations,
+  DISMISSED_RECAP_FAILURES_KEY,
+  dismissRecapFailure,
+  followRows,
+  isActiveRecapFailure,
+  latestBrief,
+  readDismissedRecapFailures,
+  recapRows,
+} from "../lib/morning";
 import { href, onLinkClick } from "../lib/router";
 import type { Task } from "../lib/routines";
 import { useScrollMemory } from "../lib/scroll-memory";
@@ -112,7 +123,18 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
       !handled.has(todo.id) && !todo.view?.asks?.some((a) => a.interaction && pending.has(a.interaction)) &&
       !todo.agents?.some((a) => !a.released_at && waiting.has(agentKey(a))));
   }, [todos, taskSessions, taskRows, cards, dialogs, current, recheck]);
-  const recap = useMemo(() => recapRows(brief, today, routines ?? []), [brief, today, routines]);
+  const dismissStorageKey = scopedKey(feedCacheScope(), "overview.dismissed_recap_failures") ?? DISMISSED_RECAP_FAILURES_KEY;
+  const [dismissed, setDismissed] = useState<Record<string, number>>(() => readDismissedRecapFailures(nowMs, dismissStorageKey));
+  const prevDismissKey = useRef(dismissStorageKey);
+  useEffect(() => {
+    if (prevDismissKey.current === dismissStorageKey) return;
+    prevDismissKey.current = dismissStorageKey;
+    setDismissed(readDismissedRecapFailures(Date.now(), dismissStorageKey));
+  }, [dismissStorageKey]);
+  const dismissedSet = useMemo(() => new Set(Object.keys(dismissed)), [dismissed]);
+  const handleDismiss = (key: string) => setDismissed((cur) => dismissRecapFailure(cur, key, Date.now(), dismissStorageKey));
+
+  const recap = useMemo(() => recapRows(brief, today, routines ?? [], dismissedSet), [brief, today, routines, dismissedSet]);
   const follow = useMemo(() => followRows(tasks, now), [tasks, todayDate]); // eslint-disable-line react-hooks/exhaustive-deps -- by the day
   const agenda = agendaRows(today, todos, routines ?? [], now);
 
@@ -128,8 +150,8 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   );
 
   const done = recap.filter((r) => r.ok).length;
-  // a switched-off routine's failure stays in the list as history but is not one to see to now
-  const failed = recap.filter((r) => !r.ok && !r.stopped).length;
+  // switched-off, later-recovered, or dismissed failures stay in the list as history, not ones to see to now
+  const failed = recap.filter(isActiveRecapFailure).length;
   const meetings = agenda.filter((r) => r.kind === "meeting").length;
   const pressing = failed > 0 || needs > 0 || follow.rows.some((r) => r.due === "today" || r.due === "overdue");
   // the page's light takes the colour of what matters most this morning: something to see to, else all calm
@@ -185,7 +207,7 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                   <DecisionRevalidationGroup todos={recheck} interactions={interactions} />
                 </Suspense>
               )}
-              <div {...target("yesterday")}><Yesterday rows={recap} fromBrief={Boolean(brief)} now={now} /></div>
+              <div {...target("yesterday")}><Yesterday rows={recap} fromBrief={Boolean(brief)} now={now} onDismiss={handleDismiss} /></div>
               {!directionOutlineOn && (
                 <div {...target("follow")}>
                   <Suspense fallback={<Loading />}>
