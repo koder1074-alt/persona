@@ -1,5 +1,11 @@
 # larkx changelog
 
+## 0.9.5 - 2026-12-24
+
+- Surface the signed-in user's own emoji reactions (`my_reactions=...`) in the leading metadata header of `larkx_messages` and `larkx_context` lines while leaving messages without reactions unchanged and exposing no other participant identities.
+- Reuse the local SQLite `reactions` cache and refresh stale or missing entries when signed in under the existing `REACTION_LOOKUP_MOST` cap, freshness intervals, error classification, backoff/cooldown, and log coalescing, degrading gracefully when offline or when upstream lookups fail.
+- Update `larkx_messages`/`larkx_context` tool descriptions and `assistant/instructions.md` to document owner reaction display and `larkx_message_emotions` for aggregate counts or older messages.
+
 ## 0.9.4 - 2026-12-24
 
 - Add `fail_closed` (default `false`) and an optional one-line `fail_closed_text` to a route's `outbound_hook`. With `fail_closed`, a hook that times out, exits nonzero, writes more than 64 KiB, answers invalid or empty output, fails the trust checks, was loaded from a `routes.json` that could not be reloaded, is no longer private, or changed while sending, or meets an unknown chat kind no longer lets the original reply out: the reply becomes `fail_closed_text` (plain, without the suffix) or is suppressed. An unsendable native post or image takes the same path unless `fallback_to_inner` applies. Without the option nothing changes.

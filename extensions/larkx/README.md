@@ -136,7 +136,7 @@ The hook runs on a channel RPC worker after claiming the ref. `channel.send` han
 
 ## Send real mentions
 
-The read-only `larkx_history` tool pages through a known chat by position. Follow its exclusive `before` cursor until zero, even across gaps. Backfilled messages support media, replies and reactions without generating archive events or inbox items. `larkx_message_emotions` accepts `include_mine` for the signed-in user's own keys. No participant list is returned. The gated action `larkx_react` sets or clears one reaction and verifies it by reading membership back.
+The read-only `larkx_history` tool pages through a known chat by position. Follow its exclusive `before` cursor until zero, even across gaps. Backfilled messages support media, replies and reactions without generating archive events or inbox items. `larkx_messages` and `larkx_context` include the signed-in user's own reaction keys (`my_reactions=...`) in each message's leading metadata header when present (reusing the local reaction cache and bounded online refresh with no participant identities). `larkx_message_emotions` accepts `include_mine` for the signed-in user's own keys and aggregate counts. No participant list is returned. The gated action `larkx_react` sets or clears one reaction and verifies it by reading membership back.
 
 With user consent, a host can call the `larkx_mark_read` action with `chat` and `message_id` to mark the chat read through an incoming message. Other participants may see the receipt. The connector derives the position from its local copy and rejects unknown or cross-chat targets, outgoing messages, system messages and topic replies. Reuse the same `request_id` for retries. Receiving messages, polling and reading history never trigger this action.
 
