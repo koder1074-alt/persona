@@ -4,24 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
 )
-
-func ownerCancellationCard(d db.TodoDecisionRow) bool {
-	if d.Source != db.DecisionCard || d.SourceMessage == "" {
-		return false
-	}
-	if d.SourceMachine != "" || d.SourceSession != "" {
-		return d.SourceMachine != "" && d.SourceSession != ""
-	}
-	asked, err := time.Parse(timeKeyLayout, strings.TrimPrefix(d.AskID, askDecisionPrefix))
-	return err == nil && d.SourceMessage == d.AskID && d.AskID == decisionReceiptKey(asked)
-}
 
 // ownerCancellationDecision verifies an existing owner answer. The supervisor
 // supplies the exact decision it interprets as cancelling this follow-up; notes
@@ -34,78 +22,77 @@ func (s *Service) ownerCancellationDecision(ctx context.Context, t Todo, id stri
 	if err != nil {
 		return db.TodoDecisionRow{}, err
 	}
-	for _, d := range rows {
-		d.CreatedAt = d.CreatedAt.UTC()
-		if d.ID != id || d.TodoID != t.ID || d.SupersededBy != "" || strings.TrimSpace(d.Choice) == "" ||
-			d.CreatedAt.Before(t.CreatedAt.Truncate(time.Microsecond)) || t.ReopenedAt != nil && d.CreatedAt.Before(t.ReopenedAt.Truncate(time.Microsecond)) {
-			continue
-		}
-		if ownerCancellationCard(d) {
-			return d, nil
-		}
-		if d.Source == db.DecisionManual && d.SourceMachine != "" && d.SourceSession != "" {
-			// Only an owner decision can replace owner intent; Agent notes
-			// cannot manufacture consent or revoke the owner's recorded choice.
-			latest := ""
-			for i := len(rows) - 1; i >= 0; i-- {
-				if rows[i].Source == db.DecisionManual || rows[i].Source == db.DecisionCard || rows[i].Source == db.DecisionThread {
-					latest = rows[i].ID
-					break
-				}
+	if d, ok := taskapp.FindOwnerCancellationDecision(rows, t.ID, id, askDecisionPrefix, timeKeyLayout, t.CreatedAt, t.ReopenedAt,
+		func(d db.TodoDecisionRow) bool { return s.verifiedChatCancellation(ctx, t, d) },
+		func(d db.TodoDecisionRow) bool {
+			ask, ok := s.askCopy(t.ID)
+			chosen := ask.Chosen
+			if chosen == "" && ask.Response == "" && ask.TextDelivery == "" {
+				chosen = ask.Recommend
 			}
-			if latest == d.ID && s.verifiedChatCancellation(ctx, t, d) {
-				return d, nil
-			}
-			continue
-		}
-		if d.Source != db.DecisionManual || d.SourceMachine != "" || d.SourceSession != "" {
-			continue
-		}
-		if strings.HasPrefix(d.SourceMessage, "inline-answer:") {
-			return d, nil
-		}
-		ask, ok := s.askCopy(t.ID)
-		chosen := ask.Chosen
-		// Taking the recommended option records AcceptedAt with an empty Chosen.
-		if chosen == "" && ask.Response == "" && ask.TextDelivery == "" {
-			chosen = ask.Recommend
-		}
-		if ok && decideAsk(&ask) && !ask.AcceptedAt.IsZero() && !ask.ByDefault && !ask.ByAssistant && !ask.BySupervisor && !ask.Superseded &&
-			chosen == d.Choice && ask.Reason == d.Question && !d.CreatedAt.Before(ask.AskedAt.Truncate(time.Microsecond)) && !acceptAskStale(&ask, t) {
-			return d, nil
-		}
+			return ok && decideAsk(&ask) && !ask.AcceptedAt.IsZero() && !ask.ByDefault && !ask.ByAssistant && !ask.BySupervisor && !ask.Superseded &&
+				chosen == d.Choice && ask.Reason == d.Question && !d.CreatedAt.Before(ask.AskedAt.Truncate(time.Microsecond)) && !acceptAskStale(&ask, t)
+		}); ok {
+		return d, nil
 	}
 	return db.TodoDecisionRow{}, errors.New("owner_cancel_decision_id needs a current owner answer on this follow-up; an agent note or an unverified manual entry is not an owner cancellation")
 }
 
 func (s *Service) ownerAbandonedFollowUp(ctx context.Context, target Todo, f recordedFinding) bool {
 	d, ok := f.OwnerAbandonments[target.ID]
-	if !ok || d.ID == "" || d.CreatedAt.Before(f.ReportedAt.Truncate(time.Microsecond)) {
-		return false
-	}
-	if target.ReopenedAt != nil && d.CreatedAt.Before(target.ReopenedAt.Truncate(time.Microsecond)) || s.todoDB() == nil {
+	if !ok || s.todoDB() == nil {
 		return false
 	}
 	rows, err := s.todoDB().ListTodoDecisions(ctx, target.ID, false)
-	if err != nil {
-		return false
-	}
-	if d.Source == db.DecisionManual && d.SourceMachine != "" && d.SourceSession != "" {
-		latest := ""
-		for i := len(rows) - 1; i >= 0; i-- {
-			if rows[i].Source == db.DecisionManual || rows[i].Source == db.DecisionCard || rows[i].Source == db.DecisionThread {
-				latest = rows[i].ID
-				break
+	return err == nil && taskapp.OwnerAbandonedDecisionActive(d, rows, f.ReportedAt, target.ReopenedAt)
+}
+
+// setDeletedFollowUpAbandonmentsLocked archives (mark=true) or clears (mark=false) verified
+// owner abandonment markers on each source parent while todos.writing and supervise.writeMu are held.
+func setDeletedFollowUpAbandonmentsLocked(ctx context.Context, s *Service, child Todo, mark bool, parents ...string) ([]string, error) {
+	if mark {
+		for _, r := range s.investigationReceivedFindings(child.ID) {
+			if s.ownerAbandonedFollowUp(ctx, child, r.Finding) && !slices.Contains(parents, r.ParentID) {
+				parents = append(parents, r.ParentID)
 			}
 		}
-		if latest != d.ID {
-			return false
+	}
+	var done []string
+	now := time.Now().UTC()
+	for _, pid := range parents {
+		_, changed, err := s.updateSupervisionGuardedLockedAt(ctx, pid, now, nil, func(v *Supervision) bool {
+			if v.Investigation == nil {
+				return false
+			}
+			var mutated bool
+			for i := range v.Investigation.Items {
+				f := &v.Investigation.Items[i]
+				if !slices.Contains(f.Disposition.followUpIDs(), child.ID) {
+					continue
+				}
+				if !mark {
+					if _, ok := f.DeletedAbandonments[child.ID]; ok {
+						delete(f.DeletedAbandonments, child.ID)
+						mutated = true
+					}
+				} else if s.ownerAbandonedFollowUp(ctx, child, *f) && f.DeletedAbandonments[child.ID] != f.OwnerAbandonments[child.ID].ID {
+					if f.DeletedAbandonments == nil {
+						f.DeletedAbandonments = map[string]string{}
+					}
+					f.DeletedAbandonments[child.ID] = f.OwnerAbandonments[child.ID].ID
+					mutated = true
+				}
+			}
+			return mutated
+		}, nil)
+		if err != nil {
+			return done, err
+		}
+		if changed {
+			done = append(done, pid)
 		}
 	}
-	return slices.ContainsFunc(rows, func(current db.TodoDecisionRow) bool {
-		current.CreatedAt = current.CreatedAt.UTC()
-		return reflect.DeepEqual(current, d) && current.SupersededBy == ""
-	})
+	return done, nil
 }
 
 // recordFollowUpAbandonment persists the owner's choice on each source finding
@@ -173,6 +160,7 @@ func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t 
 					f.OwnerAbandonments = make(map[string]db.TodoDecisionRow)
 				}
 				f.OwnerAbandonments[t.ID] = d
+				delete(f.DeletedAbandonments, t.ID)
 				changed = true
 				return true
 			}

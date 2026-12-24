@@ -703,29 +703,51 @@ func (s *Service) removeTodoCheckedOpts(ctx context.Context, id string, check fu
 		staleChecked, staleGone = s.probeConfirmedStaleWorkers(ctx, pre)
 	}
 	s.todos.writing.Lock()
+	var archivedParents []string
+	var archivedChild Todo
+	var lockedSupervise bool
+	unlockDelete := func() {
+		if lockedSupervise {
+			s.supervise.writeMu.Unlock()
+		}
+		s.todos.writing.Unlock()
+	}
 	if current, ok := s.todoNow(id); ok {
 		if check != nil {
 			if err := check(current); err != nil {
-				s.todos.writing.Unlock()
+				unlockDelete()
 				return err
 			}
 		}
-		err := s.receivedFindingsCloseError(current, nil)
-		if err == nil {
-			err = s.investigationParentDeleteError(current)
+		if current.Cancelled() && len(s.investigationReceivedFindings(current.ID)) > 0 {
+			s.supervise.writeMu.Lock()
+			lockedSupervise = true
 		}
-		if err == nil && current.Supervision != nil && current.Supervision.Investigation != nil &&
-			current.Supervision.Investigation.Version != 0 {
+		err := s.receivedFindingsTransitionError(ctx, current, nil, current.Cancelled())
+		if err == nil {
+			err = s.investigationParentDeleteError(ctx, current)
+		}
+		if err == nil && current.Supervision != nil && current.Supervision.Investigation != nil && current.Supervision.Investigation.Version != 0 {
 			err = s.investigationTransitionErrorWithProbe(ctx, current, current.Supervision, nil, staleChecked, staleGone)
 		}
+		if err == nil && lockedSupervise {
+			archivedChild = current
+			archivedParents, err = setDeletedFollowUpAbandonmentsLocked(ctx, s, current, true)
+			if err != nil {
+				_, _ = setDeletedFollowUpAbandonmentsLocked(context.WithoutCancel(ctx), s, current, false, archivedParents...)
+			}
+		}
 		if err != nil {
-			s.todos.writing.Unlock()
+			unlockDelete()
 			return err
 		}
 	}
 	if st := s.todoDB(); st != nil {
 		if err := st.DeleteTodo(ctx, id); err != nil {
-			s.todos.writing.Unlock()
+			if len(archivedParents) > 0 {
+				_, _ = setDeletedFollowUpAbandonmentsLocked(context.WithoutCancel(ctx), s, archivedChild, false, archivedParents...)
+			}
+			unlockDelete()
 			return err
 		}
 	}
@@ -749,6 +771,9 @@ func (s *Service) removeTodoCheckedOpts(ctx context.Context, id string, check fu
 		delete(s.todos.todos, id)
 	}
 	s.todos.mu.Unlock()
+	if lockedSupervise {
+		s.supervise.writeMu.Unlock()
+	}
 	// Remove the row before dropping its pipeline so an in-flight projection cannot refill the cache.
 	s.deleteRolePipeline(ctx, id)
 	s.todos.writing.Unlock()
