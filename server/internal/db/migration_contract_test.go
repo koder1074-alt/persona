@@ -316,6 +316,49 @@ func TestCheckMigrationSourcesGapRules(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("exact N-1-safe dispatch outbox CHECK is allowed", func(t *testing.T) {
+		violations := checkMigrationSourcesAgainst("manager", []MigrationSource{
+			{Name: oldName, SQL: `CREATE TABLE dispatch_wait_wake_outbox (
+				event_id text PRIMARY KEY, outcome text NOT NULL DEFAULT 'hit');`},
+			{Name: newName, SQL: `ALTER TABLE dispatch_wait_wake_outbox
+				ADD CONSTRAINT dispatch_wait_wake_outbox_outcome_check
+					CHECK (outcome IN ('hit')) NoT vAlId;`},
+		}, shippedOld)
+		if len(violations) != 0 {
+			t.Fatalf("expected exact N-1-safe CHECK to pass, got %+v", violations)
+		}
+	})
+
+	t.Run("N-1-safe dispatch outbox CHECK requires real NOT VALID", func(t *testing.T) {
+		for _, suffix := range []string{
+			"", "/* NOT VALID */", "-- NOT VALID", `"NOT VALID"`, `'NOT VALID'`, "NOT VALID_EXTRA",
+		} {
+			violations := checkMigrationSourcesAgainst("manager", []MigrationSource{
+				{Name: oldName, SQL: `CREATE TABLE dispatch_wait_wake_outbox (
+					event_id text PRIMARY KEY, outcome text NOT NULL DEFAULT 'hit');`},
+				{Name: newName, SQL: `ALTER TABLE dispatch_wait_wake_outbox
+					ADD CONSTRAINT dispatch_wait_wake_outbox_outcome_check
+					CHECK (outcome IN ('hit')) ` + suffix + `;`},
+			}, shippedOld)
+			if len(violations) != 1 || violations[0].Rule != "add_check_constraint" {
+				t.Errorf("suffix %q: expected add_check_constraint, got %+v", suffix, violations)
+			}
+		}
+	})
+
+	t.Run("broader dispatch outbox CHECK is still blocked", func(t *testing.T) {
+		violations := checkMigrationSourcesAgainst("manager", []MigrationSource{
+			{Name: oldName, SQL: `CREATE TABLE dispatch_wait_wake_outbox (
+				event_id text PRIMARY KEY, outcome text NOT NULL DEFAULT 'hit');`},
+			{Name: newName, SQL: `ALTER TABLE dispatch_wait_wake_outbox
+				ADD CONSTRAINT dispatch_wait_wake_outbox_outcome_check
+				CHECK (outcome IN ('hit', 'timeout')) NOT VALID;`},
+		}, shippedOld)
+		if len(violations) != 1 || violations[0].Rule != "add_check_constraint" {
+			t.Fatalf("expected add_check_constraint, got %+v", violations)
+		}
+	})
 }
 
 // TestGapRulesFollowShippedNotVersion: a migration the base does not have is gap-checked whatever its version, so an

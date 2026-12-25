@@ -22,6 +22,14 @@ a migration is gap-checked when the base ref does not have it, whatever its vers
 "Such a table" is one N-1 may already read. A table is exempt only in the file that creates it: a later migration that
 alters it is checked, because the creating migration may have shipped by then.
 
+A narrow, audited exception applies only when a new `CHECK ... IN (...)` has exactly the value set every N-1 writer
+can produce and the `ADD` action explicitly carries `NOT VALID` after the check expression. Comments and quoted text do
+not satisfy that requirement; without a real `NOT VALID`, even the exact value set fails `add_check_constraint` because
+PostgreSQL would scan the existing table while adding the constraint. The current exception is
+`dispatch_wait_wake_outbox.outcome IN ('hit')`: the outbox insert is reachable only after the open-to-hit CAS, and
+shipped N-1 releases write that same value. The Python and Go checkers keep the exception table exact, so adding
+another value, another column or another table still fails.
+
 **What "shipped" means.** The base is the tip of `CI_BASE_SHA` (else the default branch), not the merge-base: a PR from an
 older main is judged against the current main. Python takes the shipped set from the base's files. Go has no base at test
 time, so it reads `server/internal/db/migration_grandfathered.go`, a generated snapshot of every migration on main when it

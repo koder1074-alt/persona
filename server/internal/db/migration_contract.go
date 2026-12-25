@@ -42,6 +42,17 @@ var historicalContractAllowlist = map[string]bool{
 	"manager/20261130121000_todo_topology.sql": true,
 }
 
+// n1SafeCheckIns lists CHECK-IN constraints that cannot reject an N-1 writer because every
+// writer for the table/column has always used the sole allowed value. Keep this exact and
+// mirror scripts/ci/migration_contract_check.py.
+var n1SafeCheckIns = map[string]map[string]map[string]map[string]bool{
+	"manager": {
+		"dispatch_wait_wake_outbox": {
+			"outcome": {"hit": true},
+		},
+	},
+}
+
 const (
 	sqlTableNamePat = `((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\.(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)`
 	sqlIdentPat     = `("[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)`
@@ -58,6 +69,7 @@ var (
 	reInlineCheck    = lazyre.New(`(?i)\b(?:constraint\s+` + sqlIdentPat + `\s+)?check\s*\(`)
 	reCheckIn        = lazyre.New(`(?is)^\s*(?:\(\s*)*` + sqlIdentPat + `\s+in\s*\(([^)]*)\)\s*(?:\)\s*)*$`)
 	reStringLiteral  = lazyre.New(`'((?:[^']|'')*)'`)
+	reCheckNotValid  = lazyre.New(`(?i)\bnot\s+valid\b`)
 	reLeadingWord    = lazyre.New(`^([A-Za-z_]*)`)
 	rePlpgsqlWrap    = lazyre.New(`(?is)^(?:declare\b.*?\bbegin|begin|else|loop|end\s+if|end\s+loop|if\b.*?\bthen)\s+`)
 	reColDef         = lazyre.New(`(?s)^\s*` + sqlIdentPat + `\s+(.*)$`)
@@ -512,10 +524,15 @@ func (c *sqlContractChecker) checkFile(part, name, sqlText string, gap bool) []M
 			}
 			if m := reAddCheck.FindStringSubmatchIndex(action); m != nil {
 				replacedCheckIn := false
+				var parsed sqlCheckIn
+				notValid := false
 				op := m[1] - 1
 				cl := sqlMatchingParen(action, op)
 				if cl > op {
-					if parsed, ok := sqlParseCheckIn(action[op+1 : cl]); ok {
+					notValid = sqlHasNotValidClause(action[cl+1:])
+					var ok bool
+					parsed, ok = sqlParseCheckIn(action[op+1 : cl])
+					if ok {
 						cname := table.defaultCheckName(parsed.col)
 						if m[2] >= 0 && m[3] > m[2] {
 							cname = sqlIdent(action[m[2]:m[3]])
@@ -544,7 +561,19 @@ func (c *sqlContractChecker) checkFile(part, name, sqlText string, gap bool) []M
 						table.checkIns[cname] = parsed
 					}
 				}
-				if oldTable(tname) && !replacedCheckIn {
+				n1Safe := false
+				if notValid && len(parsed.values) > 0 {
+					if allowed, ok := n1SafeCheckIns[part][tname][parsed.col]; ok && len(allowed) == len(parsed.values) {
+						n1Safe = true
+						for value := range parsed.values {
+							if !allowed[value] {
+								n1Safe = false
+								break
+							}
+						}
+					}
+				}
+				if oldTable(tname) && !replacedCheckIn && !n1Safe {
 					add("add_check_constraint", fmt.Sprintf("ALTER TABLE %s ADD CHECK can reject N-1 writes", tname))
 				}
 				continue
@@ -692,6 +721,25 @@ func sqlBlankQuotes(s string) string {
 		}
 	}
 	return out.String()
+}
+
+func sqlHasNotValidClause(s string) bool {
+	code := sqlBlankQuotes(sqlStripComments(s))
+	var unquoted strings.Builder
+	unquoted.Grow(len(code))
+	for i := 0; i < len(code); {
+		if code[i] == '"' {
+			end := sqlQuoteEnd(code, i, '"')
+			for range end - i {
+				unquoted.WriteByte(' ')
+			}
+			i = end
+		} else {
+			unquoted.WriteByte(code[i])
+			i++
+		}
+	}
+	return reCheckNotValid.MatchString(unquoted.String())
 }
 
 func sqlSplitStatements(s string) []string {

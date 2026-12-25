@@ -61,6 +61,13 @@ HISTORICAL_ALLOWLIST = frozenset({
     "manager/20261130121000_todo_topology.sql",
 })
 
+# A CHECK can reject an N-1 writer only when its allowed set excludes a value that writer may produce. The dispatch
+# wait outbox is written exclusively after the open->hit CAS, and every release since it shipped writes "hit".
+# Keep this exception exact: a broader predicate or another table still needs an expand-only or controlled step.
+N1_SAFE_CHECK_INS = {
+    ("manager", "dispatch_wait_wake_outbox", "outcome", frozenset({"hit"}))
+}
+
 TABLE_NAME = r'((?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*)(?:\.(?:"[^"]+"|[A-Za-z_][A-Za-z0-9_]*))?)'
 IDENT_RE = r'("[^"]+"|[A-Za-z_][A-Za-z0-9_$]*)'
 TABLE_CONSTRAINT_WORDS = ("constraint", "check", "primary", "unique", "foreign", "exclude", "like")
@@ -89,6 +96,8 @@ CHECK_IN_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 STRING_LITERAL_RE = re.compile(r"'((?:[^']|'')*)'")
+QUOTED_IDENTIFIER_RE = re.compile(r'"(?:[^"]|"")*"')
+CHECK_NOT_VALID_RE = re.compile(r"\bnot\s+valid\b", re.IGNORECASE)
 
 # Gap forms: constraints, unique indexes, triggers, function bodies and data backfills that can break an N-1 build on
 # an EXISTING table. A table created by a migration the gap rules check is new to N-1 and exempt from them.
@@ -389,6 +398,12 @@ def _parse_check_in(expr):
     if not values:
         return None
     return col, values
+
+
+def _has_not_valid_clause(sql):
+    """Whether the SQL after a CHECK expression contains unquoted, uncommented NOT VALID."""
+    code = QUOTED_IDENTIFIER_RE.sub(" ", blank_quotes(strip_comments(sql)))
+    return CHECK_NOT_VALID_RE.search(code) is not None
 
 
 class _TableState:
@@ -736,9 +751,12 @@ class _ContractChecker:
                 m = re.match(r"^add\s+(?:constraint\s+" + IDENT_RE + r"\s+)?check\s*\(", action, re.IGNORECASE)
                 if m:
                     replaced_check_in = False
+                    parsed = None
+                    not_valid = False
                     op = m.end() - 1
                     cl = matching_paren(action, op)
                     if cl > op:
+                        not_valid = _has_not_valid_clause(action[cl + 1:])
                         parsed = _parse_check_in(action[op + 1:cl])
                         if parsed:
                             col, new_vals = parsed
@@ -758,7 +776,10 @@ class _ContractChecker:
                                         ),
                                     )
                             table.check_ins[cname] = (col, new_vals)
-                    if old_table(tname) and not replaced_check_in:
+                    n1_safe = (
+                        part, tname, parsed[0], frozenset(parsed[1])
+                    ) in N1_SAFE_CHECK_INS if parsed and not_valid else False
+                    if old_table(tname) and not replaced_check_in and not n1_safe:
                         add("add_check_constraint", "ALTER TABLE {0} ADD CHECK can reject N-1 writes".format(tname))
                     continue
                 # ADD CONSTRAINT / PRIMARY KEY / UNIQUE / FOREIGN KEY / EXCLUDE

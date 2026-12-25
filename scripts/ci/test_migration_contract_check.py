@@ -429,6 +429,33 @@ class GapRuleTests(unittest.TestCase):
         self.assertEqual(["add_check_constraint"],
                          self._gap("ALTER TABLE items ADD CONSTRAINT items_a_in_check CHECK (a IN ('x', 'y'));"))
 
+    def test_exact_n1_safe_dispatch_outbox_check_is_allowed(self):
+        setup = "CREATE TABLE dispatch_wait_wake_outbox (event_id text PRIMARY KEY, outcome text NOT NULL);"
+        sql = (
+            "ALTER TABLE dispatch_wait_wake_outbox ADD CONSTRAINT "
+            "dispatch_wait_wake_outbox_outcome_check CHECK (outcome IN ('hit')) NoT vAlId;"
+        )
+        self.assertEqual([], _rules((OLD, setup), (NEW, sql)))
+
+    def test_n1_safe_dispatch_outbox_check_requires_real_not_valid(self):
+        setup = "CREATE TABLE dispatch_wait_wake_outbox (event_id text PRIMARY KEY, outcome text NOT NULL);"
+        for suffix in ("", "/* NOT VALID */", "-- NOT VALID", '"NOT VALID"', "'NOT VALID'", "NOT VALID_EXTRA"):
+            with self.subTest(suffix=suffix):
+                sql = (
+                    "ALTER TABLE dispatch_wait_wake_outbox ADD CONSTRAINT "
+                    "dispatch_wait_wake_outbox_outcome_check "
+                    "CHECK (outcome IN ('hit')) " + suffix + ";"
+                )
+                self.assertEqual(["add_check_constraint"], _rules((OLD, setup), (NEW, sql)))
+
+    def test_a_broader_n1_safe_check_is_still_blocked(self):
+        setup = "CREATE TABLE dispatch_wait_wake_outbox (event_id text PRIMARY KEY, outcome text NOT NULL);"
+        sql = (
+            "ALTER TABLE dispatch_wait_wake_outbox ADD CONSTRAINT "
+            "dispatch_wait_wake_outbox_outcome_check CHECK (outcome IN ('hit', 'timeout')) NOT VALID;"
+        )
+        self.assertEqual(["add_check_constraint"], _rules((OLD, setup), (NEW, sql)))
+
     def test_a_prior_drop_does_not_exempt_a_new_check_after_a_file_boundary(self):
         setup = "CREATE TABLE items (a text CHECK (a IN ('x', 'y'))); ALTER TABLE items DROP CONSTRAINT items_a_check;"
         self.assertEqual(["narrow_check_constraint"], self._gap("ALTER TABLE items ADD CHECK (a IN ('x'));", setup))
