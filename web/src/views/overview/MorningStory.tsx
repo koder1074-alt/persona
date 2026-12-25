@@ -64,7 +64,7 @@ export function Yesterday({ rows, fromBrief, now = new Date(), onDismiss }: { ro
                         type="button"
                         onClick={() => onDismiss(r.key)}
                         aria-label={t("overview-morning.recap_dismiss_aria", { title: r.title })}
-                        className="shrink-0 rounded-control px-1.5 py-0.5 text-label text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                        className="touch-hit shrink-0 whitespace-nowrap rounded-control px-1.5 py-0.5 text-label text-ink-3 transition-colors hover:bg-hover hover:text-ink"
                       >
                         {t("overview-morning.recap_dismiss")}
                       </button>

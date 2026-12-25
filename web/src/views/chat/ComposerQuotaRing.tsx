@@ -5,7 +5,7 @@ import { antigravityPoolFamily, localSubscriptionAccount } from "../../lib/panel
 import type { PillSetup } from "../../lib/session-models";
 import { useUsageAlertAt } from "../../lib/sidebar-usage";
 import { useStore } from "../../lib/store";
-import { liveAccounts, protectReserve, remainingPercent, remainingTone, resetLabel, useUsageWindows, type UsageAccount, type UsageWindow } from "../../lib/usage-windows";
+import { displayUsageAccounts, protectReserve, remainingPercent, remainingTone, resetLabel, useUsageWindows, type UsageAccount, type UsageWindow } from "../../lib/usage-windows";
 import { cx } from "../../ui/atoms";
 import { placeBeside } from "../../ui/place-beside";
 import { useHoverPopover } from "../../ui/useHoverPopover";
@@ -31,7 +31,7 @@ function percent(value: number) {
 }
 
 export function ComposerQuotaRing({ machineId, selection }: { machineId: string; selection: PillSetup }) {
-  const accounts = liveAccounts(useUsageWindows()).filter((a) => a.windows.length);
+  const accounts = displayUsageAccounts(useUsageWindows()).filter((a) => a.windows.length);
   const machine = useStore((s) => s.machines.find((m) => m.id === machineId)?.name);
   const account = localSubscriptionAccount(accounts, selection.engine, machine, { machineId, launcherName: selection.provider });
   if (!account) return null;

@@ -19,7 +19,7 @@ import { homeTasks } from "../lib/home-tasks";
 import { useDirectionOutlineLab } from "../lib/labs";
 import { lazyPage } from "../lib/lazy-page";
 import { disconnectExpected } from "../lib/machine-connection-state";
-import { stampedHeaders, chosenManager } from "../lib/manager-choice";
+import { stampedHeaders, useChosenManager, useShownManager } from "../lib/manager-choice";
 import {
   agendaRows,
   briefConversations,
@@ -69,20 +69,23 @@ function greeting(now: Date) {
   return h < 5 ? t("home.greeting_late") : h < 11 ? t("home.greeting_morning") : h < 13 ? t("home.greeting_noon") : h < 18 ? t("home.greeting_afternoon") : t("home.greeting_evening");
 }
 
-/** The assistant's routines (GET /assistant/tasks), read when Overview opens and every five minutes after. */
-function useRoutines(): Task[] | null {
-  const [tasks, setTasks] = useState<Task[] | null>(null);
+/** The assistant's routines (GET /assistant/tasks), read when Overview opens or the assistant changes, and every five minutes after. */
+function useRoutines(manager: string, headerManager: string | undefined): Task[] | null {
+  const [state, setState] = useState<{ manager: string; tasks: Task[] | null }>({ manager, tasks: null });
   useEffect(() => {
     let alive = true;
-    const read = () => void api<{ tasks: Task[] }>("/assistant/tasks", { headers: stampedHeaders(chosenManager() ?? undefined) }).then((r) => { if (alive) setTasks(r.tasks ?? []); }, () => { if (alive) setTasks((x) => x ?? []); });
+    const read = () => void api<{ tasks: Task[] }>("/assistant/tasks", { headers: stampedHeaders(headerManager) }).then(
+      (r) => { if (alive) setState({ manager, tasks: r.tasks ?? [] }); },
+      () => { if (alive) setState((cur) => (cur.manager === manager ? { manager, tasks: cur.tasks ?? [] } : { manager, tasks: [] })); },
+    );
     read();
     const every = setInterval(read, 5 * 60_000);
     return () => {
       alive = false;
       clearInterval(every);
     };
-  }, []);
-  return tasks;
+  }, [manager, headerManager]);
+  return state.manager === manager ? state.tasks : null;
 }
 
 export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
@@ -91,11 +94,13 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   const now = new Date(nowMs);
   const machines = useScopedMachines();
   const taskScope = useScope("installed");
+  const shown = useShownManager();
+  const chosen = useChosenManager();
   const completeTaskSessions = useFullAgentSessions(taskScope.several);
   const taskSessions = taskScope.several ? scoped(completeTaskSessions.sessions, taskScope) : sessions;
   const interactions = useScopedInteractions();
   const taskRows = useStore((s) => s.taskRows);
-  const routines = useRoutines();
+  const routines = useRoutines(shown, chosen ?? undefined);
   const main = useStore((s) => s.assistant?.main);
   const directionOutlineOn = useDirectionOutlineLab();
 
@@ -123,16 +128,24 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
       !handled.has(todo.id) && !todo.view?.asks?.some((a) => a.interaction && pending.has(a.interaction)) &&
       !todo.agents?.some((a) => !a.released_at && waiting.has(agentKey(a))));
   }, [todos, taskSessions, taskRows, cards, dialogs, current, recheck]);
-  const dismissStorageKey = scopedKey(feedCacheScope(), "overview.dismissed_recap_failures") ?? DISMISSED_RECAP_FAILURES_KEY;
-  const [dismissed, setDismissed] = useState<Record<string, number>>(() => readDismissedRecapFailures(nowMs, dismissStorageKey));
-  const prevDismissKey = useRef(dismissStorageKey);
+  const dismissBaseKey = scopedKey(feedCacheScope(), "overview.dismissed_recap_failures") ?? DISMISSED_RECAP_FAILURES_KEY;
+  const dismissStorageKey = chosen ? `${dismissBaseKey}:${chosen}` : dismissBaseKey;
+  const [dismissedState, setDismissedState] = useState<{ key: string; map: Record<string, number> }>(() => ({
+    key: dismissStorageKey,
+    map: readDismissedRecapFailures(nowMs, dismissStorageKey),
+  }));
+  const dismissed = useMemo(
+    () => (dismissedState.key === dismissStorageKey ? dismissedState.map : readDismissedRecapFailures(Date.now(), dismissStorageKey)),
+    [dismissedState, dismissStorageKey],
+  );
   useEffect(() => {
-    if (prevDismissKey.current === dismissStorageKey) return;
-    prevDismissKey.current = dismissStorageKey;
-    setDismissed(readDismissedRecapFailures(Date.now(), dismissStorageKey));
+    setDismissedState((cur) => (cur.key === dismissStorageKey ? cur : { key: dismissStorageKey, map: readDismissedRecapFailures(Date.now(), dismissStorageKey) }));
   }, [dismissStorageKey]);
   const dismissedSet = useMemo(() => new Set(Object.keys(dismissed)), [dismissed]);
-  const handleDismiss = (key: string) => setDismissed((cur) => dismissRecapFailure(cur, key, Date.now(), dismissStorageKey));
+  const handleDismiss = (key: string) => setDismissedState((cur) => {
+    const base = cur.key === dismissStorageKey ? cur.map : readDismissedRecapFailures(Date.now(), dismissStorageKey);
+    return { key: dismissStorageKey, map: dismissRecapFailure(base, key, Date.now(), dismissStorageKey) };
+  });
 
   const recap = useMemo(() => recapRows(brief, today, routines ?? [], dismissedSet), [brief, today, routines, dismissedSet]);
   const follow = useMemo(() => followRows(tasks, now), [tasks, todayDate]); // eslint-disable-line react-hooks/exhaustive-deps -- by the day

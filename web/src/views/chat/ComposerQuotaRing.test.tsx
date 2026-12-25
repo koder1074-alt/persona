@@ -156,3 +156,32 @@ it("tracks rapid model switches within a shared Google subscription synchronousl
     expect(button().textContent).toBe(model === "Claude" ? "97%" : "0%");
   }
 });
+
+it("omits stale hide_stale_windows accounts from the disclosure while keeping unflagged stale rows", () => {
+  const claude = account("claude", "Claude Pro", 58, 90);
+  const staleFlagged: usage.UsageAccount = {
+    ...account("antigravity", "Stale Agy", 63, 40),
+    stale: true,
+    hide_stale_windows: true,
+  };
+  const expiredAtFlagged: usage.UsageAccount = {
+    ...account("antigravity", "Expired Agy", 72, 55),
+    stale_at: new Date(Date.now() - 1000).toISOString(),
+    hide_stale_windows: true,
+  };
+  const legacyStale: usage.UsageAccount = {
+    ...account("codex", "Legacy Codex", 35, 70),
+    stale: true,
+  };
+  vi.mocked(usage.useUsageWindows).mockReturnValue([claude, staleFlagged, expiredAtFlagged, legacyStale]);
+  show("claude");
+  act(() => button().click());
+  const panel = dialog();
+  expect(panel).not.toBeNull();
+  expect(panel!.textContent).toContain("Claude Pro");
+  expect(panel!.textContent).toContain("Legacy Codex");
+  expect(panel!.textContent).not.toContain("Stale Agy");
+  expect(panel!.textContent).not.toContain("Expired Agy");
+  expect(panel!.textContent).not.toContain("63%");
+  expect(panel!.textContent).not.toContain("72%");
+});

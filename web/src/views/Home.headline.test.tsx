@@ -6,6 +6,8 @@ import { initI18n, t } from "../i18n";
 import { receiveFeedItems } from "../lib/feed";
 import { DIRECTION_OUTLINE_LAB_KEY } from "../lib/labs";
 import { loadPages } from "../lib/lazy-page";
+import { chooseManager, resetManagerChoice } from "../lib/manager-choice";
+import { resetRoster, setRoster } from "../lib/managers";
 import { DISMISSED_RECAP_FAILURES_KEY } from "../lib/morning";
 import { getState, reset } from "../lib/store";
 import { Home } from "./Home";
@@ -68,10 +70,13 @@ afterEach(async () => {
   host.remove();
   localStorage.removeItem(DIRECTION_OUTLINE_LAB_KEY);
   localStorage.removeItem(DISMISSED_RECAP_FAILURES_KEY);
+  localStorage.removeItem(`${DISMISSED_RECAP_FAILURES_KEY}:m-2`);
   history.replaceState(null, "", "/");
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  resetRoster();
+  resetManagerChoice();
   reset();
   await initI18n("zh-Hans");
 });
@@ -207,6 +212,8 @@ it("dismisses an active failure from the headline and remembers it across remoun
   const row = host.querySelector<HTMLLIElement>('[data-recap-row^="failed:routine:report:"]')!;
   const dismissBtn = row.querySelector<HTMLButtonElement>("button")!;
   expect(dismissBtn.textContent).toBe(t("overview-morning.recap_dismiss"));
+  expect(dismissBtn.className).toContain("touch-hit");
+  expect(dismissBtn.className).toContain("whitespace-nowrap");
   act(() => dismissBtn.click());
   expect(links().map((a) => a.textContent)).not.toContain(t("overview-morning.failed", { count: 1 }));
   expect(row.getAttribute("data-recap-dismissed")).toBe("true");
@@ -220,4 +227,108 @@ it("dismisses an active failure from the headline and remembers it across remoun
   expect(links().map((a) => a.textContent)).not.toContain(t("overview-morning.failed", { count: 1 }));
   const remountedRow = host.querySelector<HTMLLIElement>('[data-recap-row^="failed:routine:report:"]')!;
   expect(remountedRow.getAttribute("data-recap-dismissed")).toBe("true");
+});
+
+it("refetches routines and prevents cross-assistant crosstalk when switching managers on a mounted Overview", async () => {
+  const now = new Date();
+  const failedAt = new Date(now.getTime() - 2 * 3_600_000).toISOString();
+  const recoveredAt = new Date(now.getTime() - 3_600_000).toISOString();
+  setRoster({
+    default: "assistant",
+    managers: [
+      { id: "assistant", name: "Default", online: true, builtin: true },
+      { id: "m-2", name: "Work", online: true },
+    ],
+  });
+  const requests: { manager: string; resolve: (res: Response) => void }[] = [];
+  vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://hub.example.com");
+    const manager = new Headers(init?.headers).get("X-Persona-Manager") ?? "default";
+    if (url.pathname === "/api/v1/assistant") {
+      return Promise.resolve(Response.json({ main: manager === "m-2" ? "daily-m2" : "daily", conversations: [], machine_id: "box" }));
+    }
+    if (url.pathname !== "/api/v1/assistant/tasks") return Promise.resolve(Response.json({}));
+    return new Promise<Response>((resolve) => {
+      requests.push({ manager, resolve });
+    });
+  }));
+  receiveFeedItems([
+    {
+      id: "today-1", conversation: "daily", at: now.toISOString(), kind: "today",
+      body: {
+        date: now.toLocaleDateString("sv"),
+        done: [],
+        failed: [{ id: "morning", title: "Morning brief", kind: "routine", at: failedAt }],
+      },
+    },
+    {
+      id: "today-2", conversation: "daily-m2", at: now.toISOString(), kind: "today",
+      body: {
+        date: now.toLocaleDateString("sv"),
+        done: [],
+        failed: [{ id: "morning", title: "Morning brief", kind: "routine", at: failedAt }],
+      },
+    },
+  ]);
+
+  await render();
+  expect(requests.map((r) => r.manager)).toEqual(["default"]);
+  await act(async () => {
+    requests[0].resolve(Response.json({
+      tasks: [{ id: "morning", title: "Morning brief", prompt: "", repeat: "daily", enabled: true, last_status: "ok", last_phase: "succeeded", last_run: recoveredAt }],
+    }));
+  });
+  expect(host.querySelector(`[data-recap-row="failed:routine:morning:${failedAt}"]`)?.getAttribute("data-recap-recovered")).toBe("true");
+  expect(links().map((a) => a.textContent)).not.toContain(t("overview-morning.failed", { count: 1 }));
+
+  // Switch to m-2 with a genuine failure on the same shared routine ID ("morning") while m-2's /assistant/tasks is still pending.
+  await act(async () => { chooseManager("m-2"); });
+  expect(requests.map((r) => r.manager)).toEqual(["default", "m-2"]);
+  // Immediately after switching (before m-2's routines resolve), the previous manager's recovered routine must NOT hide m-2's failure.
+  const m2RowPending = host.querySelector(`[data-recap-row="failed:routine:morning:${failedAt}"]`)!;
+  expect(m2RowPending).not.toBeNull();
+  expect(m2RowPending.getAttribute("data-recap-recovered")).toBeNull();
+  expect(links().map((a) => a.textContent)).toContain(t("overview-morning.failed", { count: 1 }));
+
+  // Resolve m-2 with its own failed routine; failure remains active.
+  await act(async () => {
+    requests[1].resolve(Response.json({
+      tasks: [{ id: "morning", title: "Morning brief", prompt: "", repeat: "daily", enabled: true, last_status: "failed", last_phase: "failed", last_run: failedAt }],
+    }));
+  });
+  expect(links().map((a) => a.textContent)).toContain(t("overview-morning.failed", { count: 1 }));
+
+  // Dismissing m-2's failure must not leak to the default assistant's failure with the same key.
+  act(() => host.querySelector<HTMLButtonElement>(`[data-recap-row="failed:routine:morning:${failedAt}"] button`)!.click());
+  expect(links().map((a) => a.textContent)).not.toContain(t("overview-morning.failed", { count: 1 }));
+
+  // Switch back to default while starting a slow fetch for default, then switch to m-2 before default's response lands:
+  // a late response from default must not overwrite m-2's routines.
+  await act(async () => { chooseManager(null); });
+  expect(requests.map((r) => r.manager)).toEqual(["default", "m-2", "default"]);
+  // Default assistant's failure is NOT marked dismissed just because m-2 dismissed the same routine key.
+  const defaultRowPending = host.querySelector(`[data-recap-row="failed:routine:morning:${failedAt}"]`)!;
+  expect(defaultRowPending).not.toBeNull();
+  expect(defaultRowPending.getAttribute("data-recap-dismissed")).toBeNull();
+
+  // Switch back to m-2 with a new failure timestamp and let the stale default request resolve late.
+  const newerFailedAt = new Date(now.getTime() - 1_800_000).toISOString();
+  receiveFeedItems([{
+    id: "today-3", conversation: "daily-m2", at: now.toISOString(), kind: "today",
+    body: {
+      date: now.toLocaleDateString("sv"),
+      done: [],
+      failed: [{ id: "morning", title: "Morning brief", kind: "routine", at: newerFailedAt }],
+    },
+  }]);
+  await act(async () => { chooseManager("m-2"); });
+  expect(requests.map((r) => r.manager)).toEqual(["default", "m-2", "default", "m-2"]);
+  // Late stale response from default with recovered routine after newerFailedAt must be ignored.
+  await act(async () => {
+    requests[2].resolve(Response.json({
+      tasks: [{ id: "morning", title: "Morning brief", prompt: "", repeat: "daily", enabled: true, last_status: "ok", last_phase: "succeeded", last_run: now.toISOString() }],
+    }));
+  });
+  expect(host.querySelector(`[data-recap-row="failed:routine:morning:${newerFailedAt}"]`)?.getAttribute("data-recap-recovered")).toBeNull();
+  expect(links().map((a) => a.textContent)).toContain(t("overview-morning.failed", { count: 1 }));
 });
