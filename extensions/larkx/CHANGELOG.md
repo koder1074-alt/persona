@@ -1,5 +1,10 @@
 # larkx changelog
 
+## 0.9.8 - 2026-12-25
+
+- Optimize `Store.topic_messages` to use the existing `messages_topic (chat, root)` and `messages(id)` indexes instead of scanning every message in a chat via `messages_chat`, eliminating multi-minute `connector.inbox.settle` timeouts and sustained worker-thread CPU/read-syscall storms on large chats with many topics.
+- Batch feed/read-state chat upserts (`Store.upsert_feed_chats`) into a single SQLite transaction, deduplicate threads and cache per-chat lookups inside `inbox_settle`, and guard `inbox_settle` against concurrent pile-up across the RPC worker pool when an earlier settle call is still in flight.
+
 ## 0.9.7 - 2026-12-25
 
 - Deduplicate trailing standalone reply suffix lines in `channel.send`, push messages, guest DM replies and guest refusal notices so replies that already end with `agent_reply_suffix` (or `guest_dm_reply_suffix` / route `suffix`) are not emitted with a doubled footer.

@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -13,7 +14,7 @@ from larkx_persona import feed
 from larkx_persona.connector import Connector
 from larkx_persona.fixture import FixtureBackend, ME, _message
 from larkx_persona.real import HistoryUnreadableError, RateLimitedError, RealBackend
-from larkx_persona.store import Store
+from larkx_persona.store import Store, _TOPIC_MESSAGES_SQL
 from larkx_persona.wire import RpcError
 
 
@@ -527,6 +528,163 @@ class ConnectorHistorySettleSnapshotRecallTest(unittest.TestCase):
         res2 = self.c.actions_do({"name": "larkx_edit", "args": {"chat": "c_dm", "message_id": "m2", "text": "早安（已更新）"}, "request_id": "edit_1"})
         self.assertEqual(res2, res1)
         self.assertEqual(len(self.backend.sent), sent_before)
+
+    def test_topic_messages_uses_indexed_plan_and_preserves_ordering_and_isolation(self):
+        # Verify SQLite uses messages_topic + unique id index rather than scanning messages_chat.
+        for before in (0, 500):
+            plan = [
+                row["detail"]
+                for row in self.store._db.execute(
+                    "EXPLAIN QUERY PLAN " + _TOPIC_MESSAGES_SQL,
+                    ("c_big", "root_1", before, before, "c_big", "root_1", "root_1", before, before, 8),
+                ).fetchall()
+            ]
+            joined = "\n".join(plan)
+            self.assertIn("USING INDEX messages_topic", joined)
+            self.assertIn("USING INDEX sqlite_autoindex_messages_1", joined)
+            self.assertNotIn("messages_chat", joined)
+
+        # Seed a synthetic large chat with 2,000 main-stream messages and 100 distinct topics.
+        now = time.time()
+        bulk = []
+        for i in range(1, 2001):
+            bulk.append((f"big_m_{i}", "c_big", i, "u_other", "User", 0, "TEXT", f"line {i}", now - 5000 + i, "", "", 0, 0, "user", 0, 0, "[]", "[]", "", 0, 0))
+        for t in range(1, 101):
+            root_id = f"big_m_{t}"
+            bulk.append((f"rep_{t}_1", "c_big", -1, "u_other", "User", 0, "TEXT", f"topic {t} r1", now - 200 + t, root_id, root_id, 0, 0, "user", 0, 0, "[]", "[]", "", 1, 0))
+            bulk.append((f"rep_{t}_2", "c_big", -1, ME, "我", 1, "TEXT", f"topic {t} r2", now - 100 + t, root_id, f"rep_{t}_1", 0, 0, "user", 0, 0, "[]", "[]", "", 1, 0))
+        # Self-root message (id == root) must appear only once, and cross-chat root id must stay isolated.
+        bulk.append(("self_root", "c_big", 2001, "u_other", "User", 0, "TEXT", "self", now, "self_root", "", 0, 0, "user", 0, 0, "[]", "[]", "", 1, 0))
+        bulk.append(("other_chat_root", "c_other", 1, "u_other", "User", 0, "TEXT", "foreign", now, "", "", 0, 0, "user", 0, 0, "[]", "[]", "", 0, 0))
+        with self.store._lock:
+            self.store._db.executemany(
+                "INSERT INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent,"
+                " at_me, at_all, sender_type, recalled, deleted, media, mentions, markdown, in_topic, history_only)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                bulk,
+            )
+            self.store._db.commit()
+
+        # Empty / zero root never scans non-topic rows.
+        self.assertEqual(self.store.topic_messages("c_big", "", 0, 8), [])
+        self.assertEqual(self.store.topic_messages("c_big", "0", 0, 8), [])
+        # Cross-chat root id is not leaked into c_big.
+        self.assertEqual(self.store.topic_messages("c_big", "other_chat_root", 0, 8), [])
+        # Self-root is deduplicated.
+        self.assertEqual([m["id"] for m in self.store.topic_messages("c_big", "self_root", 0, 8)], ["self_root"])
+
+        # Ordering & before pagination match (position DESC, at DESC, seq DESC) reversed.
+        msgs = self.store.topic_messages("c_big", "big_m_5", 0, 8)
+        self.assertEqual([m["id"] for m in msgs], ["rep_5_1", "rep_5_2", "big_m_5"])
+        older = self.store.topic_messages("c_big", "big_m_5", 5, 8)
+        self.assertEqual([m["id"] for m in older], ["rep_5_1", "rep_5_2"])
+
+        # Querying all 100 topics returns exact newest replies cleanly.
+        for t in range(1, 101):
+            rows = self.store.topic_messages("c_big", f"big_m_{t}", 0, 8)
+            self.assertEqual([r["id"] for r in rows], [f"rep_{t}_1", f"rep_{t}_2", f"big_m_{t}"])
+
+    def test_upsert_feed_chats_batches_writes_and_preserves_conflict_rules(self):
+        now = time.time()
+        self.store.upsert_feed_chats([
+            {"id": "c_b1", "name": "Group One", "kind": "group", "mute": "normal", "unread": 3, "done": False, "collapsed": True, "last_position": 10, "last_at": now},
+            {"id": "c_b2", "name": "Group Two", "kind": "group", "mute": "muted", "unread": 0, "done": True, "last_position": 5, "last_at": now},
+            {"id": ""},
+            "not-a-dict",
+        ], now)
+        b1 = self.store.chat("c_b1")
+        b2 = self.store.chat("c_b2")
+        self.assertEqual((b1["name"], b1["mute"], b1["unread"], b1["collapsed"]), ("Group One", "normal", 3, 1))
+        self.assertEqual((b2["name"], b2["mute"], b2["done"]), ("Group Two", "muted", 1))
+
+        # Partial update without collapsed/done/unread preserves existing values and unknown mute preserves prior mute.
+        self.store.upsert_feed_chats([
+            {"id": "c_b1", "name": "", "kind": "group", "mute": "unknown", "last_position": 12, "last_at": now + 10},
+        ], now + 10)
+        b1_after = self.store.chat("c_b1")
+        self.assertEqual((b1_after["name"], b1_after["mute"], b1_after["unread"], b1_after["collapsed"], b1_after["last_position"]),
+                         ("Group One", "normal", 3, 1, 12))
+
+    def test_inbox_settle_batches_state_writes_caches_chats_dedupes_threads_and_guards_concurrency(self):
+        now = time.time()
+        self.store.upsert_feed_chats([
+            {"id": "c_many", "name": "Busy Group", "kind": "group", "mute": "normal", "last_position": 200, "last_at": now},
+            {"id": "c_muted_t", "name": "Muted Group", "kind": "group", "mute": "muted", "last_position": 50, "last_at": now},
+        ], now)
+        bulk = []
+        threads = []
+        for i in range(1, 51):
+            root_id = f"tm_{i}"
+            # Topic reply with negative position: odd topics replied by owner, even topics still unanswered.
+            bulk.append((root_id, "c_many", i, "u_other", "User", 0, "TEXT", f"q {i}", now - 300 + i, "", "", 0, 0, "user", 0, 0, "[]", "[]", "", 0, 0))
+            if i % 2 == 1:
+                bulk.append((f"tr_{i}", "c_many", i + 100, ME, "我", 1, "TEXT", f"ans {i}", now - 100 + i, root_id, root_id, 0, 0, "user", 0, 0, "[]", "[]", "", 1, 0))
+            threads.append(f"c_many:{root_id}")
+        # Add duplicate thread entries to verify deduplication.
+        threads.extend(["c_many:tm_1", "c_many:tm_2"])
+        # Muted chat topics: one plain (should settle muted), one @me (must stay open).
+        bulk.append(("mt_plain", "c_muted_t", 1, "u_other", "User", 0, "TEXT", "fyi", now - 50, "", "", 0, 0, "user", 0, 0, "[]", "[]", "", 0, 0))
+        bulk.append(("mt_atme", "c_muted_t", 2, "u_other", "User", 0, "TEXT", "@me ping", now - 40, "", "", 1, 0, "user", 0, 0, "[]", "[]", "", 0, 0))
+        threads.extend(["c_muted_t:mt_plain", "c_muted_t:mt_atme"])
+        with self.store._lock:
+            self.store._db.executemany(
+                "INSERT INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent,"
+                " at_me, at_all, sender_type, recalled, deleted, media, mentions, markdown, in_topic, history_only)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                bulk,
+            )
+            self.store._db.commit()
+
+        self.backend.chat_read_states = lambda ids: {
+            cid: {"id": cid, "kind": "group", "mute": "muted" if cid == "c_muted_t" else "normal", "last_position": 200}
+            for cid in dict.fromkeys(ids)
+        }
+        with mock.patch.object(self.store, "chat", wraps=self.store.chat) as spy_chat, \
+             mock.patch.object(self.store, "upsert_feed_chats", wraps=self.store.upsert_feed_chats) as spy_upsert:
+            out = self.c.inbox_settle({"threads": threads})
+            self.assertEqual(spy_chat.call_count, 2)
+            self.assertEqual(spy_upsert.call_count, 1)
+
+        settled = out["settled"]
+        for i in range(1, 51):
+            key = f"c_many:tm_{i}"
+            if i % 2 == 1:
+                self.assertEqual(settled.get(key), "replied")
+            else:
+                self.assertNotIn(key, settled)
+        self.assertEqual(settled.get("c_muted_t:mt_plain"), "muted")
+        self.assertNotIn("c_muted_t:mt_atme", settled)
+
+        # Concurrent overlapping inbox_settle returns immediately without piling up or calling chat_read_states twice.
+        entered = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def slow_states(ids):
+            calls.append(list(ids))
+            entered.set()
+            release.wait(5)
+            return {cid: {"id": cid, "kind": "group", "mute": "muted"} for cid in dict.fromkeys(ids)}
+
+        self.backend.chat_read_states = slow_states
+        first_result = {}
+
+        def run_first():
+            first_result["out"] = self.c.inbox_settle({"threads": ["c_muted_t:mt_plain"]})
+
+        t1 = threading.Thread(target=run_first)
+        t1.start()
+        self.assertTrue(entered.wait(2))
+        overlap = self.c.inbox_settle({"threads": ["c_muted_t:mt_plain"]})
+        self.assertEqual(overlap, {"settled": {}})
+        self.assertEqual(len(calls), 1)
+        release.set()
+        t1.join(5)
+        self.assertEqual(first_result["out"]["settled"].get("c_muted_t:mt_plain"), "muted")
+        # Once finished, a subsequent call acquires the lock normally.
+        after = self.c.inbox_settle({"threads": ["c_muted_t:mt_plain"]})
+        self.assertEqual(after["settled"].get("c_muted_t:mt_plain"), "muted")
+        self.assertEqual(len(calls), 2)
 
 
 class RealBackendNewMethodsTest(unittest.TestCase):

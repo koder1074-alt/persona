@@ -35,6 +35,75 @@ CREATE TABLE IF NOT EXISTS reactions (
 """
 
 
+_UPSERT_FEED_CHAT_SQL = """
+INSERT INTO chats (id, name, kind, last_at, mute, checked_at, bot, topic, collapsed, done,
+                   unread, read_position, last_position, estimate)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (id) DO UPDATE SET
+  name = CASE WHEN excluded.name != '' THEN excluded.name ELSE chats.name END,
+  kind = excluded.kind,
+  last_at = MAX(chats.last_at, excluded.last_at),
+  mute = CASE WHEN excluded.mute != 'unknown' THEN excluded.mute ELSE chats.mute END,
+  checked_at = CASE WHEN excluded.mute != 'unknown' THEN excluded.checked_at ELSE chats.checked_at END,
+  bot = excluded.bot,
+  topic = MAX(chats.topic, excluded.topic),
+  collapsed = CASE WHEN ? THEN excluded.collapsed ELSE chats.collapsed END,
+  done = CASE WHEN ? THEN excluded.done ELSE chats.done END,
+  unread = CASE WHEN ? THEN excluded.unread ELSE chats.unread END,
+  read_position = MAX(chats.read_position, excluded.read_position),
+  last_position = MAX(chats.last_position, excluded.last_position),
+  estimate = MAX(chats.estimate, excluded.estimate)
+"""
+
+# Split the OR predicate into indexed arms and keep +position outside so SQLite uses
+# messages_topic (chat, root) and sqlite_autoindex_messages_1 (id) instead of scanning messages_chat.
+_TOPIC_MESSAGES_SQL = """
+SELECT * FROM (
+    SELECT * FROM messages
+    WHERE chat = ? AND root = ? AND root NOT IN ('', '0')
+      AND (? = 0 OR position < ?)
+    UNION ALL
+    SELECT * FROM messages
+    WHERE chat = ? AND id = ? AND root != ?
+      AND (? = 0 OR position < ?)
+)
+ORDER BY +position DESC, at DESC, seq DESC
+LIMIT ?
+"""
+
+
+def _feed_chat_params(item, checked_at):
+    if not isinstance(item, dict):
+        return None
+    cid = str(item.get("id") or "").strip()
+    if not cid:
+        return None
+    name = str(item.get("name") or "").strip()
+    kind = item.get("kind") or "group"
+    if kind not in ("dm", "group", "bot", "official", "system"):
+        kind = "group"
+    mute = item.get("mute") or "unknown"
+    if mute not in ("muted", "normal", "unknown"):
+        mute = "unknown"
+    last_at = float(item.get("last_at") or 0)
+    bot = 1 if item.get("bot") else 0
+    topic = 1 if item.get("topic") else 0
+    has_collapsed = "collapsed" in item
+    collapsed = 1 if item.get("collapsed") else 0
+    has_done = "done" in item
+    done = 1 if item.get("done") else 0
+    has_unread = "unread" in item
+    unread = max(0, int(item.get("unread") or 0))
+    read_pos = max(0, int(item.get("read_position") or 0))
+    last_pos = max(0, int(item.get("last_position") or 0))
+    estimate = max(0, int(item.get("estimate") or last_pos))
+    return (
+        cid, name, kind, last_at, mute, float(checked_at) if mute != "unknown" else 0.0,
+        bot, topic, collapsed, done, unread, read_pos, last_pos, estimate,
+        1 if has_collapsed else 0, 1 if has_done else 0, 1 if has_unread else 0,
+    )
+
+
 class Store:
     def __init__(self, path):
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -155,54 +224,22 @@ class Store:
             "             THEN chats.kind ELSE excluded.kind END",
             chat, kind, at)
 
+    def upsert_feed_chats(self, items, checked_at):
+        """Batch-upsert conversation metadata from PullFeedCards or chat_read_states in one transaction."""
+        rows = []
+        for item in items:
+            params = _feed_chat_params(item, checked_at)
+            if params is not None:
+                rows.append(params)
+        if not rows:
+            return
+        with self._lock:
+            self._db.executemany(_UPSERT_FEED_CHAT_SQL, rows)
+            self._db.commit()
+
     def upsert_feed_chat(self, item, checked_at):
         """Upsert rich conversation metadata from PullFeedCards or chat_read_states."""
-        cid = str(item.get("id") or "").strip()
-        if not cid:
-            return
-        name = str(item.get("name") or "").strip()
-        kind = item.get("kind") or "group"
-        if kind not in ("dm", "group", "bot", "official", "system"):
-            kind = "group"
-        mute = item.get("mute") or "unknown"
-        if mute not in ("muted", "normal", "unknown"):
-            mute = "unknown"
-        last_at = float(item.get("last_at") or 0)
-        bot = 1 if item.get("bot") else 0
-        topic = 1 if item.get("topic") else 0
-        has_collapsed = "collapsed" in item
-        collapsed = 1 if item.get("collapsed") else 0
-        has_done = "done" in item
-        done = 1 if item.get("done") else 0
-        has_unread = "unread" in item
-        unread = max(0, int(item.get("unread") or 0))
-        read_pos = max(0, int(item.get("read_position") or 0))
-        last_pos = max(0, int(item.get("last_position") or 0))
-        estimate = max(0, int(item.get("estimate") or last_pos))
-        self._do(
-            """
-            INSERT INTO chats (id, name, kind, last_at, mute, checked_at, bot, topic, collapsed, done,
-                               unread, read_position, last_position, estimate)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT (id) DO UPDATE SET
-              name = CASE WHEN excluded.name != '' THEN excluded.name ELSE chats.name END,
-              kind = excluded.kind,
-              last_at = MAX(chats.last_at, excluded.last_at),
-              mute = CASE WHEN excluded.mute != 'unknown' THEN excluded.mute ELSE chats.mute END,
-              checked_at = CASE WHEN excluded.mute != 'unknown' THEN excluded.checked_at ELSE chats.checked_at END,
-              bot = excluded.bot,
-              topic = MAX(chats.topic, excluded.topic),
-              collapsed = CASE WHEN ? THEN excluded.collapsed ELSE chats.collapsed END,
-              done = CASE WHEN ? THEN excluded.done ELSE chats.done END,
-              unread = CASE WHEN ? THEN excluded.unread ELSE chats.unread END,
-              read_position = MAX(chats.read_position, excluded.read_position),
-              last_position = MAX(chats.last_position, excluded.last_position),
-              estimate = MAX(chats.estimate, excluded.estimate)
-            """,
-            cid, name, kind, last_at, mute, float(checked_at) if mute != "unknown" else 0.0,
-            bot, topic, collapsed, done, unread, read_pos, last_pos, estimate,
-            1 if has_collapsed else 0, 1 if has_done else 0, 1 if has_unread else 0,
-        )
+        self.upsert_feed_chats((item,), checked_at)
 
     def name_chat(self, chat, name):
         self._do("UPDATE chats SET name = ? WHERE id = ?", name, chat)
@@ -323,10 +360,15 @@ class Store:
         return topics
 
     def topic_messages(self, chat, root, before, limit):
+        root = str(root or "")
+        if root in ("", "0"):
+            return []
         rows = self._all(
-            """SELECT * FROM messages WHERE chat = ? AND (root = ? OR id = ?)
-               AND (? = 0 OR position < ?) ORDER BY position DESC, at DESC, seq DESC LIMIT ?""",
-            chat, root, root, before, before, limit)
+            _TOPIC_MESSAGES_SQL,
+            chat, root, before, before,
+            chat, root, root, before, before,
+            limit,
+        )
         return [_message(row) for row in reversed(rows)]
 
     def oldest_position(self, chat):
