@@ -160,6 +160,78 @@ class SelectGreenCommitTests(unittest.TestCase):
             with self.assertRaises(selector.GreenCommitError):
                 selector.candidate_commits(c1, c3, cwd=repo)
 
+    def test_candidate_commits_accepts_a_diverged_release_branch_pin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            env = {
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+
+            def commit(name):
+                (repo / "f.txt").write_text(name + "\n")
+                subprocess.run(["git", "add", "f.txt"], cwd=repo, check=True)
+                subprocess.run(["git", "commit", "-m", name], cwd=repo, env=env,
+                                check=True, capture_output=True)
+                return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+            base = commit("base")
+            subprocess.run(["git", "switch", "-c", "release/v1.0.0"], cwd=repo,
+                           check=True, capture_output=True)
+            previous = commit("release-only fix")
+            subprocess.run(["git", "switch", "main"], cwd=repo, check=True, capture_output=True)
+            main_one = commit("main one")
+            head = commit("main two")
+
+            self.assertEqual(selector.candidate_commits(head, previous, cwd=repo), [head, main_one])
+            self.assertEqual(selector.candidate_commits(head, previous, max_commits=1, cwd=repo), [head])
+            subjects = subprocess.check_output(
+                ["git", "log", "--format=%s", "--no-merges", f"{previous}..{head}"],
+                cwd=repo, text=True,
+            ).splitlines()
+            self.assertEqual(subjects, ["main two", "main one"])
+            self.assertNotIn("release-only fix", subjects)
+            self.assertNotIn("base", subjects)
+            self.assertEqual(
+                subprocess.check_output(["git", "merge-base", previous, head], cwd=repo, text=True).strip(),
+                base,
+            )
+
+    def test_candidate_commits_rejects_unrelated_missing_and_malformed_previous_commits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            env = {
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+            }
+            subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+            (repo / "f.txt").write_text("main\n")
+            subprocess.run(["git", "add", "f.txt"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "main"], cwd=repo, env=env,
+                            check=True, capture_output=True)
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+            subprocess.run(["git", "checkout", "--orphan", "unrelated"], cwd=repo,
+                           check=True, capture_output=True)
+            subprocess.run(["git", "rm", "-rf", "."], cwd=repo, check=True, capture_output=True)
+            (repo / "other.txt").write_text("other\n")
+            subprocess.run(["git", "add", "other.txt"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "unrelated"], cwd=repo, env=env,
+                            check=True, capture_output=True)
+            unrelated = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+            with self.assertRaisesRegex(selector.GreenCommitError, "no common git history"):
+                selector.candidate_commits(head, unrelated, cwd=repo)
+            with self.assertRaisesRegex(selector.GreenCommitError, "not present"):
+                selector.candidate_commits(head, SHA_PREV, cwd=repo)
+            with self.assertRaisesRegex(selector.GreenCommitError, "full 40-character"):
+                selector.candidate_commits(head, SHA_PREV[:-1], cwd=repo)
+
     def test_cli_writes_json_when_found_and_removes_stale_file_when_none(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "green.json"

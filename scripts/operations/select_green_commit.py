@@ -66,7 +66,15 @@ def _validate_sha(value, label):
 
 
 def candidate_commits(head, previous_commit="", max_commits=200, cwd=None, runner=subprocess.check_output):
-    """Return first-parent commits strictly newer than previous_commit up to head (newest first)."""
+    """Return first-parent main commits up to head that previous_commit does not contain.
+
+    A stable release can be pinned to a release-branch commit that diverged
+    from main. Such a previous commit need not be an ancestor of head, but it
+    must share main's history. The previous..head range still excludes every
+    main commit reachable from that release pin, so accepting the divergence
+    neither moves the selection boundary back to the merge-base nor reintroduces
+    already contained commits.
+    """
     _validate_sha(head, "head")
     if max_commits < 1:
         raise GreenCommitError("max_commits must be positive")
@@ -78,7 +86,19 @@ def candidate_commits(head, previous_commit="", max_commits=200, cwd=None, runne
             runner(["git", "merge-base", "--is-ancestor", previous_commit, head],
                    cwd=cwd, text=True, timeout=60)
         except subprocess.CalledProcessError as exc:
-            raise GreenCommitError("previous_commit is not an ancestor of head") from exc
+            if exc.returncode == 1:
+                try:
+                    merge_base = runner(["git", "merge-base", previous_commit, head],
+                                        cwd=cwd, text=True, timeout=60).strip()
+                except subprocess.CalledProcessError as merge_exc:
+                    if merge_exc.returncode == 1:
+                        raise GreenCommitError("previous_commit and head have no common git history") from merge_exc
+                    raise GreenCommitError("previous_commit or head is not present in the local git repository") from merge_exc
+                _validate_sha(merge_base, "merge-base")
+                if merge_base == head:
+                    raise GreenCommitError("previous_commit is not an ancestor of head") from exc
+            else:
+                raise GreenCommitError("previous_commit or head is not present in the local git repository") from exc
         rev_range = f"{previous_commit}..{head}"
     else:
         rev_range = head
