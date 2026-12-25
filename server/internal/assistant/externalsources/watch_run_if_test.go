@@ -36,12 +36,29 @@ func TestWatchSourceCreateWithRunIfAlwaysAsksTheOwner(t *testing.T) {
 	}
 	for _, want := range []string{
 		"test -e /tmp/oncall",
+		"on_error=skip",
+		"fail-closed",
 		"Exclude bot/app senders.",
 		"Match keywords and mentions in message body only",
 		"Wait 30s after arrival",
 	} {
 		if !strings.Contains(card.Summary, want) {
 			t.Errorf("card summary lacks %q:\n%s", want, card.Summary)
+		}
+	}
+
+	// Verify on_error="run" explicitly discloses fail-open behavior on the approval card.
+	argsFailOpen := `{"action":"create","title":"Oncall gate fail-open","external_ref":{"provider":"lark","container":{"kind":"chat","id":"oc_ops"}},"run_if":{"command":"test -e /tmp/oncall","on_error":"run"},"on_match":"wake","user_requested":true}`
+	resFailOpen := runWatchTool(t, h, argsFailOpen)
+	if resFailOpen.IsError {
+		t.Fatalf("create fail-open failed: %+v", resFailOpen)
+	}
+	if len(h.cards) != 2 {
+		t.Fatalf("cards=%d, want 2", len(h.cards))
+	}
+	for _, want := range []string{"test -e /tmp/oncall", "on_error=run", "fail-open", "only exit 1 skips silently"} {
+		if !strings.Contains(h.cards[1].Summary, want) {
+			t.Errorf("fail-open card summary lacks %q:\n%s", want, h.cards[1].Summary)
 		}
 	}
 	var shown struct {

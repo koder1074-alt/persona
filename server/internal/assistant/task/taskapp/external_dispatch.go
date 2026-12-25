@@ -91,6 +91,38 @@ func earliestTime(a, b time.Time) time.Time {
 	return b
 }
 
+func pendingWatchesFlag(v bool) *bool {
+	return &v
+}
+
+func hasPendingWatches(plan *w.ExternalInboxPlan, tier string) bool {
+	if plan == nil {
+		return false
+	}
+	if plan.PendingWatches != nil {
+		return *plan.PendingWatches
+	}
+	// Pre-upgrade resumable plans omit pending_watches; treat them as potentially
+	// having deferred watches unless the gate downgraded the event to FYI, so
+	// in-flight delayed watches survive rolling upgrades.
+	return ResumeExternalPlan(plan) && tier != tierFYI
+}
+
+func pendingWatchesPlan(existing *w.ExternalInboxPlan, deferredAt time.Time, force bool) *w.ExternalInboxPlan {
+	needPending := force || !deferredAt.IsZero() || (existing != nil && existing.PendingWatches != nil && *existing.PendingWatches)
+	if existing == nil {
+		if !needPending {
+			return nil
+		}
+		return &w.ExternalInboxPlan{PendingWatches: pendingWatchesFlag(true)}
+	}
+	cp := *existing
+	if needPending {
+		cp.PendingWatches = pendingWatchesFlag(true)
+	}
+	return &cp
+}
+
 const (
 	TerminalWatchOnly = "terminal_watch_only"
 	ImmediateAction   = "immediate_action"
@@ -159,11 +191,11 @@ func (s *externalDispatcher) routeReadyExternalInbox(ctx context.Context, store 
 			selection.expedite(ev.ReceivedAt)
 		}
 		ready.selection = selection
-		if len(selection.Watches()) > 0 && (watchOnly || tier == tierAction || ev.EntityState.IsTerminal()) {
+		if len(selection.Watches()) > 0 && (watchOnly || tier == tierAction || ev.EntityState.IsTerminal() || hasPendingWatches(ev.Plan, tier)) {
 			readyWatches, nextWatchAt := splitWatchesByDelay(now, ev.ReceivedAt, selection.Watches())
 			if len(readyWatches) > 0 {
 				if retry, err := s.pace.Route(ev.Key, "watch", s.Watches(ctx, now, ev, readyWatches), now); err != nil {
-					failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.Key, retry, ev.Plan, false))
+					failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.Key, retry, pendingWatchesPlan(ev.Plan, time.Time{}, true), false))
 					continue
 				}
 			}
@@ -186,7 +218,7 @@ func (s *externalDispatcher) routeReadyExternalInbox(ctx context.Context, store 
 			continue
 		}
 		if selection.ReadyAt().After(now) {
-			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.Key, earliestTime(selection.ReadyAt(), ready.watchDeferredAt), nil, false))
+			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.Key, earliestTime(selection.ReadyAt(), ready.watchDeferredAt), pendingWatchesPlan(ev.Plan, ready.watchDeferredAt, false), false))
 			continue
 		}
 		if plan, ok := DeterministicExternalPlan(ev, selection, tier, tierFYI); ok {
@@ -257,7 +289,7 @@ func (s *externalDispatcher) triageExternalInboxBatch(ctx context.Context, store
 	if err != nil {
 		failures := []error{err}
 		for _, ev := range group {
-			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.work.Key, s.pace.RouteRetry(ev.work.Key, "triage", err, now), nil, false))
+			failures = append(failures, store.SaveExternalInboxProgress(ctx, ev.work.Key, s.pace.RouteRetry(ev.work.Key, "triage", err, now), pendingWatchesPlan(ev.work.Plan, ev.watchDeferredAt, false), false))
 		}
 		return errors.Join(failures...)
 	}
@@ -291,7 +323,7 @@ func (s *externalDispatcher) triageExternalInboxBatch(ctx context.Context, store
 				readyWatches, nextWatchAt = splitWatchesByDelay(now, ev.work.ReceivedAt, sel.Watches())
 				if len(readyWatches) > 0 {
 					if retry, err := s.pace.Route(ev.work.Key, "terminal watch", s.Watches(ctx, now, ev.work, readyWatches), now); err != nil {
-						failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, ev.work.Plan, false))
+						failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, pendingWatchesPlan(ev.work.Plan, nextWatchAt, true), false))
 						continue
 					}
 				}
@@ -306,7 +338,7 @@ func (s *externalDispatcher) triageExternalInboxBatch(ctx context.Context, store
 		v := verdicts[i]
 		plan, err := ExternalPlanFromVerdict(ev.work, ev.selection, v.Disposition, v.Owner, v.FYI)
 		if retry, err := s.pace.Route(ev.work.Key, "plan", err, now); err != nil {
-			failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, nil, false))
+			failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, pendingWatchesPlan(ev.work.Plan, ev.watchDeferredAt, false), false))
 			continue
 		}
 		// Policy and visibility can change while the model is answering.
@@ -363,7 +395,7 @@ func (s *externalDispatcher) triageExternalInboxBatch(ctx context.Context, store
 			readyWatches, nextWatchAt := splitWatchesByDelay(now, ev.work.ReceivedAt, ev.selection.Watches())
 			if len(readyWatches) > 0 {
 				if retry, err := s.pace.Route(ev.work.Key, "action watch", s.Watches(ctx, now, ev.work, readyWatches), now); err != nil {
-					failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, nil, false))
+					failures = append(failures, err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, pendingWatchesPlan(ev.work.Plan, earliestTime(ev.watchDeferredAt, nextWatchAt), true), false))
 					continue
 				}
 			}
@@ -377,16 +409,17 @@ func (s *externalDispatcher) triageExternalInboxBatch(ctx context.Context, store
 
 func (s *externalDispatcher) admitExternalPlan(ctx context.Context, store ExternalDispatchStore, now time.Time, ev externalInboxReady, deferredClassify bool) error {
 	ev.plan.Admitted = true
+	ev.plan.PendingWatches = pendingWatchesFlag(!ev.watchDeferredAt.IsZero())
 	if ev.plan.Owner != nil && ev.work.ManualTask == "" {
 		if retry, err := s.pace.Route(ev.work.Key, "owner", s.coalesceExternalOwner(ctx, store, &ev), now); err != nil {
-			return errors.Join(err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, nil, false))
+			return errors.Join(err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, pendingWatchesPlan(ev.work.Plan, ev.watchDeferredAt, false), false))
 		}
 	}
 	if deferredClassify &&
 		(ev.plan.Owner == nil || ev.selection.DeliveryRoute(*ev.plan.Owner) != w.ExternalDeliverySupervisorFirst) &&
 		!ev.work.SharedCursor && ev.work.ManualTask == "" && !ev.work.WatchOnly {
 		if retry, err := s.pace.Route(ev.work.Key, "classify", s.Classify(ctx, ev.work, tierAction), now); err != nil {
-			return errors.Join(err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, nil, false))
+			return errors.Join(err, store.SaveExternalInboxProgress(ctx, ev.work.Key, retry, pendingWatchesPlan(ev.work.Plan, ev.watchDeferredAt, false), false))
 		}
 	}
 	if err := store.SaveExternalInboxProgress(ctx, ev.work.Key, now, &ev.plan, false); err != nil {
@@ -442,6 +475,7 @@ func (s *externalDispatcher) coalesceExternalOwner(ctx context.Context, store Ex
 
 func (s *externalDispatcher) deliverExternalPlan(ctx context.Context, store ExternalDispatchStore, now time.Time, ev externalInboxReady) error {
 	plan := &ev.plan
+	plan.PendingWatches = pendingWatchesFlag(!ev.watchDeferredAt.IsZero())
 	when := time.Time{}
 	waitFor := func(at time.Time) {
 		if when.IsZero() || at.Before(when) {

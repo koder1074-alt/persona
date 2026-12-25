@@ -169,3 +169,23 @@ func (c *Component) CheckExternalWatch(ctx context.Context, watch w.ExternalWatc
 	c.host.Logf("inbox: external watch %s skipped by run_if error (%v)", watch.ID, err)
 	return false
 }
+
+// CheckExternalWatchWithReceipt checks whether (watch.ID, eventKey) already has a persisted hit
+// receipt before evaluating watch.RunIf. This avoids re-running potentially stateful run_if
+// commands on outbox retries or mixed immediate/delayed deadlines while keeping run_if skips
+// free of hit receipts (preserving one_shot watches) and leaving atomic claim to the caller.
+func (c *Component) CheckExternalWatchWithReceipt(
+	ctx context.Context,
+	watch w.ExternalWatch,
+	eventKey string,
+	hasHit func(context.Context, w.ExternalWatchID, string) (bool, error),
+) (bool, error) {
+	if watch.RunIf == nil || strings.TrimSpace(watch.RunIf.Command) == "" {
+		return true, nil
+	}
+	alreadyClaimed, err := hasHit(ctx, watch.ID, eventKey)
+	if err != nil || alreadyClaimed {
+		return false, err
+	}
+	return c.CheckExternalWatch(ctx, watch), nil
+}

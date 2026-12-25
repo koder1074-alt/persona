@@ -76,15 +76,13 @@ func (s *Service) ownerSubscribedExternalWatch(ctx context.Context, machine, ses
 func (s *Service) deliverExternalWatches(ctx context.Context, store externalInboxStore, now time.Time, work w.ExternalInboxWork, watches []w.ExternalWatch) error {
 	var failures []error
 	for _, watch := range watches {
-		if !s.schedule().CheckExternalWatch(ctx, watch) {
-			continue
-		}
-		claimedWatch, claimed, err := store.ClaimExternalWatchHit(ctx, watch.ID, work.Key, now)
-		if err != nil {
+		if ok, err := s.schedule().CheckExternalWatchWithReceipt(ctx, watch, work.Key, store.HasExternalWatchHit); err != nil || !ok {
 			failures = append(failures, err)
 			continue
 		}
-		if !claimed {
+		claimedWatch, claimed, err := store.ClaimExternalWatchHit(ctx, watch.ID, work.Key, now)
+		if err != nil || !claimed {
+			failures = append(failures, err)
 			continue
 		}
 		s.broadcastWatchesChanged(ctx)

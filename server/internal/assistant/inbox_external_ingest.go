@@ -18,6 +18,7 @@ type externalInboxStore interface {
 	taskapp.ExternalSweepStore
 	ConfiguredExternalRefs(context.Context, []assistantwire.ExternalRef) ([]assistantwire.ExternalRef, error)
 	taskapp.ExternalRouteReader
+	HasExternalWatchHit(context.Context, assistantwire.ExternalWatchID, string) (bool, error)
 	ClaimExternalWatchHit(context.Context, assistantwire.ExternalWatchID, string, time.Time) (assistantwire.ExternalWatch, bool, error)
 	ReleaseExternalWatchHit(context.Context, assistantwire.ExternalWatchID, string, time.Time) error
 	SaveExternalInboxItems(context.Context, []db.InboxRow, []assistantwire.ExternalInboxEvent, time.Time) error

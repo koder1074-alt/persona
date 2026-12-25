@@ -154,12 +154,21 @@ func TestExternalWatchReleaseRestoresOneShotAndAllowsRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if has, err := d.HasExternalWatchHit(ctx, oneShot.ID, "ev-1"); err != nil || has {
+		t.Fatalf("HasExternalWatchHit before claim = (%v, %v), want (false, nil)", has, err)
+	}
 	claimed, ok, err := d.ClaimExternalWatchHit(ctx, oneShot.ID, "ev-1", now)
 	if err != nil || !ok || claimed.Status != w.ExternalWatchCompleted || claimed.TriggerCount != 1 {
 		t.Fatalf("initial claim: %+v ok=%v err=%v", claimed, ok, err)
 	}
+	if has, err := d.HasExternalWatchHit(ctx, oneShot.ID, "ev-1"); err != nil || !has {
+		t.Fatalf("HasExternalWatchHit after claim = (%v, %v), want (true, nil)", has, err)
+	}
 	if err := d.ReleaseExternalWatchHit(ctx, oneShot.ID, "ev-1", now.Add(time.Second)); err != nil {
 		t.Fatalf("release: %v", err)
+	}
+	if has, err := d.HasExternalWatchHit(ctx, oneShot.ID, "ev-1"); err != nil || has {
+		t.Fatalf("HasExternalWatchHit after release = (%v, %v), want (false, nil)", has, err)
 	}
 	// Releasing an already-released key must be an idempotent no-op.
 	if err := d.ReleaseExternalWatchHit(ctx, oneShot.ID, "ev-1", now.Add(2*time.Second)); err != nil {
@@ -176,6 +185,9 @@ func TestExternalWatchReleaseRestoresOneShotAndAllowsRetry(t *testing.T) {
 	retried, ok, err := d.ClaimExternalWatchHit(ctx, oneShot.ID, "ev-1", now.Add(3*time.Second))
 	if err != nil || !ok || retried.Status != w.ExternalWatchCompleted || retried.TriggerCount != 1 {
 		t.Fatalf("retry claim failed: %+v ok=%v err=%v", retried, ok, err)
+	}
+	if has, err := d.HasExternalWatchHit(ctx, oneShot.ID, "ev-1"); err != nil || !has {
+		t.Fatalf("HasExternalWatchHit after retry claim = (%v, %v), want (true, nil)", has, err)
 	}
 }
 

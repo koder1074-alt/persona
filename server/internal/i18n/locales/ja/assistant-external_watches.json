@@ -38,6 +38,7 @@
   "filter_exclude_bots": "ボット・アプリ送信者を除外します。",
   "filter_body_only": "キーワードとメンションは本文のみ一致させます（タイトル除外）。",
   "delay_seconds": "受信から {seconds} 秒待ってから判定・発火します。",
-  "run_if_gate": "発火前のローカル確認コマンド（終了コード 0 で続行、0 以外は静かにスキップ）: {command}",
+  "run_if_gate": "発火前のローカル確認コマンド（on_error=skip・fail-closed: 終了コード 0 で続行、0 以外の終了・タイムアウト・確認エラーは静かにスキップ）: {command}",
+  "run_if_gate_fail_open": "発火前のローカル確認コマンド（on_error=run・fail-open: 終了コード 0 で続行、終了コード 1 のみ静かにスキップ、終了コード 2 以上・タイムアウト・ノード/RPC 確認失敗でも通知・起動・自動返信をそのまま実行）: {command}",
   "declined": "ウォッチルールの変更を拒否しました。"
 }

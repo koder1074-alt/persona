@@ -158,30 +158,162 @@ func TestCheckExternalWatch(t *testing.T) {
 	}
 }
 
-func TestExternalWatchApprovalSummaryIncludesTriggerGateFields(t *testing.T) {
-	spec := w.ExternalWatchInput{
-		Title: "Oncall watch",
-		PreFilter: w.ExternalPreFilter{
-			ExcludeBots:   true,
-			MatchBodyOnly: true,
+func TestCheckExternalWatchWithReceipt(t *testing.T) {
+	watchWithGate := w.ExternalWatch{
+		ID: "watch_receipt_1",
+		ExternalWatchInput: w.ExternalWatchInput{
+			MachineID: "srv",
+			RunIf:     &w.ExternalWatchRunIf{Command: "test -e /tmp/gate", Timeout: 10, OnError: w.ExternalWatchRunIfErrorSkip},
 		},
-		DelaySeconds: 45,
-		RunIf:        &w.ExternalWatchRunIf{Command: "test -e /tmp/oncall"},
-		OnMatch:      w.ExternalWatchActionWake,
 	}
-	for _, tc := range []struct {
-		lang i18n.Lang
-		want []string
-	}{
-		{i18n.En, []string{"Exclude bot/app senders.", "message body only", "45s", "test -e /tmp/oncall"}},
-		{i18n.ZhHans, []string{"排除机器人", "消息正文", "45 秒", "test -e /tmp/oncall"}},
-		{i18n.Ja, []string{"ボット", "本文のみ", "45 秒", "test -e /tmp/oncall"}},
-	} {
-		summary := ExternalWatchApprovalSummary(tc.lang, false, "Lark", spec)
-		for _, sub := range tc.want {
-			if !strings.Contains(summary, sub) {
-				t.Errorf("%s summary missing %q:\n%s", tc.lang, sub, summary)
-			}
+
+	t.Run("skips hasHit and RPC when watch has no run_if", func(t *testing.T) {
+		h := &watchCheckHost{defaultMachine: "srv"}
+		c := &Component{host: h}
+		hasHitCalls := 0
+		ok, err := c.CheckExternalWatchWithReceipt(t.Context(), w.ExternalWatch{ID: "w_plain"}, "ev-1", func(context.Context, w.ExternalWatchID, string) (bool, error) {
+			hasHitCalls++
+			return true, nil
+		})
+		if err != nil || !ok || hasHitCalls != 0 || h.calls != 0 {
+			t.Fatalf("got ok=%v err=%v hasHitCalls=%d rpcCalls=%d, want true nil 0 0", ok, err, hasHitCalls, h.calls)
+		}
+	})
+
+	t.Run("existing hit receipt skips run_if RPC", func(t *testing.T) {
+		h := &watchCheckHost{defaultMachine: "srv", result: proto.RoutineCheckResult{ExitCode: 0}}
+		c := &Component{host: h}
+		ok, err := c.CheckExternalWatchWithReceipt(t.Context(), watchWithGate, "ev-claimed", func(context.Context, w.ExternalWatchID, string) (bool, error) {
+			return true, nil
+		})
+		if err != nil || ok || h.calls != 0 {
+			t.Fatalf("existing receipt ran run_if: ok=%v err=%v rpcCalls=%d, want false nil 0", ok, err, h.calls)
+		}
+	})
+
+	t.Run("hasHit store error fails safe without running run_if", func(t *testing.T) {
+		h := &watchCheckHost{defaultMachine: "srv", result: proto.RoutineCheckResult{ExitCode: 0}}
+		c := &Component{host: h}
+		wantErr := errors.New("db offline")
+		ok, err := c.CheckExternalWatchWithReceipt(t.Context(), watchWithGate, "ev-err", func(context.Context, w.ExternalWatchID, string) (bool, error) {
+			return false, wantErr
+		})
+		if !errors.Is(err, wantErr) || ok || h.calls != 0 {
+			t.Fatalf("store error ran run_if: ok=%v err=%v rpcCalls=%d", ok, err, h.calls)
+		}
+	})
+
+	t.Run("unclaimed event evaluates run_if normally", func(t *testing.T) {
+		h := &watchCheckHost{defaultMachine: "srv", result: proto.RoutineCheckResult{ExitCode: 1}}
+		c := &Component{host: h}
+		ok, err := c.CheckExternalWatchWithReceipt(t.Context(), watchWithGate, "ev-skip", func(context.Context, w.ExternalWatchID, string) (bool, error) {
+			return false, nil
+		})
+		if err != nil || ok || h.calls != 1 {
+			t.Fatalf("skip result: ok=%v err=%v rpcCalls=%d, want false nil 1", ok, err, h.calls)
+		}
+
+		h.result = proto.RoutineCheckResult{ExitCode: 0}
+		ok, err = c.CheckExternalWatchWithReceipt(t.Context(), watchWithGate, "ev-pass", func(context.Context, w.ExternalWatchID, string) (bool, error) {
+			return false, nil
+		})
+		if err != nil || !ok || h.calls != 2 {
+			t.Fatalf("pass result: ok=%v err=%v rpcCalls=%d, want true nil 2", ok, err, h.calls)
+		}
+	})
+}
+
+func TestExternalWatchApprovalSummaryIncludesTriggerGateFields(t *testing.T) {
+	baseSpec := func(onError w.ExternalWatchRunIfErrorPolicy) w.ExternalWatchInput {
+		return w.ExternalWatchInput{
+			Title: "Oncall watch",
+			PreFilter: w.ExternalPreFilter{
+				ExcludeBots:   true,
+				MatchBodyOnly: true,
+			},
+			DelaySeconds: 45,
+			RunIf:        &w.ExternalWatchRunIf{Command: "test -e /tmp/oncall", OnError: onError},
+			OnMatch:      w.ExternalWatchActionWake,
 		}
 	}
+
+	for _, onError := range []w.ExternalWatchRunIfErrorPolicy{"", w.ExternalWatchRunIfErrorSkip} {
+		label := string(onError)
+		if label == "" {
+			label = "default"
+		}
+		t.Run("fail_closed_"+label, func(t *testing.T) {
+			spec := baseSpec(onError)
+			for _, tc := range []struct {
+				lang   i18n.Lang
+				want   []string
+				forbid []string
+			}{
+				{
+					lang:   i18n.En,
+					want:   []string{"Exclude bot/app senders.", "message body only", "45s", "test -e /tmp/oncall", "on_error=skip", "fail-closed", "timeout"},
+					forbid: []string{"fail-open", "on_error=run"},
+				},
+				{
+					lang:   i18n.ZhHans,
+					want:   []string{"排除机器人", "消息正文", "45 秒", "test -e /tmp/oncall", "on_error=skip", "fail-closed", "超时"},
+					forbid: []string{"fail-open", "on_error=run"},
+				},
+				{
+					lang:   i18n.Ja,
+					want:   []string{"ボット", "本文のみ", "45 秒", "test -e /tmp/oncall", "on_error=skip", "fail-closed", "タイムアウト"},
+					forbid: []string{"fail-open", "on_error=run"},
+				},
+			} {
+				summary := ExternalWatchApprovalSummary(tc.lang, false, "Lark", spec)
+				for _, sub := range tc.want {
+					if !strings.Contains(summary, sub) {
+						t.Errorf("%s summary missing %q:\n%s", tc.lang, sub, summary)
+					}
+				}
+				for _, sub := range tc.forbid {
+					if strings.Contains(summary, sub) {
+						t.Errorf("%s fail-closed summary must not contain %q:\n%s", tc.lang, sub, summary)
+					}
+				}
+			}
+		})
+	}
+
+	t.Run("fail_open_run", func(t *testing.T) {
+		spec := baseSpec(w.ExternalWatchRunIfErrorRun)
+		for _, tc := range []struct {
+			lang   i18n.Lang
+			want   []string
+			forbid []string
+		}{
+			{
+				lang:   i18n.En,
+				want:   []string{"test -e /tmp/oncall", "on_error=run", "fail-open", "only exit 1 skips silently", "exit >1", "timeout", "node/RPC"},
+				forbid: []string{"on_error=skip", "fail-closed"},
+			},
+			{
+				lang:   i18n.ZhHans,
+				want:   []string{"test -e /tmp/oncall", "on_error=run", "fail-open", "仅退出码 1 静默跳过", "退出码 >1", "超时", "节点/RPC"},
+				forbid: []string{"on_error=skip", "fail-closed"},
+			},
+			{
+				lang:   i18n.Ja,
+				want:   []string{"test -e /tmp/oncall", "on_error=run", "fail-open", "終了コード 1 のみ静かにスキップ", "終了コード 2 以上", "タイムアウト", "ノード/RPC"},
+				forbid: []string{"on_error=skip", "fail-closed"},
+			},
+		} {
+			summary := ExternalWatchApprovalSummary(tc.lang, false, "Lark", spec)
+			for _, sub := range tc.want {
+				if !strings.Contains(summary, sub) {
+					t.Errorf("%s fail-open summary missing %q:\n%s", tc.lang, sub, summary)
+				}
+			}
+			for _, sub := range tc.forbid {
+				if strings.Contains(summary, sub) {
+					t.Errorf("%s fail-open summary must not contain %q:\n%s", tc.lang, sub, summary)
+				}
+			}
+		}
+	})
 }

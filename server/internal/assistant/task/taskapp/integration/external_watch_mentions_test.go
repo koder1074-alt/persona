@@ -48,6 +48,10 @@ func (*watchEventStore) ExternalInboxCaptureRefs(_ context.Context, refs []w.Ext
 	return nil, refs, nil
 }
 
+func (*watchEventStore) HasExternalWatchHit(context.Context, w.ExternalWatchID, string) (bool, error) {
+	return false, nil
+}
+
 func (*watchEventStore) ClaimExternalWatchHit(context.Context, w.ExternalWatchID, string, time.Time) (w.ExternalWatch, bool, error) {
 	return w.ExternalWatch{}, false, nil
 }

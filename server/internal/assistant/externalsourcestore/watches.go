@@ -179,6 +179,19 @@ func (s *Store) DeleteExternalWatch(ctx context.Context, id assistantwire.Extern
 	return err
 }
 
+// HasExternalWatchHit reports whether (watch_id, event_key) already has a persisted hit receipt.
+func (s *Store) HasExternalWatchHit(ctx context.Context, id assistantwire.ExternalWatchID, eventKey string) (bool, error) {
+	var claimed bool
+	err := db.ReadSnapshot(ctx, s.database, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1 FROM assistant_external_watch_hits
+				WHERE watch_id = $1 AND event_key = $2
+			)`, id, eventKey).Scan(&claimed)
+	})
+	return claimed, err
+}
+
 // ClaimExternalWatchHit durably claims a single trigger of (watch_id, event_key) while the watch is active.
 // If the watch is one-shot, it atomically marks the watch completed and disables its paired binding in the same transaction.
 func (s *Store) ClaimExternalWatchHit(ctx context.Context, id assistantwire.ExternalWatchID, eventKey string, now time.Time) (assistantwire.ExternalWatch, bool, error) {

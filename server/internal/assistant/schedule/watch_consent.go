@@ -99,7 +99,12 @@ func ExternalWatchApprovalSummary(l i18n.Lang, resume bool, source string, spec 
 		parts = append(parts, i18n.T(l, prefix+"delay_seconds", i18n.Args{"seconds": spec.DelaySeconds}))
 	}
 	if spec.RunIf != nil && strings.TrimSpace(spec.RunIf.Command) != "" {
-		parts = append(parts, i18n.T(l, prefix+"run_if_gate", i18n.Args{"command": textfmt.Clip(textfmt.OneLine(spec.RunIf.Command), 160)}))
+		cmd := textfmt.Clip(textfmt.OneLine(spec.RunIf.Command), 160)
+		if spec.RunIf.OnError == w.ExternalWatchRunIfErrorRun {
+			parts = append(parts, i18n.T(l, prefix+"run_if_gate_fail_open", i18n.Args{"command": cmd}))
+		} else {
+			parts = append(parts, i18n.T(l, prefix+"run_if_gate", i18n.Args{"command": cmd}))
+		}
 	}
 	if spec.OnMatch == w.ExternalWatchActionWake {
 		parts = append(parts, i18n.T(l, prefix+"on_match_wake"))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,13 +19,17 @@ import (
 
 type watchRunIfIntegrationHub struct {
 	inboxHub
-	mu          sync.Mutex
-	checkCalls  int
-	checkResult proto.RoutineCheckResult
-	checkErr    error
-	wakeCalls   int
-	notifyCalls int
-	done        chan struct{}
+	mu              sync.Mutex
+	checkCalls      int
+	checkByCmd      map[string]int
+	checkResult     proto.RoutineCheckResult
+	checkByCmdRes   map[string]proto.RoutineCheckResult
+	checkErr        error
+	wakeCalls       int
+	notifyCalls     int
+	notifyByWatch   map[w.ExternalWatchID]int
+	failNotifyWatch map[w.ExternalWatchID]bool
+	done            chan struct{}
 }
 
 func (h *watchRunIfIntegrationHub) Hello(context.Context) (w.Hello, error) {
@@ -44,7 +49,17 @@ func (h *watchRunIfIntegrationHub) DeviceCall(_ context.Context, p w.DeviceCall)
 	switch p.Method {
 	case proto.MethodRoutineCheck:
 		h.checkCalls++
+		var params proto.RoutineCheckParams
+		rawParams, _ := json.Marshal(p.Params)
+		_ = json.Unmarshal(rawParams, &params)
+		if h.checkByCmd == nil {
+			h.checkByCmd = map[string]int{}
+		}
+		h.checkByCmd[params.Command]++
 		res, err := h.checkResult, h.checkErr
+		if custom, ok := h.checkByCmdRes[params.Command]; ok {
+			res = custom
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -59,23 +74,40 @@ func (h *watchRunIfIntegrationHub) DeviceCall(_ context.Context, p w.DeviceCall)
 	}
 }
 
-func (h *watchRunIfIntegrationHub) NotifyRequest(_ context.Context, _ w.NotifyRequest) (w.NotifyResult, error) {
+func (h *watchRunIfIntegrationHub) NotifyRequest(_ context.Context, req w.NotifyRequest) (w.NotifyResult, error) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	var watchID w.ExternalWatchID
+	if rest, ok := strings.CutPrefix(req.Notification.RelatedKey, "external-watch:"); ok {
+		id, _, _ := strings.Cut(rest, ":")
+		watchID = w.ExternalWatchID(id)
+	}
+	if h.failNotifyWatch[watchID] {
+		return w.NotifyResult{}, errors.New("transient push failure for " + string(watchID))
+	}
 	h.notifyCalls++
-	h.mu.Unlock()
+	if watchID != "" {
+		if h.notifyByWatch == nil {
+			h.notifyByWatch = map[w.ExternalWatchID]int{}
+		}
+		h.notifyByWatch[watchID]++
+	}
 	return w.NotifyResult{}, nil
 }
 
 type watchRunIfIntegrationStore struct {
 	*memPersonalInboxStore
-	mu      sync.Mutex
-	watches map[w.ExternalWatchID]w.ExternalWatch
-	hits    map[string]bool
-	items   map[w.ExternalInboxItemID]json.RawMessage
-	events  map[string]w.ExternalInboxWork
-	done    map[string]bool
-	readyAt map[string]time.Time
-	settled chan string
+	mu         sync.Mutex
+	watches    map[w.ExternalWatchID]w.ExternalWatch
+	watchOrder []w.ExternalWatchID
+	hits       map[string]bool
+	items      map[w.ExternalInboxItemID]json.RawMessage
+	events     map[string]w.ExternalInboxWork
+	done       map[string]bool
+	readyAt    map[string]time.Time
+	settled    chan string
+	deferred   chan string
+	feedCalls  int
 }
 
 func newWatchRunIfIntegrationStore(t *testing.T, watches ...w.ExternalWatch) *watchRunIfIntegrationStore {
@@ -89,11 +121,24 @@ func newWatchRunIfIntegrationStore(t *testing.T, watches ...w.ExternalWatch) *wa
 		done:                  map[string]bool{},
 		readyAt:               map[string]time.Time{},
 		settled:               make(chan string, 16),
+		deferred:              make(chan string, 16),
 	}
 	for _, watch := range watches {
 		st.watches[watch.ID] = watch
+		st.watchOrder = append(st.watchOrder, watch.ID)
 	}
 	return st
+}
+
+func (s *watchRunIfIntegrationStore) AppendFeed(_ context.Context, _ db.FeedRow) error {
+	s.mu.Lock()
+	s.feedCalls++
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *watchRunIfIntegrationStore) FeedItem(_ context.Context, _ string) (*db.FeedRow, error) {
+	return nil, nil
 }
 
 func (s *watchRunIfIntegrationStore) SaveExternalInboxItems(ctx context.Context, rows []db.InboxRow, events []w.ExternalInboxEvent, now time.Time) error {
@@ -140,12 +185,18 @@ func (s *watchRunIfIntegrationStore) ExternalRoutingConfiguration(_ context.Cont
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var watches []w.ExternalWatch
-	for _, watch := range s.watches {
-		if watch.Status == w.ExternalWatchActive {
+	for _, id := range s.watchOrder {
+		if watch, ok := s.watches[id]; ok && watch.Status == w.ExternalWatchActive {
 			watches = append(watches, watch)
 		}
 	}
 	return w.ExternalRoutingConfiguration{Watches: watches}, nil
+}
+
+func (s *watchRunIfIntegrationStore) HasExternalWatchHit(_ context.Context, id w.ExternalWatchID, eventKey string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hits[string(id)+"\x00"+eventKey], nil
 }
 
 func (s *watchRunIfIntegrationStore) ClaimExternalWatchHit(_ context.Context, id w.ExternalWatchID, eventKey string, now time.Time) (w.ExternalWatch, bool, error) {
@@ -172,7 +223,20 @@ func (s *watchRunIfIntegrationStore) ClaimExternalWatchHit(_ context.Context, id
 func (s *watchRunIfIntegrationStore) ReleaseExternalWatchHit(_ context.Context, id w.ExternalWatchID, eventKey string, _ time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.hits, string(id)+"\x00"+eventKey)
+	k := string(id) + "\x00" + eventKey
+	if !s.hits[k] {
+		return nil
+	}
+	delete(s.hits, k)
+	if cur, ok := s.watches[id]; ok {
+		if cur.TriggerCount > 0 {
+			cur.TriggerCount--
+		}
+		if cur.OneShot && cur.Status == w.ExternalWatchCompleted {
+			cur.Status = w.ExternalWatchActive
+		}
+		s.watches[id] = cur
+	}
 	return nil
 }
 
@@ -215,14 +279,32 @@ func (*watchRunIfIntegrationStore) RecentExternalInboxOwners(context.Context, w.
 	return nil, nil
 }
 
-func (s *watchRunIfIntegrationStore) SaveExternalInboxProgress(_ context.Context, key string, when time.Time, _ *w.ExternalInboxPlan, complete bool) error {
+func (s *watchRunIfIntegrationStore) SaveExternalInboxProgress(_ context.Context, key string, when time.Time, plan *w.ExternalInboxPlan, complete bool) error {
 	s.mu.Lock()
 	s.readyAt[key] = when
 	s.done[key] = complete
+	if work, ok := s.events[key]; ok {
+		if plan != nil {
+			p := *plan
+			if plan.Owner != nil {
+				o := *plan.Owner
+				p.Owner = &o
+			}
+			work.Plan = &p
+		} else {
+			work.Plan = nil
+		}
+		s.events[key] = work
+	}
 	s.mu.Unlock()
 	if complete {
 		select {
 		case s.settled <- key:
+		default:
+		}
+	} else {
+		select {
+		case s.deferred <- key:
 		default:
 		}
 	}
@@ -358,4 +440,395 @@ func TestExternalWatchRunIfZeroTokenGateEndToEnd(t *testing.T) {
 	if cur.Status != w.ExternalWatchCompleted || cur.TriggerCount != 1 {
 		t.Fatalf("exit 0 watch state = %+v, want completed with trigger_count=1", cur)
 	}
+}
+
+func TestExternalWatchRunIfDeduplicatesOnOutboxRetryAndMixedDelays(t *testing.T) {
+	ref := w.ExternalRef{Provider: "lark", Container: w.ExternalRefNode{Kind: "chat", ID: "oc_dedup"}}
+	watchImmediate := w.ExternalWatch{
+		ID: "watch_imm_dedup",
+		ExternalWatchInput: w.ExternalWatchInput{
+			Title:       "Immediate gate",
+			ExternalRef: ref,
+			PreFilter:   w.ExternalPreFilter{Keywords: []string{"alert"}},
+			OnMatch:     w.ExternalWatchActionNotify,
+			MachineID:   "server",
+			SessionID:   "main",
+			RunIf:       &w.ExternalWatchRunIf{Command: "check_imm", Timeout: 10, OnError: w.ExternalWatchRunIfErrorSkip},
+		},
+		Status: w.ExternalWatchActive,
+	}
+	watchRetryFail := w.ExternalWatch{
+		ID: "watch_fail_dedup",
+		ExternalWatchInput: w.ExternalWatchInput{
+			Title:       "Retryable gate",
+			ExternalRef: ref,
+			PreFilter:   w.ExternalPreFilter{Keywords: []string{"alert"}},
+			OnMatch:     w.ExternalWatchActionNotify,
+			MachineID:   "server",
+			SessionID:   "main",
+			RunIf:       &w.ExternalWatchRunIf{Command: "check_retry", Timeout: 10, OnError: w.ExternalWatchRunIfErrorSkip},
+		},
+		Status: w.ExternalWatchActive,
+	}
+	watchDelayed := w.ExternalWatch{
+		ID: "watch_del_dedup",
+		ExternalWatchInput: w.ExternalWatchInput{
+			Title:        "Delayed gate",
+			ExternalRef:  ref,
+			PreFilter:    w.ExternalPreFilter{Keywords: []string{"alert"}},
+			OnMatch:      w.ExternalWatchActionNotify,
+			DelaySeconds: 600,
+			MachineID:    "server",
+			SessionID:    "main",
+			RunIf:        &w.ExternalWatchRunIf{Command: "check_del", Timeout: 10, OnError: w.ExternalWatchRunIfErrorSkip},
+		},
+		Status: w.ExternalWatchActive,
+	}
+
+	hub := &watchRunIfIntegrationHub{
+		checkResult:     proto.RoutineCheckResult{ExitCode: 0},
+		failNotifyWatch: map[w.ExternalWatchID]bool{watchRetryFail.ID: true},
+	}
+	st := newWatchRunIfIntegrationStore(t, watchImmediate, watchRetryFail, watchDelayed)
+	svc := newService(assistant.Options{
+		Hub:     hub,
+		Store:   func() assistant.Store { return st },
+		Modules: []modapi.Module{},
+		Logf:    t.Logf,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	ran := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-ran:
+		case <-time.After(10 * time.Second):
+		}
+	})
+	go func() {
+		defer close(ran)
+		svc.Run(ctx)
+	}()
+
+	wakeWorker := func(cursor string) {
+		t.Helper()
+		if err := svc.InboxCollected(ctx, w.InboxRound{Sources: []w.InboxSource{{
+			ID:       "lark",
+			Migrated: true,
+			Things: []connectorwire.InboxThing{{
+				Thread:  "chat:oc_dedup",
+				Kind:    "group",
+				Title:   "Ops room",
+				Preview: "routine heartbeat",
+				Sender:  "Bob",
+				Last:    cursor,
+				At:      time.Now().UTC(),
+				Extra:   &connectorwire.ThingExtra{Lark: json.RawMessage(`{"account_id":1,"feed_id":"oc_dedup","is_group":true}`)},
+			}},
+		}}}); err != nil {
+			t.Fatalf("wake InboxCollected(%s): %v", cursor, err)
+		}
+	}
+
+	// Pass 1: collect alert event. Immediate watch succeeds & persists hit receipt; retryable watch fails notify -> outbox retries.
+	if err := svc.InboxCollected(ctx, w.InboxRound{Sources: []w.InboxSource{{
+		ID:       "lark",
+		Migrated: true,
+		Things: []connectorwire.InboxThing{{
+			Thread:  "chat:oc_dedup",
+			Kind:    "group",
+			Title:   "Ops room",
+			Preview: "critical alert now",
+			Sender:  "Alice",
+			Last:    "ev_dedup_1",
+			At:      time.Now().UTC(),
+			Extra:   &connectorwire.ThingExtra{Lark: json.RawMessage(`{"account_id":1,"feed_id":"oc_dedup","is_group":true}`)},
+		}},
+	}}}); err != nil {
+		t.Fatalf("InboxCollected: %v", err)
+	}
+	var evKey string
+	select {
+	case evKey = <-st.deferred:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for pass 1 outbox retry deferral")
+	}
+
+	hub.mu.Lock()
+	if hub.checkByCmd["check_imm"] != 1 || hub.checkByCmd["check_retry"] != 1 || hub.checkByCmd["check_del"] != 0 ||
+		hub.notifyByWatch[watchImmediate.ID] != 1 || hub.notifyByWatch[watchRetryFail.ID] != 0 {
+		t.Fatalf("pass 1 state: checks=%+v notifies=%+v", hub.checkByCmd, hub.notifyByWatch)
+	}
+	hub.failNotifyWatch[watchRetryFail.ID] = false
+	hub.mu.Unlock()
+
+	// Pass 2 (outbox retry before delay expires): watchImmediate must NOT re-run check_imm;
+	// watchRetryFail succeeds; watchDelayed defers outbox until t0+60s.
+	st.mu.Lock()
+	st.readyAt[evKey] = time.Now().UTC().Add(-time.Second)
+	st.mu.Unlock()
+	wakeWorker("wake_retry_1")
+	select {
+	case <-st.deferred:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for delayed watch deferral after retry")
+	}
+
+	hub.mu.Lock()
+	if hub.checkByCmd["check_imm"] != 1 || hub.checkByCmd["check_retry"] != 2 || hub.checkByCmd["check_del"] != 0 ||
+		hub.notifyByWatch[watchImmediate.ID] != 1 || hub.notifyByWatch[watchRetryFail.ID] != 1 || hub.notifyByWatch[watchDelayed.ID] != 0 {
+		t.Fatalf("pass 2 state: checks=%+v notifies=%+v", hub.checkByCmd, hub.notifyByWatch)
+	}
+	hub.mu.Unlock()
+
+	// Pass 3 (delayed watch deadline reached): neither watchImmediate nor watchRetryFail re-runs run_if;
+	// watchDelayed runs check_del once, notifies once, and outbox settles.
+	st.mu.Lock()
+	work := st.events[evKey]
+	work.ReceivedAt = time.Now().UTC().Add(-601 * time.Second)
+	st.events[evKey] = work
+	st.readyAt[evKey] = time.Now().UTC().Add(-time.Second)
+	st.mu.Unlock()
+	wakeWorker("wake_delay_2")
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case settledKey := <-st.settled:
+			if settledKey == evKey {
+				goto settledOK
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for delayed watch pass to settle")
+		}
+	}
+settledOK:
+
+	hub.mu.Lock()
+	if hub.checkByCmd["check_imm"] != 1 || hub.checkByCmd["check_retry"] != 2 || hub.checkByCmd["check_del"] != 1 ||
+		hub.notifyByWatch[watchImmediate.ID] != 1 || hub.notifyByWatch[watchRetryFail.ID] != 1 || hub.notifyByWatch[watchDelayed.ID] != 1 {
+		t.Fatalf("pass 3 state: checks=%+v notifies=%+v", hub.checkByCmd, hub.notifyByWatch)
+	}
+	hub.mu.Unlock()
+}
+
+func TestExternalWatchDelayedFiresWhenResumingAdmittedHumanPlanWithEmptyGateTier(t *testing.T) {
+	ref := w.ExternalRef{Provider: "lark", Container: w.ExternalRefNode{Kind: "chat", ID: "oc_human_resumed"}}
+	delayedWatch := w.ExternalWatch{
+		ID: "watch_resumed_delay",
+		ExternalWatchInput: w.ExternalWatchInput{
+			Title:        "Delayed Human Alert",
+			ExternalRef:  ref,
+			PreFilter:    w.ExternalPreFilter{Keywords: []string{"disk"}},
+			OnMatch:      w.ExternalWatchActionNotify,
+			DelaySeconds: 60,
+			MachineID:    "server",
+			SessionID:    "main",
+			RunIf:        &w.ExternalWatchRunIf{Command: "check_human_delay", Timeout: 10, OnError: w.ExternalWatchRunIfErrorSkip},
+		},
+		Status: w.ExternalWatchActive,
+	}
+	hub := &watchRunIfIntegrationHub{
+		checkResult: proto.RoutineCheckResult{ExitCode: 0},
+	}
+	st := newWatchRunIfIntegrationStore(t, delayedWatch)
+	// Seed a Lark human group chat inbox item that was already model-triaged as TierAction:
+	// externalDispatch.Gate (inbox_external_worker.go:188) intentionally returns "" for human
+	// conversations (mail/Lark/chat/group), so only PendingWatches preserves delayed watch dispatch.
+	itemID := w.ExternalInboxItemID("lark:chat:oc_human_resumed")
+	rawItem, _ := json.Marshal(map[string]any{
+		"id":            string(itemID),
+		"source":        "lark",
+		"kind":          "group",
+		"title":         "Ops Room",
+		"preview":       "disk usage critical",
+		"sender":        "Alice",
+		"last":          "msg-1",
+		"tier":          "action",
+		"triaged_at":    "msg-1",
+		"triage_rev":    1,
+		"triaged_by":    "model",
+		"external_path": []w.ExternalRef{ref},
+	})
+	st.items[itemID] = rawItem
+	evKey := "lark:ev_resumed_human_1"
+	todoTarget := w.ExternalInboxTarget{Kind: w.ExternalTargetTodo, ID: "todo_already_delivered"}
+	pending := true
+	st.events[evKey] = w.ExternalInboxWork{
+		ExternalInboxEvent: w.ExternalInboxEvent{
+			Key:       evKey,
+			Ref:       ref,
+			EventID:   "msg-1",
+			Path:      []w.ExternalRef{ref},
+			InboxID:   itemID,
+			Cursor:    "msg-1",
+			Title:     "Ops Room",
+			Summary:   "disk usage critical",
+			Kind:      "group",
+			Senders:   []string{"Alice"},
+			WatchOnly: false,
+		},
+		ReceivedAt: time.Now().UTC().Add(-61 * time.Second),
+		Plan: &w.ExternalInboxPlan{
+			Admitted:       true,
+			PendingWatches: &pending,
+			Owner: &w.ExternalInboxDelivery{
+				Target:    todoTarget,
+				Scope:     todoTarget,
+				Delivered: true,
+			},
+		},
+	}
+	st.readyAt[evKey] = time.Now().UTC().Add(-time.Second)
+
+	svc := newService(assistant.Options{
+		Hub:     hub,
+		Store:   func() assistant.Store { return st },
+		Modules: []modapi.Module{},
+		Logf:    t.Logf,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	ran := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-ran:
+		case <-time.After(10 * time.Second):
+		}
+	})
+	go func() {
+		defer close(ran)
+		svc.Run(ctx)
+	}()
+
+	select {
+	case settledKey := <-st.settled:
+		if settledKey != evKey {
+			t.Fatalf("settled key = %q, want %q", settledKey, evKey)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for resumed human plan with delayed watch to settle")
+	}
+
+	hub.mu.Lock()
+	if hub.checkByCmd["check_human_delay"] != 1 || hub.notifyByWatch[delayedWatch.ID] != 1 {
+		t.Fatalf("delayed watch missed on resumed human plan: checks=%+v notifies=%+v", hub.checkByCmd, hub.notifyByWatch)
+	}
+	hub.mu.Unlock()
+	st.mu.Lock()
+	if st.feedCalls != 0 {
+		t.Fatalf("already-delivered owner plan re-delivered on resume: feedCalls=%d", st.feedCalls)
+	}
+	if plan := st.events[evKey].Plan; plan == nil || plan.PendingWatches == nil || *plan.PendingWatches {
+		t.Fatalf("PendingWatches not explicitly cleared after completion: %+v", plan)
+	}
+	st.mu.Unlock()
+}
+
+func TestExternalWatchDelayedRecoversFromPreUpgradeHumanPlanWithEmptyGateTier(t *testing.T) {
+	ref := w.ExternalRef{
+		Provider:  "lark",
+		Container: w.ExternalRefNode{Kind: "chat", ID: "oc_human_pre_upgrade"},
+	}
+	delayedWatch := w.ExternalWatch{
+		ID: "watch_human_pre_upgrade_delay",
+		ExternalWatchInput: w.ExternalWatchInput{
+			Title:        "Delayed escalation after upgrade",
+			ExternalRef:  ref,
+			PreFilter:    w.ExternalPreFilter{Keywords: []string{"disk"}},
+			OnMatch:      w.ExternalWatchActionNotify,
+			DelaySeconds: 60,
+			MachineID:    "node_test",
+			SessionID:    "main",
+			RunIf:        &w.ExternalWatchRunIf{Command: "check_pre_upgrade_delay", Timeout: 10, OnError: w.ExternalWatchRunIfErrorSkip},
+		},
+		Status: w.ExternalWatchActive,
+	}
+	hub := &watchRunIfIntegrationHub{
+		checkResult: proto.RoutineCheckResult{ExitCode: 0},
+	}
+	st := newWatchRunIfIntegrationStore(t, delayedWatch)
+	itemID := w.ExternalInboxItemID("lark:chat:oc_human_pre_upgrade")
+	rawItem, _ := json.Marshal(map[string]any{
+		"id":            string(itemID),
+		"source":        "lark",
+		"kind":          "group",
+		"title":         "Ops Room",
+		"preview":       "disk usage critical",
+		"sender":        "Alice",
+		"last":          "msg-1",
+		"tier":          "action",
+		"triaged_at":    "msg-1",
+		"triage_rev":    1,
+		"triaged_by":    "model",
+		"external_path": []w.ExternalRef{ref},
+	})
+	st.items[itemID] = rawItem
+
+	// Unmarshal from pre-upgrade JSON without pending_watches so PendingWatches is nil.
+	var legacyPlan w.ExternalInboxPlan
+	if err := json.Unmarshal([]byte(`{"admitted":true,"owner":{"target":{"id":"todo_pre_upgrade","kind":"todo"},"scope":{"id":"todo_pre_upgrade","kind":"todo"},"delivered":true}}`), &legacyPlan); err != nil {
+		t.Fatalf("unmarshal legacy plan: %v", err)
+	}
+	evKey := "lark:ev_pre_upgrade_human_1"
+	st.events[evKey] = w.ExternalInboxWork{
+		ExternalInboxEvent: w.ExternalInboxEvent{
+			Key:       evKey,
+			Ref:       ref,
+			EventID:   "msg-1",
+			Path:      []w.ExternalRef{ref},
+			InboxID:   itemID,
+			Cursor:    "msg-1",
+			Title:     "Ops Room",
+			Summary:   "disk usage critical",
+			Kind:      "group",
+			Senders:   []string{"Alice"},
+			WatchOnly: false,
+		},
+		ReceivedAt: time.Now().UTC().Add(-61 * time.Second),
+		Plan:       &legacyPlan,
+	}
+	st.readyAt[evKey] = time.Now().UTC().Add(-time.Second)
+
+	svc := newService(assistant.Options{
+		Hub:     hub,
+		Store:   func() assistant.Store { return st },
+		Modules: []modapi.Module{},
+		Logf:    t.Logf,
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	ran := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-ran:
+		case <-time.After(10 * time.Second):
+		}
+	})
+	go func() {
+		defer close(ran)
+		svc.Run(ctx)
+	}()
+
+	select {
+	case settledKey := <-st.settled:
+		if settledKey != evKey {
+			t.Fatalf("settled key = %q, want %q", settledKey, evKey)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for pre-upgrade human plan with delayed watch to settle")
+	}
+
+	hub.mu.Lock()
+	if hub.checkByCmd["check_pre_upgrade_delay"] != 1 || hub.notifyByWatch[delayedWatch.ID] != 1 {
+		t.Fatalf("pre-upgrade delayed watch missed: checks=%+v notifies=%+v", hub.checkByCmd, hub.notifyByWatch)
+	}
+	hub.mu.Unlock()
+	st.mu.Lock()
+	if st.feedCalls != 0 {
+		t.Fatalf("already-delivered owner re-delivered on pre-upgrade resume: feedCalls=%d", st.feedCalls)
+	}
+	if plan := st.events[evKey].Plan; plan == nil || plan.PendingWatches == nil || *plan.PendingWatches {
+		t.Fatalf("PendingWatches not explicitly false after completion: %+v", plan)
+	}
+	st.mu.Unlock()
 }
