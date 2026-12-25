@@ -712,6 +712,12 @@ def ui_governance_failures(change):
             if retired_paths:
                 before.update(change.repo.blobs(change.base, sorted(retired_paths)))
                 changed.update(ui_merged(change, sorted(retired_paths)))
+            removed_paths = {entry[3] for entry in catalogs[0].entries - catalogs[1].entries
+                             if len(entry) == 6 and entry[4] in slots.ROLES}
+            missing_snapshots = removed_paths - before.keys()
+            if missing_snapshots:
+                before.update(change.repo.blobs(change.base, sorted(missing_snapshots)))
+                changed.update(ui_merged(change, sorted(missing_snapshots)))
             failures.extend(catalogs[0].losses(catalogs[1], before=before, after=changed))
             failures.extend(ui_move_failures(change, moves, owners))
             if moves and failures:

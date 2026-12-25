@@ -2157,7 +2157,7 @@ function Progress({ tasks }) {
 
     def test_conversation_row_callers_still_reject_bare_marks(self):
         # All Persona chats draws the sidebar's own row (#38161): a mark beside that row is still a new one
-        for path, anchor in (("web/src/views/shell/navigation/SidebarRows.tsx", "{renderConversationRowDecorations("),
+        for path, anchor in (("web/src/views/shell/navigation/SidebarRows.tsx", "{host && <span"),
                              ("web/src/views/shell/navigation/AllChatsPopover.tsx", "<SessionRow\n")):
             source = (ROOT / path).read_text(encoding="utf-8")
             self.assertEqual(source.count(anchor), 1)
@@ -2204,8 +2204,8 @@ function Progress({ tasks }) {
             ("web/src/views/inbox/InboxList.tsx", "markFromRow(it, !done)", "exportItem(it)", "row-actions"),
             ("web/src/views/shell/navigation/ConversationRowDecorations.tsx", "data-direction-indicator",
              "onClick={openDirection} data-direction-indicator", "conversation-row/react/bindings/renderConversationRowDecorations"),
-            ("web/src/views/shell/navigation/SidebarRows.tsx", "{renderConversationRowDecorations(",
-             "<span onClick={openDirection} />{renderConversationRowDecorations(", "row-actions/react/bindings/link"),
+            ("web/src/views/shell/navigation/SidebarRows.tsx", "{host && <span",
+             "<span onClick={openDirection} />{host && <span", "row-actions/react/bindings/link"),
             ("web/src/views/shell/navigation/AllChatsPopover.tsx", "<SessionRow\n",
              "<span onClick={openDirection} /><SessionRow\n", "row-actions/react/bindings/AllChatsPopover"),
             ("web/src/views/AgentRowMenu.tsx", "onSelect: () => onRename(s)", "onSelect: null", "context-menu"),
@@ -2346,13 +2346,34 @@ function Progress({ tasks }) {
                 self.assertEqual(source.count(marker), 1)
                 self.check({HOST: source}, {HOST: source.replace(marker, '<button id="extra" />' + marker)
                            if marker == '</header>' else source.replace(marker, marker + '<button id="extra" />')}, 'extra')
-        for prop in ("actions={toolbar}", "items={items}"):
-            self.check({HOST: source}, {HOST: source.replace(prop, prop.split("=")[0] + "={offeredHeaderActions}")},
-                       "unfiltered offers")
+        for old, new in (
+            ("actions={toolbar}", "actions={offeredHeaderActions}"),
+            ("items={wrapHeaderMenu(items)}", "items={offeredHeaderActions}"),
+            ("items={wrapHeaderMenu(items)}", "items={wrapHeaderMenu(offeredHeaderActions)}"),
+        ):
+            self.check({HOST: source}, {HOST: source.replace(old, new, 1)}, "unfiltered offers")
         row = '{key: "new-row", onSelect: launch}'
-        for edit in (source.replace('items={items}', 'items={items.concat([' + row + '])}'),
+        for edit in (source.replace('items={wrapHeaderMenu(items)}',
+                                    'items={wrapHeaderMenu(items.concat([' + row + ']))}'),
                      source.replace('const showMore =', 'items.push(' + row + '); const showMore =')):
             self.check({HOST: source}, {HOST: edit}, 'new-row')
+
+    def test_composer_draft_projection_call_cannot_be_removed(self):
+        path = CHAT + "composer-draft-placements.ts"
+        composer = SHELL_CHAT + "Composer.tsx"
+        source = (ROOT / composer).read_text(encoding="utf-8")
+        old = "projectComposerDraftTools(composerPlacements.draftTools).showPreview"
+        self.assertEqual(source.count(old), 1)
+        projection = (ROOT / path).read_text(encoding="utf-8")
+        before = {composer: source, path: projection}
+        after = {composer: source.replace(old, "false", 1), path: projection}
+        self.assertTrue(any(value.startswith("ComposerBody:projectComposerDraftTools(")
+                            for _, value in self.page_diff(before, after)))
+
+        bypass = projection.replace('visibility.get(COMPOSER_DRAFT_PREVIEW) === "pinned"', "false", 1)
+        self.assertNotEqual(bypass, projection)
+        self.assertTrue(any(value.startswith("projectComposerDraftTools:placement-gate:")
+                            for _, value in self.page_diff(before, {composer: source, path: bypass})))
 
     def test_web_chat_builders_reject_new_actions_and_ignore_copy_edits(self):
         for path, marker in [

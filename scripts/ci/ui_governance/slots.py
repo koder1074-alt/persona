@@ -261,6 +261,27 @@ class Catalog:
         removed = self.entries - candidate.entries
         problems = []
         paths = self.source_paths
+        # Clean up a manifest symbol that is absent from both the trusted base and merged sources.
+        # This cannot authorize deleting a live control in the same change (present in `before`),
+        # nor introducing a new control while dropping its registration (present in `after`).
+        stale = set()
+        for entry in removed:
+            if (len(entry) != 6 or entry[4] not in ROLES or before is None or after is None):
+                continue
+            path, name = entry[3], entry[5]
+            prior, current = before.get(path), after.get(path)
+            if (not isinstance(prior, bytes) or not prior.strip()
+                    or not isinstance(current, bytes) or not current.strip()
+                    or path.endswith(".html")):
+                continue
+            prior_symbols = {part for token in tokens(prior.decode("utf-8", "replace"))
+                             for part in token[0].split(".")}
+            current_symbols = {part for token in tokens(current.decode("utf-8", "replace"))
+                               for part in token[0].split(".")}
+            parts = set(name.split("."))
+            if not (parts <= prior_symbols) and not (parts <= current_symbols):
+                stale.add(entry)
+        removed.difference_update(stale)
         for old, new in candidate.moves_from(self).items():
             prior = (before or {}).get(old)
             source = (after or {}).get(new)

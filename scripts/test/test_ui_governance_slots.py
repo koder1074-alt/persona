@@ -21,6 +21,23 @@ class CatalogTests(unittest.TestCase):
                    binding={path: {"bindings": ["headerPlacements"]}})
         self.assertEqual(slots.Catalog(json.dumps({"slots": [row]})).source_paths, {path})
 
+    def test_a_symbol_absent_from_the_base_can_drop_its_stale_registration(self):
+        original = slots.Catalog(catalog(OLD))
+        candidate = slots.Catalog(catalog(OLD, binding={OLD: {"containers": ["Actions"]}}))
+        before = {OLD: b"struct Actions { var body: some View { Text(\"Ready\") } }"}
+        after = {OLD: before[OLD]}
+        self.assertEqual(original.losses(candidate, before=before, after=after), [])
+
+        live = {OLD: SOURCE.encode()}
+        errors = original.losses(candidate, before=live, after=live)
+        self.assertTrue(any("builders / menu" in error and "removed managed slot" in error
+                            for error in errors), errors)
+        revived = original.losses(candidate, before=before, after=live)
+        self.assertTrue(any("builders / menu" in error and "removed managed slot" in error
+                            for error in revived), revived)
+        missing_base = original.losses(candidate, after=after)
+        self.assertIn("removed managed slot", str(missing_base))
+
 
 class SlotSourceTests(CommandCase):
     def ui(self):

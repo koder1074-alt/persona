@@ -241,6 +241,29 @@ class GuardTests(unittest.TestCase):
                 problems = ratchet.parity_failures({**sources, path: sources[path].replace(old, new, 1)})
                 self.assertTrue(any(scope in problem and entry in problem for problem in problems), problems)
 
+    def test_web_entry_comments_do_not_hide_the_next_declaration(self):
+        path = "web/src/views/tasks/tasks-direction-okr-placements.ts"
+        source = (ROOT / path).read_text(encoding="utf-8")
+        entry = "module/task-workspace/direction-okr-collection"
+        target = "    [TASKS_DIRECTION_OKR_COLLECTION]:"
+        self.assertEqual(source.count(target), 1)
+        commented = source.replace(
+            target,
+            "    // Comment inside an entries block must not break raw web_runtime parsing (#41902).\n" + target,
+            1,
+        )
+        declarations = list(parity.web_runtime({path: commented}, "regular"))
+        self.assertIn((entry, "hidden"),
+                      [(entry_id, default.default_visibility)
+                       for region, entry_id, default in declarations
+                       if region == "core/tasks.direction-okr"])
+
+        changed = commented.replace('"hidden" as UIPlacementVisibility',
+                                    '"pinned" as UIPlacementVisibility')
+        sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in ratchet.parity_paths(ROOT)}
+        problems = ratchet.parity_failures({**sources, path: changed})
+        self.assertTrue(any(entry in problem and "pinned" in problem for problem in problems), problems)
+
     def test_scoped_model_binding_must_match_the_behavior_matrix(self):
         self.replace_catalog('"core/composer.model", pinned, "web", "android", "harmony", "ios"',
                              '"core/composer.model", pinned, "web", "android", "harmony"')

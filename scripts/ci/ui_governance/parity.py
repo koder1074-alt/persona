@@ -304,6 +304,9 @@ def web_runtime(sources, size):
     for path, text in sources.items():
         if not web_binding(path):
             continue
+        # The separator before the next property retains preceding comments. Mask them so
+        # the key anchor sees the actual declaration while preserving line positions.
+        text = source_without_comments(text)
         constants = dict(re.findall(r"\bconst\s+(\w+)\s*=\s*" + STRING, text))
         for _, binding in blocks(r"\bconst\s+\w+PlacementBinding\s*=\s*\{", text):
             region = resolve(required(r"\bregion\s*:\s*(" + VALUE + ")", binding), constants)

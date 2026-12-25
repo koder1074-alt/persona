@@ -21,7 +21,8 @@ const independent = name => /(?:Dialog|Modal|Form)$|^(form|dialog)$/.test(name);
 const controls = new Set(["Button", "IconButton", "button", "MenuItem", "DropdownMenu.Item", "DropdownMenuItem"]);
 const composerProjections = new Set([
   "resolveComposerLayout", "shellPlacements", "orderPlacementGroup", "fixedChatKeys",
-  "projectPinnedComposerSavedPrompts", "projectUIPlacements", "useStatusControls", "wants",
+  "projectPinnedComposerSavedPrompts", "projectComposerDraftTools", "projectUIPlacements",
+  "useStatusControls", "wants",
   "projectConversationChrome", "panelActions", "composerPlacements.trailingActions.has", "toolbar.map",
 ]);
 const branch = node => ts.isBinaryExpression(node) &&
@@ -1699,6 +1700,9 @@ function discover(source, imports, line, offers, config, facts = {}) {
       if (name.endsWith(".createElement") && /^(button|a|option)$/.test(arg)) add(node, arg);
       if (/\.(?:filter|sort|toSorted)$/.test(name) && /action|menu|toolbar|placement|visible|hidden|pinned/i.test(compact(node)))
         filters.push(name + ":" + node.arguments.map(compact).join(","));
+      const projectionOwner = ts.findAncestor(node, p => functionNode(p));
+      if (/^project/.test(ref(projectionOwner?.name)) && /\.get$/.test(name) && node.arguments.length === 1)
+        filters.push(ref(projectionOwner.name) + ":placement-gate:" + compact(node.parent));
       if (name === "resolveConversationHeaderPlacements") filters.push(name + ":" + ref(node.arguments[1]));
       if (name.endsWith(".concat") && /ordered|sorted|\.sort\(|placement/i.test(compact(node.expression)))
         for (const item of node.arguments) add(item, "after ordering", {}, target(item));
@@ -1817,6 +1821,10 @@ function analyze(path, text, config, optional, files = { [path]: text }, cache =
         next(node.expression);
       } else if (surface && ts.isCallExpression(node) && node.expression.name?.text === "concat") {
         next(node.expression.expression);
+        node.arguments.forEach(item => next(item));
+      } else if (surface === "overflow" && ts.isCallExpression(node) &&
+                 ref(node.expression) === "wrapHeaderMenu") {
+        // Usage attribution wraps the existing menu list without adding or removing entries.
         node.arguments.forEach(item => next(item));
       } else if (ts.isCallExpression(node) && ["map", "flatMap"].includes(node.expression.name?.text)) {
         const callback = node.arguments[0];
