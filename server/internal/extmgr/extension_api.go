@@ -47,8 +47,8 @@ func (ps *extensions) apiRoute(method, path string) (*hubExtension, extension.AP
 	return nil, extension.APIItem{}
 }
 
-// apiPrefix is the running extension serving prefix, independently of any one route. Internal probes and avatar
-// cache ownership use it when their fixed synthetic path need not be part of the public route allowlist.
+// apiPrefix is the running extension serving prefix, independently of any one route. Avatar cache ownership
+// uses it when an external URL needs the prefix's namespace rather than a concrete allowlisted route.
 func (ps *extensions) apiPrefix(prefix string) *hubExtension {
 	if ps == nil {
 		return nil
@@ -58,6 +58,36 @@ func (ps *extensions) apiPrefix(prefix string) *hubExtension {
 			continue
 		}
 		if !slices.ContainsFunc(p.Manifest.APIs(), func(a extension.APIItem) bool { return a.Prefix == prefix }) {
+			continue
+		}
+		if hp := ps.get(p.Record.ID); hp != nil && hp.proc != nil && hp.proxy != nil {
+			return hp
+		}
+	}
+	return nil
+}
+
+// apiServiceProvider returns the running extension whose API contribution serves (method, path) under prefix as
+// the primary service for feature. Narrowed route allowlists must explicitly match (method, path). Contributions
+// that declare a non-empty feature list must include feature, while an empty feature list retains compatibility
+// with legacy whole-prefix manifests.
+func (ps *extensions) apiServiceProvider(prefix, feature, method, path string) *hubExtension {
+	if ps == nil {
+		return nil
+	}
+	for _, p := range ps.reg.Snapshots() {
+		if !p.Record.Enabled || p.Problem != "" {
+			continue
+		}
+		if !slices.ContainsFunc(p.Manifest.APIs(), func(a extension.APIItem) bool {
+			if a.Prefix != prefix {
+				return false
+			}
+			if !(extwire.APIPrefix{Prefix: a.Prefix, Routes: a.Routes}).MatchesRoute(method, path) {
+				return false
+			}
+			return feature == "" || len(a.Features) == 0 || slices.Contains(a.Features, feature)
+		}) {
 			continue
 		}
 		if hp := ps.get(p.Record.ID); hp != nil && hp.proc != nil && hp.proxy != nil {

@@ -3,14 +3,29 @@ package extmgr
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/integrationcatalog"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/builtinext"
+	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/mailwire"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/subscriptions"
@@ -409,5 +424,244 @@ func TestCapabilityCatalogGitHubProvenance(t *testing.T) {
 	}
 	if compiled {
 		capabilityExtensionAt(t, h, "github")
+	}
+}
+
+type larkAPITestExtension struct {
+	hits     atomic.Int32
+	upstream *httptest.Server
+}
+
+func registerLarkAPITestExtension(t *testing.T, h *Manager, id, apiItems string, respond http.HandlerFunc) *larkAPITestExtension {
+	t.Helper()
+	ext := &larkAPITestExtension{}
+	ext.upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ext.hits.Add(1)
+		respond(w, r)
+	}))
+	t.Cleanup(ext.upstream.Close)
+
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bin", "run"), []byte("#!/bin/sh\nexec "+exe+" \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := fmt.Sprintf(`{
+		"manifest_version": 1, "id": %q, "name": %q, "version": "1.0.0",
+		"engines": {"plugin_protocol": 1},
+		"runtime": {"command": {%q: "bin/run"}, "http": true},
+		"activation_events": ["on_startup"],
+		"contributes": {"api": %s}
+	}`, id, id, runtime.GOOS+"-"+runtime.GOARCH, apiItems)
+	if err := os.WriteFile(filepath.Join(dir, extension.ManifestFile), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if h.extensions == nil {
+		h.extensions = newExtensionsWith(h.cfg.dir, nil, h.logf, h)
+		h.extensions.reg = extension.NewRegistry(t.TempDir(), nil, nil, 0)
+	}
+	p, err := h.extensions.reg.AddDev(dir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := url.Parse(ext.upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.Transport = roundTripFunc2(func(req *http.Request) (*http.Response, error) {
+		out := req.Clone(req.Context())
+		out.URL.Scheme = "http"
+		out.URL.Host = strings.TrimPrefix(ext.upstream.URL, "http://")
+		return http.DefaultTransport.RoundTrip(out)
+	})
+	h.extensions.byID[p.Record.ID] = &hubExtension{id: p.Record.ID, proc: &host.Proc{}, proxy: proxy}
+	return ext
+}
+
+func findIntegrationService(services []assistantwire.IntegrationServiceRead, id assistantwire.IntegrationResourceID) *assistantwire.IntegrationServiceRead {
+	for i := range services {
+		if services[i].ID == id {
+			return &services[i]
+		}
+	}
+	return nil
+}
+
+func TestIntegrationServicesIgnorePartialLarkAPIProviders(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		apiItems string
+	}{
+		{
+			// Published larkx 0.7.0-0.9.7 declares whole-prefix lark with only lark_docs and returns 404 on /status.
+			name:     "whole-prefix docs-only feature",
+			apiItems: `[{"id":"lark","prefix":"lark","features":["lark_docs"]}]`,
+		},
+		{
+			name:     "narrowed docs-only routes with lark_docs feature",
+			apiItems: `[{"id":"lark","prefix":"lark","routes":["GET /raw/documents/read","GET /raw/documents/reader/info","GET /raw/documents/media/{token}"],"features":["lark_docs"]}]`,
+		},
+		{
+			name:     "narrowed media routes without features",
+			apiItems: `[{"id":"lark-media","prefix":"lark","routes":["GET /media/{key}"]}]`,
+		},
+		{
+			name:     "narrowed routes excluding status even with lark feature",
+			apiItems: `[{"id":"lark","prefix":"lark","routes":["GET /raw/documents/read"],"features":["lark"]}]`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestManager(t)
+			ext := registerLarkAPITestExtension(t, h, "larkx", tc.apiItems, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/lark/raw/documents/read" {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"ok":true}`)
+					return
+				}
+				http.NotFound(w, r)
+			})
+
+			for _, reg := range h.IntegrationServiceRegistrations(t.Context()) {
+				if reg.ID == "lark" {
+					t.Fatalf("unexpected legacy lark service registration: %+v", reg.IntegrationServiceRead)
+				}
+			}
+			services := h.IntegrationServices(t.Context())
+			if svc := findIntegrationService(services, "lark"); svc != nil {
+				t.Fatalf("unexpected legacy lark service read: %+v", svc)
+			}
+			if got := ext.hits.Load(); got != 0 {
+				t.Fatalf("partial lark provider was probed %d times, want 0", got)
+			}
+
+			// Verify both catalog projections omit a phantom unavailable service:lark item while keeping larkx healthy.
+			exts, err := h.IntegrationExtensions(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			capExts, err := h.CapabilityExtensions(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			legacyCatalog := integrationcatalog.NewBook("assistant", integrationcatalog.NewInput(
+				integrationcatalog.Read(exts, nil),
+				integrationcatalog.Source[channel.View]{},
+				integrationcatalog.Source[assistantwire.IntegrationConnectorRead]{},
+				integrationcatalog.Source[assistantwire.IntegrationSubscriptionRead]{},
+				services,
+			)).LegacyCatalog()
+			for _, item := range legacyCatalog.Items {
+				if item.Ref.Kind == assistantwire.IntegrationKindService && item.Ref.ID == "lark" {
+					t.Fatalf("legacy catalog projected phantom lark service: %+v", item)
+				}
+			}
+			capCatalog := integrationcatalog.NewCapabilities("assistant", integrationcatalog.NewInput(
+				integrationcatalog.Read(capExts, nil),
+				integrationcatalog.Source[channel.View]{},
+				integrationcatalog.Source[assistantwire.IntegrationConnectorRead]{},
+				integrationcatalog.Source[assistantwire.IntegrationSubscriptionRead]{},
+				services,
+			), nil, nil, i18n.En).Catalog()
+			for _, item := range capCatalog.Items {
+				if item.Ref.Kind == assistantwire.CapabilityKindService && item.Ref.ID == "lark" {
+					t.Fatalf("capabilities catalog projected phantom lark service: %+v", item)
+				}
+			}
+
+			// The extension's own document route and declared features stay intact.
+			if tc.name == "whole-prefix docs-only feature" {
+				if features := h.features(); !slices.Contains(features, larkDocsFeature) || slices.Contains(features, "lark") {
+					t.Fatalf("features = %v, want %q without %q", features, larkDocsFeature, "lark")
+				}
+			}
+			if hp, _ := h.extensions.apiRoute(http.MethodGet, "/api/v1/lark/raw/documents/read"); tc.name != "narrowed media routes without features" && (hp == nil || hp.id != "larkx") {
+				t.Fatalf("doc route owner = %+v, want larkx", hp)
+			}
+		})
+	}
+}
+
+func TestIntegrationServicesProjectRealLarkGatewayAndSkipPartialSibling(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		apiItems string
+		status   int
+		body     string
+		want     assistantwire.IntegrationAvailability
+	}{
+		{
+			name:     "gateway with lark feature healthy",
+			apiItems: `[{"id":"lark","prefix":"lark","features":["lark","lark_docs"]}]`,
+			status:   http.StatusOK,
+			body:     `{"configured":true,"connected":true}`,
+			want:     integrationAvailable(),
+		},
+		{
+			name:     "narrowed gateway declaring status route",
+			apiItems: `[{"id":"lark","prefix":"lark","routes":["GET /status","GET /accounts"],"features":["lark"]}]`,
+			status:   http.StatusOK,
+			body:     `{"configured":true,"connected":false}`,
+			want:     integrationUnavailable(assistantwire.IntegrationReasonNotConnected),
+		},
+		{
+			name:     "legacy whole-prefix gateway without features reports real outage",
+			apiItems: `[{"id":"lark","prefix":"lark"}]`,
+			status:   http.StatusBadGateway,
+			body:     `{"error":"upstream down"}`,
+			want:     integrationReadFailed(),
+		},
+		{
+			name:     "extension with both partial and gateway api items",
+			apiItems: `[{"id":"docs","prefix":"lark","features":["lark_docs"]},{"id":"gw","prefix":"lark","features":["lark"]}]`,
+			status:   http.StatusOK,
+			body:     `{"configured":false,"connected":false}`,
+			want:     assistantwire.IntegrationAvailability{State: assistantwire.IntegrationStateNeedsSetup, Reason: assistantwire.IntegrationReasonNotConfigured},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestManager(t)
+			// Register a partial docs-only sibling with an earlier ID so snapshot ordering visits it first.
+			partial := registerLarkAPITestExtension(t, h, "a-larkx", `[{"id":"lark-docs","prefix":"lark","features":["lark_docs"]}]`, func(w http.ResponseWriter, r *http.Request) {
+				http.NotFound(w, r)
+			})
+			gateway := registerLarkAPITestExtension(t, h, "z-lark-gateway", tc.apiItems, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/lark/status" || r.Header.Get("X-Persona-Role") != roleFull {
+					http.Error(w, "unexpected request", http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			})
+
+			services := h.IntegrationServices(t.Context())
+			svc := findIntegrationService(services, "lark")
+			if svc == nil {
+				t.Fatalf("missing legacy lark gateway service in %+v", services)
+			}
+			if !svc.LegacyConnectorAlias || svc.Connector != "lark" || svc.Availability != tc.want {
+				t.Fatalf("lark gateway service = %+v, want availability %+v", svc, tc.want)
+			}
+			if partial.hits.Load() != 0 || gateway.hits.Load() != 1 {
+				t.Fatalf("probe hits: partial=%d gateway=%d, want 0 and 1", partial.hits.Load(), gateway.hits.Load())
+			}
+
+			// Disabling the gateway removes the projected service without falling back to the partial sibling.
+			if p := h.extensions.reg.GetExact("z-lark-gateway"); p != nil {
+				p.Record.Enabled = false
+			}
+			if svc := findIntegrationService(h.IntegrationServices(t.Context()), "lark"); svc != nil {
+				t.Fatalf("disabled gateway still projected: %+v", svc)
+			}
+			if partial.hits.Load() != 0 || gateway.hits.Load() != 1 {
+				t.Fatalf("probe hits after disable: partial=%d gateway=%d, want 0 and 1", partial.hits.Load(), gateway.hits.Load())
+			}
+		})
 	}
 }
