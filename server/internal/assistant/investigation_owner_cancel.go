@@ -92,9 +92,6 @@ func setDeletedFollowUpAbandonmentsLocked(ctx context.Context, s *Service, child
 	return done, nil
 }
 
-// recordFollowUpAbandonment persists the owner's choice on each source finding
-// before cancellation. A later close failure leaves an honest, retryable record,
-// never a false completed action. Every source supervisor must authorize it.
 func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t Todo, decisionID string) error {
 	current, ok := s.todoNow(t.ID)
 	if !ok || !s.canReviewLedger(ctx, self, current, current.Supervision) {
@@ -105,17 +102,20 @@ func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t 
 	if len(received) == 0 {
 		return errors.New("owner_cancel_decision_id applies to a received investigation follow-up")
 	}
-	if t.Cancelled() {
-		for _, r := range received {
-			if r.Finding.OwnerAbandonments[t.ID].ID != decisionID || !s.ownerAbandonedFollowUp(ctx, t, r.Finding) {
-				return errors.New("the recorded owner cancellation no longer matches this follow-up")
-			}
-		}
-		return nil
-	}
 	d, err := s.ownerCancellationDecision(ctx, t, decisionID)
 	if err != nil {
 		return err
+	}
+	if t.Cancelled() {
+		for _, r := range received {
+			id := r.Finding.OwnerAbandonments[t.ID].ID
+			if id != "" && (id != decisionID || !s.ownerAbandonedFollowUp(ctx, t, r.Finding)) {
+				return errors.New("the recorded owner cancellation no longer matches this follow-up")
+			}
+		}
+		if !slices.ContainsFunc(received, func(r receivedFinding) bool { return r.Finding.OwnerAbandonments[t.ID].ID == "" }) {
+			return nil
+		}
 	}
 	takeoverParents := map[string]string{}
 	for _, r := range received {
@@ -123,7 +123,7 @@ func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t 
 		if !ok {
 			return fmt.Errorf("only the supervisor of source to-do %s may record owner abandonment", r.ParentID)
 		}
-		if !s.canReviewLedger(ctx, self, parent, parent.Supervision) {
+		if !s.canReviewLedger(ctx, self, parent, parent.Supervision) && !(parent.DoneAt != nil && s.canReviewLedger(ctx, self, t, t.Supervision)) {
 			sup, allowed := s.findingsTakeoverSupervisor(ctx, self, parent)
 			if !allowed {
 				return fmt.Errorf("only the supervisor of source to-do %s may record owner abandonment", r.ParentID)
@@ -139,7 +139,7 @@ func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t 
 		takeoverSup := takeoverParents[r.ParentID]
 		_, _, err := s.updateSupervisionGuarded(ctx, r.ParentID, func(parent Todo) bool {
 			child, ok := s.todoNow(t.ID)
-			parentAllowed := s.canReviewLedger(ctx, self, parent, parent.Supervision) ||
+			parentAllowed := s.canReviewLedger(ctx, self, parent, parent.Supervision) || parent.DoneAt != nil && s.canReviewLedger(ctx, self, child, child.Supervision) ||
 				takeoverSup != "" && s.isMain(ctx, self) && parent.Supervision != nil && parent.Supervision.Supervisor == takeoverSup
 			return ok && s.canReviewLedger(ctx, self, child, child.Supervision) &&
 				(child.ReopenedAt == nil || !d.CreatedAt.Before(child.ReopenedAt.Truncate(time.Microsecond))) &&

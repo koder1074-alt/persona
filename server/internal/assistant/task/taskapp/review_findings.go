@@ -464,8 +464,22 @@ func OwnerCancellationCard(d db.TodoDecisionRow, askPrefix, timeLayout string) b
 	if d.SourceMachine != "" || d.SourceSession != "" {
 		return d.SourceMachine != "" && d.SourceSession != ""
 	}
-	asked, err := time.Parse(timeLayout, strings.TrimPrefix(d.AskID, askPrefix))
-	return err == nil && d.SourceMessage == d.AskID && d.AskID == askPrefix+asked.UTC().Format(timeLayout)
+	askRound, askOK := strings.CutPrefix(d.AskID, askPrefix)
+	messageRound, messageOK := strings.CutPrefix(d.SourceMessage, askPrefix)
+	if !askOK || !messageOK || askRound == "" || messageRound == "" {
+		return false
+	}
+	askedAt, err := time.Parse(timeLayout, askRound)
+	if err != nil {
+		return false
+	}
+	messageAt, err := time.Parse(timeLayout, messageRound)
+	if err != nil {
+		return false
+	}
+	// Ask IDs are canonical UTC while card source messages preserve the round's original formatting. Compare the
+	// instants so equivalent offsets and fractional-second spellings identify the same server-generated ask.
+	return askedAt.Equal(messageAt)
 }
 
 // LatestOwnerDecisionID returns the ID of the most recent owner-authored decision in rows.

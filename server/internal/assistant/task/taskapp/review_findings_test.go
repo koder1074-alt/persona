@@ -382,7 +382,28 @@ func TestOwnerCancellationAndDeletedAbandonmentHelpers(t *testing.T) {
 	agentCard := db.TodoDecisionRow{ID: "d1", TodoID: "child", Choice: "Stop work", Source: db.DecisionCard, SourceMessage: "m1", SourceMachine: "box", SourceSession: "s1", CreatedAt: base}
 	agentlessCard := db.TodoDecisionRow{ID: "d2", TodoID: "child", Choice: "Stop work", Source: db.DecisionCard, SourceMessage: receipt, AskID: receipt, CreatedAt: base}
 	badCard := db.TodoDecisionRow{ID: "d3", TodoID: "child", Choice: "Stop work", Source: db.DecisionCard, SourceMessage: receipt, AskID: "wrong", CreatedAt: base}
-	if !OwnerCancellationCard(agentCard, askPrefix, layout) || !OwnerCancellationCard(agentlessCard, askPrefix, layout) || OwnerCancellationCard(badCard, askPrefix, layout) {
+	offset := base.In(time.FixedZone("synthetic-offset", 8*60*60))
+	offsetReceipt := askPrefix + offset.Format(layout)
+	offsetCard := db.TodoDecisionRow{ID: "d4", TodoID: "child", Choice: "Stop work", Source: db.DecisionCard, SourceMessage: offsetReceipt, AskID: offsetReceipt, CreatedAt: base}
+	fractionalReceipt := askPrefix + "2026-12-24T18:00:00.120+08:00"
+	fractionalCard := offsetCard
+	fractionalCard.ID = "d5"
+	fractionalCard.CreatedAt = base.Add(120 * time.Millisecond)
+	fractionalCard.SourceMessage = fractionalReceipt
+	fractionalCard.AskID = fractionalReceipt
+	mixedCard := offsetCard
+	mixedCard.ID = "d7"
+	mixedCard.AskID = askPrefix + offset.UTC().Format(layout)
+	mixedRoundMismatch := offsetCard
+	mixedRoundMismatch.ID = "d8"
+	mixedRoundMismatch.AskID = askPrefix + base.Add(time.Second).UTC().Format(layout)
+	missingPrefix := agentlessCard
+	missingPrefix.ID = "d6"
+	missingPrefix.AskID = base.Format(layout)
+	if !OwnerCancellationCard(agentCard, askPrefix, layout) || !OwnerCancellationCard(agentlessCard, askPrefix, layout) ||
+		!OwnerCancellationCard(offsetCard, askPrefix, layout) || !OwnerCancellationCard(fractionalCard, askPrefix, layout) ||
+		!OwnerCancellationCard(mixedCard, askPrefix, layout) || OwnerCancellationCard(badCard, askPrefix, layout) ||
+		OwnerCancellationCard(mixedRoundMismatch, askPrefix, layout) || OwnerCancellationCard(missingPrefix, askPrefix, layout) {
 		t.Fatal("OwnerCancellationCard mismatch")
 	}
 
@@ -430,6 +451,12 @@ func TestOwnerCancellationAndDeletedAbandonmentHelpers(t *testing.T) {
 
 	if got, ok := FindOwnerCancellationDecision([]db.TodoDecisionRow{agentlessCard}, "child", agentlessCard.ID, askPrefix, layout, base, nil, nil, nil); !ok || got.ID != agentlessCard.ID {
 		t.Fatalf("FindOwnerCancellationDecision failed: %+v %v", got, ok)
+	}
+	if got, ok := FindOwnerCancellationDecision([]db.TodoDecisionRow{offsetCard}, "child", offsetCard.ID, askPrefix, layout, base, nil, nil, nil); !ok || got.ID != offsetCard.ID {
+		t.Fatalf("FindOwnerCancellationDecision rejected an offset receipt: %+v %v", got, ok)
+	}
+	if got, ok := FindOwnerCancellationDecision([]db.TodoDecisionRow{mixedCard}, "child", mixedCard.ID, askPrefix, layout, base, nil, nil, nil); !ok || got.ID != mixedCard.ID {
+		t.Fatalf("FindOwnerCancellationDecision rejected equivalent ask and message receipts: %+v %v", got, ok)
 	}
 	if got := FormatCloseoutBoundCriteria([]string{"  ", "Check logs", "Verify fix"}); got != "(2) Check logs; Verify fix" {
 		t.Fatalf("FormatCloseoutBoundCriteria = %q", got)
