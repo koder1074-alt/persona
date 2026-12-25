@@ -101,6 +101,7 @@ describe("a theme picked in another tab", () => {
 
     act(() => setTheme("system"));
     expect(setThemeSource).toHaveBeenLastCalledWith("system");
+    expect(localStorage.getItem("jarvis.theme")).toBe("system");
 
     elsewhere("persona.theme", "dark");
     expect(setThemeSource).toHaveBeenLastCalledWith("dark");

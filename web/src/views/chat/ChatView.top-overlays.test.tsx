@@ -171,9 +171,16 @@ describe("ChatView Phase 2A top overlay Flex stack, fold_background routing, and
   });
 
   it("says when an outdated saved copy is from", async () => {
-    transcript.savedCopyAt = Date.now() - 3 * 60 * 60_000;
-    await open();
-    expect(host.querySelector('[data-testid="chat-cache-updating"]')?.textContent).toBe("Showing the copy saved 3 hours ago");
+    const now = new Date("2026-12-26T12:00:00Z").getTime();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(now);
+    transcript.savedCopyAt = now - 3 * 60 * 60_000;
+    try {
+      await open();
+      expect(host.querySelector('[data-testid="chat-cache-updating"]')?.textContent).toBe("Showing the copy saved 3 hours ago");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not mount the conversation outline for a direction or the main chat while its Labs switch is off (the default)", async () => {

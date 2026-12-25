@@ -1067,7 +1067,11 @@ describe("a wait says only what is known", () => {
       root = createRoot(host);
       return words;
     };
-    expect(await said([venue, { ...badges, start_error: "Offline" }])).toBe("");
+    // A Core summary reports an initial failed start as idle.start_failed; a stale start_error on a working row is a
+    // follow-up diagnostic and does not keep the prerequisite open (#40251).
+    const failedStart = { ...badges, phase: "idle" as const, idle: { reason: "start_failed" as const }, start_error: "Offline" };
+    expect(await said([venue, failedStart])).toBe("");
+    expect(await said([venue, { ...badges, phase: "working", start_error: "Offline" }])).toBe(t("task-wait.next_auto"));
     expect(await said([venue])).toBe("");
     // another manager's task of that id is not the one
     expect(await said([venue, { ...badges, manager: "release-manager" }])).toBe("");

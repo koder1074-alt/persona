@@ -353,6 +353,13 @@ describe("startupMatcher", () => {
     }
   });
 
+  it("keeps aggregated background review copy out of the first-screen catalog", () => {
+    const configured = startupMatcher(startup);
+    expect(startup).not.toContain("chat-delegate.review_group_");
+    expect(configured("chat-delegate.review_group_same")).toBe(false);
+    expect(configured("chat-delegate.review_group_mixed")).toBe(false);
+  });
+
   it("keeps settings-labs copy off the first screen", () => {
     const configured = startupMatcher(startup);
     expect(startup.filter((entry) => entry === "settings-labs" || entry.startsWith("settings-labs."))).toEqual([]);

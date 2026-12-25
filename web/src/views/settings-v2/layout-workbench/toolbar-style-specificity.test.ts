@@ -14,6 +14,7 @@ describe("interface-layout modular CSS & Restore All hover specificity (PR #3011
       "./layout-workbench/styles/toolbar.css",
       "./layout-workbench/styles/canvas-shell.css",
       "./layout-workbench/styles/canvas-scenes.css",
+      "./layout-workbench/styles/background-scene.css",
       "./layout-workbench/styles/inspector-feed.css",
       "./layout-workbench/styles/overlays.css",
     ]);

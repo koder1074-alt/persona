@@ -18,7 +18,7 @@ import {
   uiPreset,
 } from "../../ui/look";
 import { setTone, tone } from "../../ui/tone";
-import { setTheme, themePreference } from "../../views/theme";
+import { setTheme, themePreference } from "./theme";
 import { devicePrefReceiver } from "./device-prefs";
 
 /** Lazy-loaded live device preference handler, kept off the first-screen bundle until a request arrives. */

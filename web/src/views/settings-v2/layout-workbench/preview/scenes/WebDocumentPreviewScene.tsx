@@ -69,7 +69,7 @@ export function WebDocumentPreviewScene({
             onSelectZone={onSelectZone}
             className="flex h-full min-h-0 min-w-0 flex-1 flex-col"
           >
-            <header className={cx("flex shrink-0 items-center gap-2 border-b border-line px-3", isCompact ? "h-12" : "h-14")}>
+            <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-3">
               <span className="flex size-7 shrink-0 items-center justify-center rounded-control bg-field text-ink-2">
                 <Icon name="read" size={14} />
               </span>
