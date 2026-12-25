@@ -188,12 +188,32 @@ func (t FilterTerms) Accept(v FilterTermsVisitor) {
 	}
 }
 
+// BotFilter controls whether bot-authored events may match a PreFilter. The zero BotFilter is allow-all.
+type BotFilter struct{ botFilter string }
+
+func BotFilterAllow() BotFilter   { return BotFilter{} }
+func BotFilterExclude() BotFilter { return BotFilter{botFilter: "exclude_bots"} }
+
+// Wire is the bot filter as the wire carries it. Adapters only.
+func (b BotFilter) Wire() string { return b.botFilter }
+
+// TextScope controls which event text fields keywords and mentions search. The zero TextScope is title and body.
+type TextScope struct{ textScope string }
+
+func TextScopeTitleAndBody() TextScope { return TextScope{} }
+func TextScopeBodyOnly() TextScope     { return TextScope{textScope: "body_only"} }
+
+// Wire is the text scope as the wire carries it. Adapters only.
+func (s TextScope) Wire() string { return s.textScope }
+
 // PreFilter holds the alternatives for each type of condition. The zero PreFilter is an empty filter.
 type PreFilter struct {
-	kinds    FilterTerms
-	keywords FilterTerms
-	mentions FilterTerms
-	senders  FilterTerms
+	kinds     FilterTerms
+	keywords  FilterTerms
+	mentions  FilterTerms
+	senders   FilterTerms
+	botFilter BotFilter
+	textScope TextScope
 }
 
 // NewPreFilter defines the conditions that may admit an item before routing.
@@ -201,14 +221,29 @@ func NewPreFilter(kinds, keywords, mentions, senders FilterTerms) PreFilter {
 	return PreFilter{kinds: kinds, keywords: keywords, mentions: mentions, senders: senders}
 }
 
+// WithOptions attaches optional bot and text-scope filters to a PreFilter.
+func (f PreFilter) WithOptions(botFilter BotFilter, textScope TextScope) PreFilter {
+	f.botFilter = botFilter
+	f.textScope = textScope
+	return f
+}
+
 // PreFilterVisitor is told the filter's four lists.
 type PreFilterVisitor interface {
 	VisitPreFilter(kinds, keywords, mentions, senders FilterTerms)
 }
 
+// PreFilterOptionsVisitor is told the filter's bot and text-scope options.
+type PreFilterOptionsVisitor interface {
+	VisitPreFilterOptions(botFilter BotFilter, textScope TextScope)
+}
+
 // Accept tells v the filter's four lists.
 func (f PreFilter) Accept(v PreFilterVisitor) {
 	v.VisitPreFilter(f.kinds, f.keywords, f.mentions, f.senders)
+	if optVisitor, ok := v.(PreFilterOptionsVisitor); ok {
+		optVisitor.VisitPreFilterOptions(f.botFilter, f.textScope)
+	}
 }
 
 // Policy supplies the overrides at one scope. The zero Policy is an override that inherits every field.

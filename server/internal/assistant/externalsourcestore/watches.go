@@ -16,7 +16,7 @@ const watchSelectColumns = `
 	id, title, external_ref, pre_filter, on_match, one_shot, status,
 	instruction, machine_id, session_id, new_conversation, space,
 	trigger_count, last_triggered_at, created_at, updated_at, ack_text,
-	creator_visitor, creator_dm_visitor`
+	creator_visitor, creator_dm_visitor, run_if, delay_seconds`
 
 func scanWatch(row pgx.Row) (assistantwire.ExternalWatch, error) {
 	var out assistantwire.ExternalWatch
@@ -25,7 +25,7 @@ func scanWatch(row pgx.Row) (assistantwire.ExternalWatch, error) {
 		&out.ID, &out.Title, &out.ExternalRef, &out.PreFilter, &out.OnMatch, &out.OneShot, &out.Status,
 		&out.Instruction, &out.MachineID, &out.SessionID, &out.NewConversation, &out.Space,
 		&out.TriggerCount, &lastAt, &out.CreatedAt, &out.UpdatedAt, &out.AckText,
-		&out.CreatorVisitor, &out.CreatorDMVisitor,
+		&out.CreatorVisitor, &out.CreatorDMVisitor, &out.RunIf, &out.DelaySeconds,
 	)
 	if lastAt != nil {
 		out.LastTriggeredAt = lastAt.UTC()
@@ -51,12 +51,12 @@ func (s *Store) CreateExternalWatch(ctx context.Context, id assistantwire.Extern
 			INSERT INTO assistant_external_watches (
 				id, title, external_ref, pre_filter, on_match, one_shot, status,
 				instruction, machine_id, session_id, new_conversation, space, created_at, updated_at, ack_text,
-				creator_visitor, creator_dm_visitor
-			) VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $11, $12, $12, $13, $14, $15)
+				creator_visitor, creator_dm_visitor, run_if, delay_seconds
+			) VALUES ($1, $2, $3, $4, $5, $6, 'active', $7, $8, $9, $10, $11, $12, $12, $13, $14, $15, $16, $17)
 			RETURNING `+watchSelectColumns,
 			id, in.Title, in.ExternalRef, in.PreFilter, in.OnMatch, in.OneShot,
 			in.Instruction, in.MachineID, in.SessionID, in.NewConversation, in.Space, now, in.AckText,
-			in.CreatorVisitor, in.CreatorDMVisitor))
+			in.CreatorVisitor, in.CreatorDMVisitor, in.RunIf, in.DelaySeconds))
 		if err != nil {
 			return err
 		}

@@ -121,3 +121,118 @@ func ParseWatchAckText(raw string) (out outcome.Of[WatchAckText, Fail]) {
 }
 
 func (a WatchAckText) Wire() string { return a.watchAckText }
+
+const (
+	watchDelayMaxSeconds  = 3600
+	watchRunIfMaxCommand  = 4096
+	watchRunIfDefaultWait = 30
+	watchRunIfMaxTimeout  = 60
+)
+
+// WatchDelay is how many seconds to wait after an event arrives before evaluating run_if and firing a watch.
+// The zero WatchDelay is immediate delivery.
+type WatchDelay struct{ watchDelay int }
+
+// ParseWatchDelay accepts a non-negative delay up to one hour.
+func ParseWatchDelay(seconds int) (out outcome.Of[WatchDelay, Fail]) {
+	if seconds < 0 || seconds > watchDelayMaxSeconds {
+		return out.Err(wrong("watch.delay_seconds.invalid", "delaySeconds"))
+	}
+	return out.Ok(WatchDelay{watchDelay: seconds})
+}
+
+// Wire is the delay in seconds. Adapters only.
+func (d WatchDelay) Wire() int { return d.watchDelay }
+
+// WatchRunIfCommand is a shell command evaluated before a watch fires. The zero WatchRunIfCommand is empty.
+type WatchRunIfCommand struct{ watchRunIfCommand string }
+
+// ParseWatchRunIfCommand validates a non-empty UTF-8 command up to 4096 bytes with no NUL byte.
+func ParseWatchRunIfCommand(raw string) (out outcome.Of[WatchRunIfCommand, Fail]) {
+	if strings.TrimSpace(raw) == "" || len(raw) > watchRunIfMaxCommand || !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
+		return out.Err(wrong("watch.run_if.command.invalid", "runIf.command"))
+	}
+	return out.Ok(WatchRunIfCommand{watchRunIfCommand: raw})
+}
+
+// Wire is the command string as the wire carries it. Adapters only.
+func (c WatchRunIfCommand) Wire() string { return c.watchRunIfCommand }
+
+// WatchRunIfTimeout is the check command timeout in seconds. The zero WatchRunIfTimeout is unset.
+type WatchRunIfTimeout struct{ watchRunIfTimeout int }
+
+// ParseWatchRunIfTimeout accepts 0 (default 30s) or 1..60 seconds.
+func ParseWatchRunIfTimeout(seconds int) (out outcome.Of[WatchRunIfTimeout, Fail]) {
+	if seconds == 0 {
+		seconds = watchRunIfDefaultWait
+	}
+	if seconds < 1 || seconds > watchRunIfMaxTimeout {
+		return out.Err(wrong("watch.run_if.timeout.invalid", "runIf.timeout"))
+	}
+	return out.Ok(WatchRunIfTimeout{watchRunIfTimeout: seconds})
+}
+
+// Wire is the timeout in seconds. Adapters only.
+func (t WatchRunIfTimeout) Wire() int { return t.watchRunIfTimeout }
+
+// WatchRunIfErrorPolicy decides what happens when run_if fails unexpectedly (exit > 1, timeout, unreachable node).
+// The zero WatchRunIfErrorPolicy is unset.
+type WatchRunIfErrorPolicy struct{ watchRunIfErrorPolicy string }
+
+func WatchRunIfErrorPolicySkip() WatchRunIfErrorPolicy {
+	return WatchRunIfErrorPolicy{watchRunIfErrorPolicy: "skip"}
+}
+
+func WatchRunIfErrorPolicyRun() WatchRunIfErrorPolicy {
+	return WatchRunIfErrorPolicy{watchRunIfErrorPolicy: "run"}
+}
+
+// ParseWatchRunIfErrorPolicy recognizes skip (default when empty) or run.
+func ParseWatchRunIfErrorPolicy(raw string) (out outcome.Of[WatchRunIfErrorPolicy, Fail]) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "skip":
+		return out.Ok(WatchRunIfErrorPolicySkip())
+	case "run":
+		return out.Ok(WatchRunIfErrorPolicyRun())
+	default:
+		return out.Err(wrong("watch.run_if.on_error.invalid", "runIf.onError"))
+	}
+}
+
+// Wire is the error policy as the wire carries it. Adapters only.
+func (p WatchRunIfErrorPolicy) Wire() string { return p.watchRunIfErrorPolicy }
+
+// WatchRunIf is an owner-approved pre-trigger shell check for a watch rule. The zero WatchRunIf is no check.
+type WatchRunIf struct {
+	watchRunIfCommand     WatchRunIfCommand
+	watchRunIfTimeout     WatchRunIfTimeout
+	watchRunIfErrorPolicy WatchRunIfErrorPolicy
+}
+
+// NewWatchRunIf constructs a validated WatchRunIf.
+func NewWatchRunIf(command WatchRunIfCommand, timeout WatchRunIfTimeout, onError WatchRunIfErrorPolicy) (out outcome.Of[WatchRunIf, Fail]) {
+	if command == (WatchRunIfCommand{}) {
+		return out.Err(wrong("watch.run_if.command.invalid", "runIf.command"))
+	}
+	if timeout == (WatchRunIfTimeout{}) {
+		return out.Err(wrong("watch.run_if.timeout.invalid", "runIf.timeout"))
+	}
+	if onError == (WatchRunIfErrorPolicy{}) {
+		return out.Err(wrong("watch.run_if.on_error.invalid", "runIf.onError"))
+	}
+	return out.Ok(WatchRunIf{
+		watchRunIfCommand:     command,
+		watchRunIfTimeout:     timeout,
+		watchRunIfErrorPolicy: onError,
+	})
+}
+
+// WatchRunIfVisitor is told a WatchRunIf's command, timeout and error policy.
+type WatchRunIfVisitor interface {
+	VisitWatchRunIf(WatchRunIfCommand, WatchRunIfTimeout, WatchRunIfErrorPolicy)
+}
+
+// Accept tells v the check's command, timeout and error policy.
+func (r WatchRunIf) Accept(v WatchRunIfVisitor) {
+	v.VisitWatchRunIf(r.watchRunIfCommand, r.watchRunIfTimeout, r.watchRunIfErrorPolicy)
+}

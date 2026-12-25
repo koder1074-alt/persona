@@ -48,6 +48,14 @@ func WatchInput(in assistantwire.ExternalWatchInput) (assistantwire.ExternalWatc
 	if err != nil {
 		return zero, err
 	}
+	runIf, err := watchRunIf(in.RunIf)
+	if err != nil {
+		return zero, err
+	}
+	delay, err := watchDelay(in.DelaySeconds)
+	if err != nil {
+		return zero, err
+	}
 	normalizedRef := refWire(ref)
 	if ackText != "" && normalizedRef.Provider != "lark" {
 		return zero, errors.New("ack_text is only available for Lark sources")
@@ -64,7 +72,54 @@ func WatchInput(in assistantwire.ExternalWatchInput) (assistantwire.ExternalWatc
 		NewConversation: in.NewConversation,
 		Space:           in.Space,
 		AckText:         ackText,
+		RunIf:           runIf,
+		DelaySeconds:    delay,
 	}, nil
+}
+
+type runIfReader struct {
+	out assistantwire.ExternalWatchRunIf
+}
+
+func (r *runIfReader) VisitWatchRunIf(cmd externalbinding.WatchRunIfCommand, timeout externalbinding.WatchRunIfTimeout, onError externalbinding.WatchRunIfErrorPolicy) {
+	r.out = assistantwire.ExternalWatchRunIf{
+		Command: cmd.Wire(),
+		Timeout: timeout.Wire(),
+		OnError: assistantwire.ExternalWatchRunIfErrorPolicy(onError.Wire()),
+	}
+}
+
+func watchRunIf(raw *assistantwire.ExternalWatchRunIf) (*assistantwire.ExternalWatchRunIf, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	cmd, invalid := outcome.Unpack(externalbinding.ParseWatchRunIfCommand(raw.Command))
+	if invalid != nil {
+		return nil, errors.New("run_if.command must be non-empty UTF-8 and at most 4096 bytes")
+	}
+	timeout, invalid := outcome.Unpack(externalbinding.ParseWatchRunIfTimeout(raw.Timeout))
+	if invalid != nil {
+		return nil, errors.New("run_if.timeout_s must be between 1 and 60")
+	}
+	onError, invalid := outcome.Unpack(externalbinding.ParseWatchRunIfErrorPolicy(string(raw.OnError)))
+	if invalid != nil {
+		return nil, errors.New("run_if.on_error must be skip or run")
+	}
+	check, err := unpack(externalbinding.NewWatchRunIf(cmd, timeout, onError))
+	if err != nil {
+		return nil, err
+	}
+	var reader runIfReader
+	check.Accept(&reader)
+	return &reader.out, nil
+}
+
+func watchDelay(seconds int) (int, error) {
+	delay, invalid := outcome.Unpack(externalbinding.ParseWatchDelay(seconds))
+	if invalid != nil {
+		return 0, errors.New("delay_seconds must be between 0 and 3600")
+	}
+	return delay.Wire(), nil
 }
 
 func watchAckText(raw string) (string, error) {

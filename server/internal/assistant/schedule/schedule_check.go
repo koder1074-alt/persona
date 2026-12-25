@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
+	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -118,4 +119,53 @@ func (c *Component) checkRoutine(ctx context.Context, t Task) (string, bool) {
 		}
 	}
 	return i18n.T(l, "assistant-schedule.run_if_failed", i18n.Args{"error": err.Error()}), t.RunIf.OnError == "skip"
+}
+
+// CheckExternalWatch evaluates a watch rule's optional owner-approved run_if command on the node
+// before any notification, auto-reply, or model wake. Exit 0 proceeds; exit 1 always skips silently;
+// unexpected failures (other exit codes, timeout, or unreachable node) skip by default and proceed
+// only when on_error is explicitly set to "run".
+func (c *Component) CheckExternalWatch(ctx context.Context, watch w.ExternalWatch) bool {
+	if watch.RunIf == nil || strings.TrimSpace(watch.RunIf.Command) == "" {
+		return true
+	}
+	machine := string(watch.MachineID)
+	if machine == "" {
+		machine = c.host.SettingsMachineID(ctx)
+	}
+	timeout := watch.RunIf.Timeout
+	if timeout < 1 {
+		timeout = proto.RoutineCheckDefaultTimeout
+	}
+	cctx, cancel := context.WithTimeout(ctx, time.Duration(timeout+3)*time.Second)
+	defer cancel()
+	result := proto.RoutineCheckResult{ExitCode: -1}
+	call := c.host.Call
+	if c.host.NodeLayer() {
+		call = c.host.NodeCall
+	}
+	err := call(cctx, machine, proto.MethodRoutineCheck, proto.RoutineCheckParams{
+		Command: watch.RunIf.Command,
+		Timeout: timeout,
+	}, &result)
+	if err == nil {
+		switch result.ExitCode {
+		case 0:
+			return true
+		case 1:
+			c.host.Logf("inbox: external watch %s skipped by run_if (exit 1: %s)", watch.ID, result.Reason)
+			return false
+		default:
+			err = fmt.Errorf("exit %d", result.ExitCode)
+			if result.Reason != "" {
+				err = fmt.Errorf("%w: %s", err, result.Reason)
+			}
+		}
+	}
+	if watch.RunIf.OnError == w.ExternalWatchRunIfErrorRun {
+		c.host.Logf("inbox: external watch %s run_if failed (%v); proceeding because on_error=run", watch.ID, err)
+		return true
+	}
+	c.host.Logf("inbox: external watch %s skipped by run_if error (%v)", watch.ID, err)
+	return false
 }

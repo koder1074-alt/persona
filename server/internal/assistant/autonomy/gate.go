@@ -209,6 +209,13 @@ func EvaluatePreparedCard(caller TrustDecision, ix proto.Interaction, privacySpa
 		case reason != "":
 			return denyGate("watch_auto_reply_owner_only")
 		}
+		runIfReason, runIfUnreadable := ownercard.WatchRunIfOwnerOnly(ix)
+		switch {
+		case runIfUnreadable:
+			return denyGate("unparseable_watch_payload")
+		case runIfReason != "":
+			return denyGate("watch_run_if_owner_only")
+		}
 		return allowGate(assistantwire.AutonomousActionWatchSource, extractWatchTarget(ix.ToolInput), "autonomous_watch_source")
 	case "repository_add":
 		return allowGate(assistantwire.AutonomousActionRepositoryAdd, extractRepositoryTarget(ix.ToolInput), "autonomous_repository_add")

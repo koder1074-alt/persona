@@ -35,5 +35,9 @@
   "filter_keywords": "キーワード: {value}。",
   "filter_mentions": "メンション: {value}。",
   "filter_kinds": "イベント種別: {value}。",
+  "filter_exclude_bots": "ボット・アプリ送信者を除外します。",
+  "filter_body_only": "キーワードとメンションは本文のみ一致させます（タイトル除外）。",
+  "delay_seconds": "受信から {seconds} 秒待ってから判定・発火します。",
+  "run_if_gate": "発火前のローカル確認コマンド（終了コード 0 で続行、0 以外は静かにスキップ）: {command}",
   "declined": "ウォッチルールの変更を拒否しました。"
 }

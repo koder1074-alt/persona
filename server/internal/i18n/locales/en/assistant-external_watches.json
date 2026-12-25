@@ -35,5 +35,9 @@
   "filter_keywords": "Keywords: {value}.",
   "filter_mentions": "Mentions: {value}.",
   "filter_kinds": "Event types: {value}.",
+  "filter_exclude_bots": "Exclude bot/app senders.",
+  "filter_body_only": "Match keywords and mentions in message body only (excluding title).",
+  "delay_seconds": "Wait {seconds}s after arrival before checking and triggering.",
+  "run_if_gate": "Pre-trigger local check (exit 0 proceeds, non-zero skips silently): {command}",
   "declined": "You declined the watch rule change."
 }

@@ -84,6 +84,7 @@ type ExternalWatchAction string
 type ExternalWatchStatus string
 type ExternalWatchMachineID string
 type ExternalWatchSessionID string
+type ExternalWatchRunIfErrorPolicy string
 
 const (
 	ExternalWatchActionNotify ExternalWatchAction = "notify"
@@ -92,7 +93,24 @@ const (
 	ExternalWatchActive    ExternalWatchStatus = "active"
 	ExternalWatchPaused    ExternalWatchStatus = "paused"
 	ExternalWatchCompleted ExternalWatchStatus = "completed"
+
+	ExternalWatchRunIfErrorSkip ExternalWatchRunIfErrorPolicy = "skip"
+	ExternalWatchRunIfErrorRun  ExternalWatchRunIfErrorPolicy = "run"
 )
+
+// Valid reports whether p is a recognized run_if error policy.
+func (p ExternalWatchRunIfErrorPolicy) Valid() bool {
+	return p == ExternalWatchRunIfErrorSkip || p == ExternalWatchRunIfErrorRun
+}
+
+// ExternalWatchRunIf defines an owner-approved pre-trigger shell command executed on the node
+// before a matched watch notifies or wakes a conversation. Exit 0 proceeds; non-zero skips silently
+// unless OnError is "run" for unexpected failures (exit code > 1, timeout, or unreachable node).
+type ExternalWatchRunIf struct {
+	Command string                        `json:"command"`
+	Timeout int                           `json:"timeout_s,omitempty"`
+	OnError ExternalWatchRunIfErrorPolicy `json:"on_error,omitempty"`
+}
 
 // ExternalWatchInput defines a deterministic watch rule over an external source.
 type ExternalWatchInput struct {
@@ -107,6 +125,8 @@ type ExternalWatchInput struct {
 	NewConversation bool                   `json:"new_conversation,omitempty"`
 	Space           string                 `json:"space,omitempty"`
 	AckText         string                 `json:"ack_text,omitempty"`
+	RunIf           *ExternalWatchRunIf    `json:"run_if,omitempty"`
+	DelaySeconds    int                    `json:"delay_seconds,omitempty"`
 	// CreatorVisitor/CreatorDMVisitor are server-derived provenance of who created the rule (#34993):
 	// whether it was a non-owner conversation and, for a private-DM visitor's tree, the root the wake
 	// must open under. They are set only by the root dispatch and never read from client/model JSON
@@ -149,10 +169,12 @@ type ExternalPolicy struct {
 }
 
 type ExternalPreFilter struct {
-	Kinds    []string `json:"kinds,omitempty"`
-	Keywords []string `json:"keywords,omitempty"`
-	Mentions []string `json:"mentions,omitempty"`
-	Senders  []string `json:"senders,omitempty"`
+	Kinds         []string `json:"kinds,omitempty"`
+	Keywords      []string `json:"keywords,omitempty"`
+	Mentions      []string `json:"mentions,omitempty"`
+	Senders       []string `json:"senders,omitempty"`
+	ExcludeBots   bool     `json:"exclude_bots,omitempty"`
+	MatchBodyOnly bool     `json:"match_body_only,omitempty"`
 }
 
 const (

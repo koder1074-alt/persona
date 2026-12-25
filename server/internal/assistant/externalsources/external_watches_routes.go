@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/externalsourcestore"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
+	"github.com/nwverse/persona/server/internal/assistant/routinecheck"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -172,6 +173,9 @@ func (x externalWatchRoutes) resume(rw http.ResponseWriter, r *http.Request, sto
 	}
 	saved := existing
 	if existing.Status != assistantwire.ExternalWatchActive {
+		if existing.RunIf != nil && routinecheck.RefuseWrite(rw, r, true, false) {
+			return
+		}
 		saved, err = store.SetExternalWatchStatus(ctx, id, assistantwire.ExternalWatchActive, time.Now().UTC())
 		if err != nil {
 			x.writeStoreError(rw, err)

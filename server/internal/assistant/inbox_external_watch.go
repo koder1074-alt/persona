@@ -27,18 +27,9 @@ func (s *Service) noteExternalWatchWake(machine, session string, watchID w.Exter
 	if session == "" || watchID == "" {
 		return
 	}
-	if at.IsZero() {
-		at = time.Now().UTC()
-	}
-	if triggeredAt.IsZero() {
-		triggeredAt = at
-	}
-	s.inbox.watchWakes.Store(session, externalWatchWakeMark{
-		machine:     machine,
-		watchID:     watchID,
-		at:          at.UTC(),
-		triggeredAt: triggeredAt.UTC(),
-	})
+	at = cmp.Or(at, time.Now().UTC())
+	triggeredAt = cmp.Or(triggeredAt, at)
+	s.inbox.watchWakes.Store(session, externalWatchWakeMark{machine: machine, watchID: watchID, at: at.UTC(), triggeredAt: triggeredAt.UTC()})
 }
 
 func (s *Service) clearExternalWatchWake(session string) {
@@ -85,6 +76,9 @@ func (s *Service) ownerSubscribedExternalWatch(ctx context.Context, machine, ses
 func (s *Service) deliverExternalWatches(ctx context.Context, store externalInboxStore, now time.Time, work w.ExternalInboxWork, watches []w.ExternalWatch) error {
 	var failures []error
 	for _, watch := range watches {
+		if !s.schedule().CheckExternalWatch(ctx, watch) {
+			continue
+		}
 		claimedWatch, claimed, err := store.ClaimExternalWatchHit(ctx, watch.ID, work.Key, now)
 		if err != nil {
 			failures = append(failures, err)

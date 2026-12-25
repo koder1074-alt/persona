@@ -35,5 +35,9 @@
   "filter_keywords": "关键词：{value}。",
   "filter_mentions": "提及：{value}。",
   "filter_kinds": "事件类型：{value}。",
+  "filter_exclude_bots": "排除机器人/应用发送的消息。",
+  "filter_body_only": "仅在消息正文中匹配关键词和提及（不含标题）。",
+  "delay_seconds": "消息到达后延迟 {seconds} 秒再校验并触发。",
+  "run_if_gate": "前置本地脚本门禁（退出码 0 继续，非 0 静默跳过）：{command}",
   "declined": "你拒绝了盯事规则变更。"
 }

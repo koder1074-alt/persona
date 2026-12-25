@@ -649,6 +649,9 @@ func Approval(ix proto.Interaction) string {
 		if reason, _ := WatchAutoReplyOwnerOnly(ix); reason != "" {
 			return reason
 		}
+		if reason, _ := WatchRunIfOwnerOnly(ix); reason != "" {
+			return reason
+		}
 	}
 	if ix.Kind == proto.IxPermission && (ix.ToolName == "Skill" || localFileEditPermission(ix) || readOnlyShellPermission(ix)) {
 		// Skill only loads instructions and read-only shell inspections cannot write, spend, delete or act outward.
@@ -696,6 +699,44 @@ func WatchAutoReplyOwnerOnly(ix proto.Interaction) (string, bool) {
 		return "sets up a fixed reply sent in the user's name whenever the watch matches", false
 	}
 	return "", false
+}
+
+// WatchRunIfOwnerOnly reports whether a watch_source confirmation card carries a local run_if command
+// (or an unparseable/smuggled payload) that must stay with the owner rather than a supervisor or autonomous mode.
+func WatchRunIfOwnerOnly(ix proto.Interaction) (string, bool) {
+	raw := strings.TrimSpace(string(ix.ToolInput))
+	if raw == "" {
+		return "", false
+	}
+	const unreadable = "has watch rule details the server cannot read"
+	var card struct {
+		Watch json.RawMessage `json:"watch"`
+		RunIf json.RawMessage `json:"run_if"`
+	}
+	if raw[0] != '{' || connector.HasRepeatedField(json.RawMessage(raw)) || json.Unmarshal([]byte(raw), &card) != nil {
+		return unreadable, true
+	}
+	if topRunIf := strings.TrimSpace(string(card.RunIf)); topRunIf != "" && topRunIf != "null" {
+		return unreadable, true
+	}
+	watch := strings.TrimSpace(string(card.Watch))
+	var fields struct {
+		RunIf json.RawMessage `json:"run_if"`
+	}
+	if watch == "" || watch[0] != '{' || connector.HasRepeatedField(json.RawMessage(watch)) || json.Unmarshal([]byte(watch), &fields) != nil {
+		return unreadable, true
+	}
+	runIfRaw := strings.TrimSpace(string(fields.RunIf))
+	if runIfRaw == "" || runIfRaw == "null" {
+		return "", false
+	}
+	var check struct {
+		Command string `json:"command"`
+	}
+	if runIfRaw[0] != '{' || connector.HasRepeatedField(json.RawMessage(runIfRaw)) || json.Unmarshal([]byte(runIfRaw), &check) != nil {
+		return unreadable, true
+	}
+	return "sets up a local shell command that runs whenever the watch matches", false
 }
 
 // PermissionClass classifies a node- or Codex-originated permission card that Approval

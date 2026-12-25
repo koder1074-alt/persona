@@ -1,6 +1,6 @@
 {
   "name": "watch_source",
-  "description": "Create, list, pause, resume, or delete deterministic watch rules over mail, Lark, GitHub, and subscriptions so incoming events match without model polling. Prefer this over `schedule_followup` (`every`) for watching external messages. On create, choose `on_match` explicitly (no default): `notify` pushes source, sender, title, and link directly with zero model calls when the owner only needs to know it arrived; `wake` wakes this or a new conversation to read, summarize, or follow up. Rules stay active until paused or deleted (`one_shot: false` default); set `one_shot: true` only when the owner asked for just the next match. Set `user_requested: true` only when explicitly requested by the owner in this turn (verified on the server; inferred or unattended creates/resumes show a phone confirmation card, or run cardless with an audit entry under `autonomous`; pause and delete stay cardless). On a Lark source, optional `ack_text` is one fixed sentence the hub sends unchanged, as the owner, into the Lark chat or topic of each match with no model call; a create or resume that carries it always shows the owner a confirmation card (`user_requested` cannot skip it), and it replies at most once per chat or topic per hour and at most 10 times per hour per rule.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+  "description": "Create, list, pause, resume, or delete deterministic watch rules over mail, Lark, GitHub, and subscriptions so incoming events match without model polling. Prefer this over `schedule_followup` (`every`) for watching external messages. On create, choose `on_match` explicitly (no default): `notify` pushes source, sender, title, and link directly with zero model calls when the owner only needs to know it arrived; `wake` wakes this or a new conversation to read, summarize, or follow up. Rules stay active until paused or deleted (`one_shot: false` default); set `one_shot: true` only when the owner asked for just the next match. Set `user_requested: true` only when explicitly requested by the owner in this turn (verified on the server; inferred or unattended creates/resumes show a phone confirmation card, or run cardless with an audit entry under `autonomous`; pause and delete stay cardless). Optional `run_if` runs an owner-approved local shell command on the node before notifying or waking (exit 0 proceeds; non-zero skips silently with zero model tokens; create or resume carrying `run_if` always requires an owner confirmation card). Optional `exclude_bots`, `match_body_only`, and `delay_seconds` narrow matching or defer evaluation without waking a model. On a Lark source, optional `ack_text` is one fixed sentence the hub sends unchanged, as the owner, into the Lark chat or topic of each match with no model call; a create or resume that carries it always shows the owner a confirmation card (`user_requested` cannot skip it), and it replies at most once per chat or topic per hour and at most 10 times per hour per rule.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
   "input_schema": {
     "type": "object",
     "properties": {
@@ -99,6 +99,48 @@
           "type": "string"
         },
         "description": "Match events whose structured source kind equals any of these exactly, case-insensitively (for example review_requested, comment, mention). Empty or omitted matches every kind."
+      },
+      "exclude_bots": {
+        "type": "boolean",
+        "description": "Default false. When true, skip events authored by bot or app senders before checking run_if or firing."
+      },
+      "match_body_only": {
+        "type": "boolean",
+        "description": "Default false. When true, match keywords and @ mentions only against the newest message text, excluding the chat, thread, PR, or mail title."
+      },
+      "delay_seconds": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 3600,
+        "description": "Optional delay in seconds (0-3600, default 0) to wait after event arrival before running run_if and firing on_match."
+      },
+      "run_if": {
+        "type": "object",
+        "description": "Optional owner-approved pre-trigger shell command executed on the node before notifying or waking (exit 0 proceeds; non-zero skips silently with zero model tokens). Create or resume carrying run_if always requires owner confirmation.",
+        "properties": {
+          "command": {
+            "type": "string",
+            "maxLength": 4096
+          },
+          "timeout_s": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60,
+            "default": 30
+          },
+          "on_error": {
+            "type": "string",
+            "enum": [
+              "skip",
+              "run"
+            ],
+            "default": "skip"
+          }
+        },
+        "required": [
+          "command"
+        ],
+        "additionalProperties": false
       },
       "on_match": {
         "type": "string",

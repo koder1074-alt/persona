@@ -160,18 +160,40 @@ func ExternalEventMentions(ownerMentioned, everyoneMentioned bool, kind string) 
 	return mentions
 }
 
+// ExternalEventFromBot reports whether ev carries a structural bot/app signal in its kind or senders.
+func ExternalEventFromBot(ev w.ExternalInboxEvent) bool {
+	kind := strings.TrimSpace(string(ev.Kind))
+	if strings.EqualFold(kind, string(w.InboxItemKindBot)) || strings.EqualFold(kind, string(w.InboxItemKindBotHandoff)) {
+		return true
+	}
+	return slices.ContainsFunc(ev.Senders, func(raw string) bool {
+		sender := strings.ToLower(strings.TrimSpace(raw))
+		return sender == "bot" ||
+			strings.HasPrefix(sender, "cli_") ||
+			strings.HasSuffix(sender, "[bot]") ||
+			strings.HasSuffix(sender, " (bot)")
+	})
+}
+
 func ExternalFilterMatches(filter *w.ExternalPreFilter, ev w.ExternalInboxEvent) bool {
 	if filter == nil {
 		return true
 	}
+	if filter.ExcludeBots && ExternalEventFromBot(ev) {
+		return false
+	}
 	// Keywords and @ mentions are looked for in the title and the newest message: its full text when the source sent
-	// it (Body), else its short preview (Summary), as before. Payload is never searched: it also holds the
-	// conversation's earlier messages, so a word said once would match every later update in that conversation.
+	// it (Body), else its short preview (Summary), as before. When MatchBodyOnly is set, Title is excluded so a chat,
+	// thread, or PR title containing a keyword cannot match unrelated messages. Payload is never searched: it also
+	// holds the conversation's earlier messages, so a word said once would match every later update in that conversation.
 	newest := ev.Summary
 	if strings.TrimSpace(ev.Body) != "" {
 		newest = ev.Body
 	}
-	text := strings.ToLower(ev.Title + "\n" + newest)
+	text := strings.ToLower(newest)
+	if !filter.MatchBodyOnly {
+		text = strings.ToLower(ev.Title + "\n" + newest)
+	}
 	if len(filter.Keywords) > 0 && !slices.ContainsFunc(filter.Keywords, func(keyword string) bool {
 		return strings.Contains(text, strings.ToLower(keyword))
 	}) {

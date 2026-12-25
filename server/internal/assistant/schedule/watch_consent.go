@@ -8,6 +8,7 @@ import (
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 var (
@@ -87,6 +88,18 @@ func ExternalWatchApprovalSummary(l i18n.Lang, resume bool, source string, spec 
 			mentions = append(mentions, term)
 		}
 		parts = append(parts, i18n.T(l, prefix+"filter_mentions", i18n.Args{"value": strings.Join(mentions, ", ")}))
+	}
+	if spec.PreFilter.ExcludeBots {
+		parts = append(parts, i18n.T(l, prefix+"filter_exclude_bots"))
+	}
+	if spec.PreFilter.MatchBodyOnly {
+		parts = append(parts, i18n.T(l, prefix+"filter_body_only"))
+	}
+	if spec.DelaySeconds > 0 {
+		parts = append(parts, i18n.T(l, prefix+"delay_seconds", i18n.Args{"seconds": spec.DelaySeconds}))
+	}
+	if spec.RunIf != nil && strings.TrimSpace(spec.RunIf.Command) != "" {
+		parts = append(parts, i18n.T(l, prefix+"run_if_gate", i18n.Args{"command": textfmt.Clip(textfmt.OneLine(spec.RunIf.Command), 160)}))
 	}
 	if spec.OnMatch == w.ExternalWatchActionWake {
 		parts = append(parts, i18n.T(l, prefix+"on_match_wake"))

@@ -90,7 +90,15 @@ func filterFromWire(in assistantwire.ExternalPreFilter) (externalbinding.PreFilt
 	if err != nil {
 		return zero, err
 	}
-	return externalbinding.NewPreFilter(kinds, keywords, mentions, senders), nil
+	botFilter := externalbinding.BotFilterAllow()
+	if in.ExcludeBots {
+		botFilter = externalbinding.BotFilterExclude()
+	}
+	textScope := externalbinding.TextScopeTitleAndBody()
+	if in.MatchBodyOnly {
+		textScope = externalbinding.TextScopeBodyOnly()
+	}
+	return externalbinding.NewPreFilter(kinds, keywords, mentions, senders).WithOptions(botFilter, textScope), nil
 }
 
 func filterTerms(raw []string, lower bool) (externalbinding.FilterTerms, error) {
@@ -157,7 +165,15 @@ func (r *filterReader) VisitPreFilter(kinds, keywords, mentions, senders externa
 	keywords.Accept(&k)
 	mentions.Accept(&m)
 	senders.Accept(&s)
-	r.filter = assistantwire.ExternalPreFilter{Kinds: kd.terms, Keywords: k.terms, Mentions: m.terms, Senders: s.terms}
+	r.filter.Kinds = kd.terms
+	r.filter.Keywords = k.terms
+	r.filter.Mentions = m.terms
+	r.filter.Senders = s.terms
+}
+
+func (r *filterReader) VisitPreFilterOptions(botFilter externalbinding.BotFilter, textScope externalbinding.TextScope) {
+	r.filter.ExcludeBots = botFilter.Wire() == "exclude_bots"
+	r.filter.MatchBodyOnly = textScope.Wire() == "body_only"
 }
 
 func filterWire(f externalbinding.PreFilter) assistantwire.ExternalPreFilter {
