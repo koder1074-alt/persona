@@ -3,6 +3,7 @@ package convpins
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
@@ -93,6 +94,71 @@ func CheckLeaders(ctx context.Context, write settings.ProfileEdit, ids []string,
 			return err
 		}
 	}
+	return nil
+}
+
+// ApplyLeaders validates every leader in next against archive and deletion tombstones,
+// updates leaders to next, clears AgentConversations placement for newly added leaders,
+// and auto-pins each newly added conversation-backed leader once at the front (matching
+// Promote: idempotent when already pinned, skips pre-existing leaders and outside
+// directions, preserves pin state on leader removal, and never blocks at Limit).
+func ApplyLeaders(
+	ctx context.Context,
+	write settings.ProfileEdit,
+	pins *[]assistantwire.ConversationPin,
+	placed *[]assistantwire.ConversationPlacement,
+	leaders *[]string,
+	next []string,
+	sameMachine func(string, string) bool,
+	host func(string) string,
+) error {
+	facts, err := readEvidence(ctx, write.ReadGuarded, sameMachine)
+	if err != nil {
+		return err
+	}
+	prev := *leaders
+	type addedLeader struct {
+		id, machine string
+	}
+	var added []addedLeader
+	for _, id := range next {
+		machine := strings.TrimSpace(host(id))
+		if err := facts.check(machine, id); err != nil {
+			return err
+		}
+		if !slices.Contains(prev, id) {
+			added = append(added, addedLeader{id: id, machine: machine})
+		}
+	}
+	if len(added) > 0 {
+		var outside map[string]db.OutsideDirection
+		if store, ok := write.Store().(interface {
+			OutsideDirections(context.Context) (map[string]db.OutsideDirection, error)
+		}); ok {
+			outside, err = store.OutsideDirections(ctx)
+			if err != nil {
+				return err
+			}
+		}
+		active := facts.visible(*pins)
+		var prepended []assistantwire.ConversationPin
+		for _, item := range added {
+			if _, external := outside[item.id]; external {
+				continue
+			}
+			if placed != nil {
+				DropPlacement(placed, item.id)
+			}
+			if item.machine == "" || contains(active, item.id) || contains(prepended, item.id) || len(active)+len(prepended) >= Limit {
+				continue
+			}
+			prepended = append(prepended, pinRef(item.id, item.machine))
+		}
+		if len(prepended) > 0 {
+			*pins = slices.Concat(prepended, active)
+		}
+	}
+	*leaders = slices.Clone(next)
 	return nil
 }
 

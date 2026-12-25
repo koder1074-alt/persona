@@ -1,6 +1,7 @@
 package convpins
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -180,4 +182,169 @@ func TestPromoteDirectionLimitLocalized(t *testing.T) {
 			t.Fatalf("%s WrapLocalized error = %q, want %q", lang, got, want100)
 		}
 	}
+}
+
+type outsideOnlyStore struct {
+	*grouptest.Store
+	outside map[string]db.OutsideDirection
+	err     error
+}
+
+func (s *outsideOnlyStore) OutsideDirections(context.Context) (map[string]db.OutsideDirection, error) {
+	return s.outside, s.err
+}
+
+func TestApplyLeadersAutoPinsNewDirectionsRespectingOrthogonalityAndLimit(t *testing.T) {
+	ctx := t.Context()
+	same := func(left, right string) bool { return left == right }
+	hostOf := func(m map[string]string) func(string) string {
+		return func(id string) string {
+			if mid, ok := m[id]; ok {
+				return mid
+			}
+			return "mac"
+		}
+	}
+
+	t.Run("newly added leaders auto-pin once, preserve existing pin order, drop placement, and never bounce back unpinned leaders", func(t *testing.T) {
+		store := &outsideOnlyStore{
+			Store:   new(grouptest.Store),
+			outside: map[string]db.OutsideDirection{"dir-out": {MachineID: "mac", SessionID: "agent-1"}},
+		}
+		write, _, err := settings.ReadForEdit(ctx, store, &struct{}{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pins := []assistantwire.ConversationPin{
+			{ConversationID: "other-pin", MachineID: "mac"},
+			{ConversationID: "already-pinned", MachineID: "mac"},
+		}
+		placed := []assistantwire.ConversationPlacement{
+			{ConversationID: "new-a", MachineID: "mac"},
+			{ConversationID: "keep-placed", MachineID: "mac"},
+		}
+		leaders := []string{"unpinned-existing", "dir-out"}
+		next := []string{"unpinned-existing", "dir-out", "new-a", "already-pinned", "new-b"}
+
+		err = ApplyLeaders(ctx, write, &pins, &placed, &leaders, next, same, hostOf(map[string]string{
+			"new-b": "mac-2",
+		}))
+		if err != nil {
+			t.Fatalf("ApplyLeaders failed: %v", err)
+		}
+		if !slices.Equal(leaders, next) {
+			t.Fatalf("leaders = %v, want %v", leaders, next)
+		}
+		wantPins := []assistantwire.ConversationPin{
+			{ConversationID: "new-a", MachineID: "mac"},
+			{ConversationID: "new-b", MachineID: "mac-2"},
+			{ConversationID: "other-pin", MachineID: "mac"},
+			{ConversationID: "already-pinned", MachineID: "mac"},
+		}
+		if !slices.Equal(pins, wantPins) {
+			t.Fatalf("pins = %+v, want %+v", pins, wantPins)
+		}
+		if len(placed) != 1 || placed[0].ConversationID != "keep-placed" {
+			t.Fatalf("placed = %+v, want only keep-placed", placed)
+		}
+
+		// Reordering leaders or removing a leader must never bounce back unpinned-existing or drop removed pin.
+		reordered := []string{"new-b", "unpinned-existing", "dir-out", "already-pinned"}
+		if err := ApplyLeaders(ctx, write, &pins, &placed, &leaders, reordered, same, hostOf(nil)); err != nil {
+			t.Fatalf("ApplyLeaders reorder/remove failed: %v", err)
+		}
+		if !slices.Equal(leaders, reordered) {
+			t.Fatalf("leaders after reorder = %v, want %v", leaders, reordered)
+		}
+		if !slices.Equal(pins, wantPins) {
+			t.Fatalf("pins changed on reorder/remove: got %+v, want %+v", pins, wantPins)
+		}
+	})
+
+	t.Run("outside direction and empty machine are skipped without failing", func(t *testing.T) {
+		store := &outsideOnlyStore{
+			Store:   new(grouptest.Store),
+			outside: map[string]db.OutsideDirection{"dir-out": {MachineID: "mac", SessionID: "agent-1"}},
+		}
+		write, _, err := settings.ReadForEdit(ctx, store, &struct{}{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pins []assistantwire.ConversationPin
+		var leaders []string
+		err = ApplyLeaders(ctx, write, &pins, nil, &leaders, []string{"dir-out", "no-host"}, same, func(string) string { return "   " })
+		if err != nil {
+			t.Fatalf("ApplyLeaders failed: %v", err)
+		}
+		if len(pins) != 0 || !slices.Equal(leaders, []string{"dir-out", "no-host"}) {
+			t.Fatalf("pins=%+v leaders=%v", pins, leaders)
+		}
+	})
+
+	t.Run("capacity limit never blocks leader updates and fills only remaining slots", func(t *testing.T) {
+		store := new(grouptest.Store)
+		if err := store.PutSetting(ctx, ArchiveKey, map[string]any{"archived-pin": map[string]string{"machine_id": "mac"}}); err != nil {
+			t.Fatal(err)
+		}
+		write, _, err := settings.ReadForEdit(ctx, store, &struct{}{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 49 active pins + 1 stale archived pin: 1 slot available for the first new leader, second is skipped gracefully.
+		pins := make([]assistantwire.ConversationPin, 0, Limit)
+		for i := range Limit - 1 {
+			pins = append(pins, assistantwire.ConversationPin{ConversationID: wireids.ConversationID(fmt.Sprintf("p-%d", i)), MachineID: "mac"})
+		}
+		pins = append(pins, assistantwire.ConversationPin{ConversationID: "archived-pin", MachineID: "mac"})
+		var leaders []string
+		if err := ApplyLeaders(ctx, write, &pins, nil, &leaders, []string{"new-1", "new-2"}, same, hostOf(nil)); err != nil {
+			t.Fatalf("ApplyLeaders near limit failed: %v", err)
+		}
+		if !slices.Equal(leaders, []string{"new-1", "new-2"}) {
+			t.Fatalf("leaders = %v, want [new-1 new-2]", leaders)
+		}
+		if len(pins) != Limit || pins[0].ConversationID != "new-1" || HasPin(pins, "new-2") || HasPin(pins, "archived-pin") {
+			t.Fatalf("pins near limit = len %d first=%v hasNew2=%v", len(pins), pins[0], HasPin(pins, "new-2"))
+		}
+
+		// Already full (50/50): adding a third leader still succeeds without mutating pins.
+		before := slices.Clone(pins)
+		if err := ApplyLeaders(ctx, write, &pins, nil, &leaders, []string{"new-1", "new-2", "new-3"}, same, hostOf(nil)); err != nil {
+			t.Fatalf("ApplyLeaders at limit failed: %v", err)
+		}
+		if !slices.Equal(leaders, []string{"new-1", "new-2", "new-3"}) || !slices.Equal(pins, before) {
+			t.Fatalf("at limit mutated pins or dropped leader: leaders=%v", leaders)
+		}
+	})
+
+	t.Run("archived or deleted leader fails atomically without mutating state", func(t *testing.T) {
+		store := new(grouptest.Store)
+		if err := store.PutSetting(ctx, ArchiveKey, map[string]any{"arch-1": map[string]string{"machine_id": "mac"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutSetting(ctx, db.ConversationDeletionsKey, map[string]any{
+			`["mac","del-1"]`: map[string]string{"machine_id": "mac", "session_id": "del-1"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		write, _, err := settings.ReadForEdit(ctx, store, &struct{}{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			bad  string
+			want error
+		}{{"arch-1", ErrArchived}, {"del-1", ErrDeleted}} {
+			pins := []assistantwire.ConversationPin{{ConversationID: "keep", MachineID: "mac"}}
+			placed := []assistantwire.ConversationPlacement{{ConversationID: "good", MachineID: "mac"}}
+			leaders := []string{"old"}
+			err := ApplyLeaders(ctx, write, &pins, &placed, &leaders, []string{"old", "good", tc.bad}, same, hostOf(nil))
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("%s: err = %v, want %v", tc.bad, err, tc.want)
+			}
+			if !slices.Equal(leaders, []string{"old"}) || len(pins) != 1 || pins[0].ConversationID != "keep" || len(placed) != 1 {
+				t.Fatalf("%s: mutated state on error: leaders=%v pins=%+v placed=%+v", tc.bad, leaders, pins, placed)
+			}
+		}
+	})
 }

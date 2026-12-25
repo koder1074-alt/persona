@@ -4605,8 +4605,9 @@ no pin references. Profile writes ignore both flags, the pin list and the intern
 
 The main chat and background supervisor cannot be pinned. Outside directions have no lead chat. Pinning
 or unpinning a conversation leaves `leaders`, task supervision and filings unchanged. On upgrade the manager
-appends active direction chats once, preserving existing pins even if the result exceeds 50. Manual additions
-go first and require fewer than 50 active pins. A full list allows promotion without a new pin. A legacy
+appends active direction chats once, preserving existing pins even if the result exceeds 50. Manual additions go first and require fewer than 50 active pins. Newly promoting or adding a conversation-backed
+direction (`…/make`, `…/start`, or newly added entries in `assistant.leaders`) auto-pins it once at the front when
+room permits, without re-pinning pre-existing directions or blocking at capacity. A legacy
 conversion that would need a new pin fails at capacity and leaves supervision intact.
 
 The three pin routes require full user-device credentials and no body. The target must belong to this manager's

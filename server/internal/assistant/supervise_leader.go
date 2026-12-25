@@ -501,10 +501,9 @@ func (s *Service) leadersChange(ctx context.Context, cfg Settings, in []string) 
 			if slices.Contains(list, v.Main) || slices.Contains(list, v.BackgroundSupervisor) {
 				return approvalops.ErrStale
 			}
-			if err := convpins.CheckLeaders(ctx, write, list, s.sameMachine, func(id string) string { return s.directionMachine(ctx, *v, id) }); err != nil {
+			if err := convpins.ApplyLeaders(ctx, write, &v.PinnedConversations, &v.AgentConversations, &v.Leaders, list, s.sameMachine, func(id string) string { return s.directionMachine(ctx, s.effective(ctx, *v), id) }); err != nil {
 				return fmt.Errorf("%w: %w", approvalops.ErrNotApplied, err)
 			}
-			v.Leaders = list
 			return nil
 		}, profileEditOptions{}); err != nil {
 			return "", err
