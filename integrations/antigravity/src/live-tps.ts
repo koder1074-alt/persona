@@ -101,7 +101,9 @@ export function turnOutputTokensFromSteps(steps: readonly LiveStepLike[] | undef
     if (!step || normalizeStepType(step.type) !== "PLANNER_RESPONSE") continue;
     const idx = typeof step.step_index === "number" && Number.isInteger(step.step_index) ? step.step_index : i;
     if (idx <= baseMax) continue;
-    const out = Number(step.output_tokens ?? step.usage?.output_tokens ?? 0);
+    const topOut = step.output_tokens !== "" && step.output_tokens != null ? Number(step.output_tokens) : NaN;
+    const nestedOut = step.usage?.output_tokens !== "" && step.usage?.output_tokens != null ? Number(step.usage.output_tokens) : NaN;
+    const out = Number.isFinite(topOut) && topOut > 0 ? topOut : nestedOut;
     if (Number.isFinite(out) && out > 0) total += Math.floor(out);
   }
   return total;
@@ -237,7 +239,8 @@ export function createTurnLiveTracker({
 
   function scheduleEmit(): void {
     if (closed || !hasActivity || !isWatching()) return;
-    const wait = Math.max(0, lastEmitMs + throttleMs - now());
+    const elapsed = now() - lastEmitMs;
+    const wait = elapsed < 0 || elapsed >= throttleMs ? 0 : throttleMs - elapsed;
     if (wait === 0) {
       emitNow();
       return;
