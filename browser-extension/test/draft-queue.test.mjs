@@ -183,10 +183,9 @@ test("draft-queue DOM markers place unionRect element anchors accurately and hid
   assert.equal(markerBox.children[0].hidden, true);
 });
 
-test("annotation-mode composer and badge clamps stay non-negative on narrow or short viewports", async () => {
+test("annotation-mode delegates composer placement to computeComposerPosition and clamps badge on narrow viewports", async () => {
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("../annotation-mode.js", import.meta.url), "utf8");
-  assert.match(src, /Math\.max\(12,\s*vw\s*-\s*w\s*-\s*12\)/);
-  assert.match(src, /Math\.max\(70,\s*vh\s*-\s*h\s*-\s*12\)/);
+  assert.match(src, /logic\(\)\.computeComposerPosition\(/);
   assert.match(src, /Math\.max\(6,\s*innerWidth\s*-\s*bw\s*-\s*6\)/);
 });

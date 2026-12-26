@@ -28,6 +28,62 @@
     return Boolean(rect) && rect.width >= minPx && rect.height >= minPx;
   }
 
+  /**
+   * Computes a viewport-clamped fixed position for the annotation composer.
+   * Prefers below `rect` while clearing the top toolbar (`minTop`), flips
+   * above `rect` when below overflows and space above fits, and relaxes
+   * `minTop` down to `margin` on short viewports so action buttons stay visible.
+   */
+  function computeComposerPosition({
+    rect = null,
+    panelWidth = 360,
+    panelHeight = 300,
+    viewportWidth = 0,
+    viewportHeight = 0,
+    minTop = 70,
+    margin = 12,
+    gap = 12,
+  } = {}) {
+    const rawVw = Number(viewportWidth);
+    const rawVh = Number(viewportHeight);
+    const vw = Number.isFinite(rawVw) ? Math.max(0, rawVw) : 0;
+    const vh = Number.isFinite(rawVh) ? Math.max(0, rawVh) : 0;
+    const rawMargin = Number(margin);
+    const rawGap = Number(gap);
+    const m = Number.isFinite(rawMargin) ? Math.max(0, rawMargin) : 0;
+    const g = Number.isFinite(rawGap) ? Math.max(0, rawGap) : 0;
+    const mx = vw >= 2 * m ? m : 0;
+    const my = vh >= 2 * m ? m : 0;
+    const rawW = Number(panelWidth);
+    const rawH = Number(panelHeight);
+    const w = Math.min(Number.isFinite(rawW) ? Math.max(0, rawW) : 0, Math.max(0, vw - 2 * mx));
+    const h = Math.min(Number.isFinite(rawH) ? Math.max(0, rawH) : 0, Math.max(0, vh - 2 * my));
+    const maxLeft = Math.max(mx, vw - w - mx);
+    const maxTop = Math.max(my, vh - h - my);
+    const rawMinTop = Number(minTop);
+    const topFloor = Math.min(Math.max(my, Number.isFinite(rawMinTop) ? rawMinTop : my), maxTop);
+
+    const hasX = Boolean(rect) && Number.isFinite(rect.x);
+    const hasY = Boolean(rect) && Number.isFinite(rect.y) && Number.isFinite(rect.height);
+    const left = clamp(hasX ? rect.x + g : vw / 2, mx, maxLeft);
+
+    let top;
+    if (hasY) {
+      const below = rect.y + Math.max(0, rect.height) + g;
+      const above = rect.y - h - g;
+      if (below <= maxTop) {
+        top = clamp(below, topFloor, maxTop);
+      } else if (above >= topFloor) {
+        top = clamp(above, topFloor, maxTop);
+      } else {
+        top = clamp(below, topFloor, maxTop);
+      }
+    } else {
+      top = clamp(120, topFloor, maxTop);
+    }
+    return { left: Math.round(left), top: Math.round(top) };
+  }
+
   function cleanText(raw, max = 160) {
     const s = String(raw ?? "").replace(/\s+/g, " ").trim();
     const chars = [...s];
@@ -320,6 +376,7 @@
     annotationGate,
     normalizeRect,
     isUsefulRect,
+    computeComposerPosition,
     cleanText,
     cssSelectorFor,
     elementPath,

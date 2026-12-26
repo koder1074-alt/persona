@@ -273,3 +273,77 @@ test("formatAnnotationMessage keeps Viewport rect for single-entry targets[], cl
     { x: 5, y: 10, width: 20, height: 30 },
   );
 });
+
+test("computeComposerPosition fits short and narrow viewports and flips above when needed", () => {
+  // Normal tall viewport: place below target rect.
+  assert.deepEqual(
+    A.computeComposerPosition({
+      rect: { x: 100, y: 120, width: 80, height: 40 },
+      panelWidth: 360,
+      panelHeight: 300,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    }),
+    { left: 112, top: 172 },
+  );
+
+  // Target near bottom of tall viewport: flip above the target rather than overlapping it.
+  assert.deepEqual(
+    A.computeComposerPosition({
+      rect: { x: 100, y: 600, width: 80, height: 40 },
+      panelWidth: 360,
+      panelHeight: 300,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    }),
+    { left: 112, top: 288 },
+  );
+
+  // Medium-short viewport (vh=360, h=300): relax minTop=70 down to 48 so bottom stays at vh-12.
+  assert.deepEqual(
+    A.computeComposerPosition({
+      rect: { x: 100, y: 120, width: 80, height: 40 },
+      panelWidth: 360,
+      panelHeight: 300,
+      viewportWidth: 1000,
+      viewportHeight: 360,
+    }),
+    { left: 112, top: 48 },
+  );
+
+  // Very short viewport (vh=300, docked DevTools / split screen): drop top to margin=12.
+  assert.deepEqual(
+    A.computeComposerPosition({
+      rect: { x: 100, y: 120, width: 80, height: 40 },
+      panelWidth: 360,
+      panelHeight: 300,
+      viewportWidth: 1000,
+      viewportHeight: 300,
+    }),
+    { left: 112, top: 12 },
+  );
+
+  // Narrow viewport (vw=320): effective width capped to vw-24=296, left clamped to 12.
+  assert.deepEqual(
+    A.computeComposerPosition({
+      rect: { x: 250, y: 100, width: 40, height: 20 },
+      panelWidth: 360,
+      panelHeight: 240,
+      viewportWidth: 320,
+      viewportHeight: 600,
+    }),
+    { left: 12, top: 132 },
+  );
+
+  // Null rect (e.g. collapsed multi-select elements): finite fallback inside viewport.
+  assert.deepEqual(
+    A.computeComposerPosition({
+      rect: null,
+      panelWidth: 360,
+      panelHeight: 300,
+      viewportWidth: 1000,
+      viewportHeight: 300,
+    }),
+    { left: 500, top: 12 },
+  );
+});
