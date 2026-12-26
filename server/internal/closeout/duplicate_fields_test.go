@@ -46,3 +46,65 @@ func TestDeliveryBlockOwnFinalRecord(t *testing.T) {
 		t.Fatalf("quoted example returned %q", got)
 	}
 }
+
+func TestDeliveryBlockCommonMarkFencesAndIndentedExamples(t *testing.T) {
+	const realBlock = "<closeout status=\"done\" merged=\"yes\" deployed=\"yes\">\ndid: Fixed the bug.\n</closeout>"
+
+	for _, tc := range []struct {
+		name string
+		text string
+		want string
+	}{
+		{
+			name: "inline triple-backtick code span before real closeout",
+			text: "```go test ./...``` passed.\n\n" + realBlock,
+			want: realBlock,
+		},
+		{
+			name: "4-space indented fence opener before real closeout",
+			text: "Indented code example:\n\n    ```xml\n    <example/>\n\n" + realBlock,
+			want: realBlock,
+		},
+		{
+			name: "tab-indented tilde line before real closeout",
+			text: "Indented tilde:\n\n\t~~~txt\n\thello\n\n" + realBlock,
+			want: realBlock,
+		},
+		{
+			name: "4-space indented closing fence inside open fence does not leak example",
+			text: "```markdown\nExample:\n    ```\n" + realBlock + "\n```",
+			want: "",
+		},
+		{
+			name: "tab-indented closing fence inside open fence does not leak example",
+			text: "~~~\nExample:\n\t~~~\n" + realBlock + "\n~~~",
+			want: "",
+		},
+		{
+			name: "invalid prose closeout line does not leak trailing 4-space indented example",
+			text: "<closeout foo=\"bar\"> is an example tag.\n\n    <closeout status=\"done\" merged=\"yes\" deployed=\"yes\">\n    did: indented example\n    </closeout>",
+			want: "",
+		},
+		{
+			name: "unclosed valid prose closeout tag does not leak trailing 4-space indented example",
+			text: "<closeout status=\"done\" merged=\"yes\" deployed=\"yes\"> format note\n\n    <closeout status=\"done\" merged=\"yes\" deployed=\"yes\">\n    did: indented example\n    </closeout>",
+			want: "",
+		},
+		{
+			name: "indented body line inside real closeout is preserved",
+			text: "Summary.\n\n<closeout status=\"done\" merged=\"yes\" deployed=\"yes\">\n    did: Fixed the bug.\n</closeout>",
+			want: realBlock,
+		},
+		{
+			name: "CRLF with inline backticks and citation footer",
+			text: "```go test``` ok\r\n\r\n<closeout status=\"done\" merged=\"yes\" deployed=\"yes\">\r\ndid: Fixed the bug.\r\n</closeout>\r\n<oai-mem-citation>meta</oai-mem-citation>\r\n",
+			want: realBlock,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DeliveryBlock(tc.text); got != tc.want {
+				t.Fatalf("DeliveryBlock = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
