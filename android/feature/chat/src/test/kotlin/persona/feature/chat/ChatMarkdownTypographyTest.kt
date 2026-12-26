@@ -195,4 +195,34 @@ class ChatMarkdownTypographyTest {
         assertTrue("h2 (${h2.top}) must sit below p1 (${p1.bottom})", h2.top >= p1.bottom)
         assertTrue("p2 (${p2.top}) must sit below h2 (${h2.bottom})", p2.top >= h2.bottom)
     }
+
+    @Test fun imageBearingParagraphUsesFullWidthWhilePlainProseStaysCapped() {
+        val imageProse = "A long explanatory sentence beside an image that should be allowed to use the full wide column instead of wrapping inside the reading measure cap."
+        val plainProse = "A plain paragraph of ordinary prose that must remain constrained to the comfortable reading measure on wide screens."
+        val md = "![Inline chart](https://example.com/chart.png) $imageProse\n\n$plainProse"
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                Box(Modifier.width(900.dp)) {
+                    ChatMarkdown(md, id = "image-measure", selectable = false)
+                }
+            }
+        }
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(imageProse, substring = true).fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithText(plainProse, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+
+        val imageParagraphWidth = rule.onNodeWithText(imageProse, substring = true).getUnclippedBoundsInRoot().width
+        assertTrue(
+            "Image-bearing paragraph must use full width (width=$imageParagraphWidth)",
+            imageParagraphWidth > 720.dp,
+        )
+
+        val plainWidth = rule.onNodeWithText(plainProse, substring = true).getUnclippedBoundsInRoot().width
+        assertTrue(
+            "Plain prose must stay capped within 640..680dp (width=$plainWidth)",
+            plainWidth in 640.dp..680.dp,
+        )
+    }
 }

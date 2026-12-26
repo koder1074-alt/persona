@@ -1,5 +1,6 @@
 package persona.feature.files
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
@@ -8,7 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
@@ -22,6 +25,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
+import java.io.ByteArrayOutputStream
 
 /** Verifies FileMarkdown wide-screen prose measure and top-heavy heading rhythm (Issue #41211). */
 @RunWith(AndroidJUnit4::class)
@@ -79,5 +83,57 @@ class FileMarkdownTypographyTest {
         assertTrue("Heading top gap (${h2Top}dp) must be >= 2.5x bottom gap (${h2Bottom}dp)",
             h2Top >= h2Bottom * 2.5f)
         assertTrue("Wide file prose (${p1.width}) must stay within 640..680dp", p1.width in 640.dp..680.dp)
+    }
+
+    @Test fun imageParagraphsStayFullWidthWhileImageTextAndPlainProseBehave() {
+        val imageBytes = widePng()
+        val imageProse = "Inline sentence right beside the image that must wrap across the full document column on a wide tablet instead of stopping at the reading measure."
+        val md = """
+            ![Standalone diagram](diagram.png)
+
+            [![Linked badge](badge.png)](https://example.com)
+
+            $imageProse ![Inline diagram](inline.png)
+        """.trimIndent()
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                Box(Modifier.testTag("file-md-image-root").width(900.dp).height(1400.dp)) {
+                    FileMarkdown(
+                        text = md,
+                        base = "",
+                        contentPadding = PaddingValues(),
+                        onOpenPath = {},
+                        loadImage = { imageBytes },
+                    )
+                }
+            }
+        }
+        rule.waitUntil(15_000) {
+            rule.onAllNodesWithContentDescription("Standalone diagram").fetchSemanticsNodes().isNotEmpty() &&
+                rule.onAllNodesWithContentDescription("Linked badge").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+        // The PNG is wider than the 680dp prose cap, so its laid-out width distinguishes a capped paragraph from a
+        // full-width one; wait for the painter to decode and scale into the column.
+        rule.waitUntil(10_000) {
+            runCatching {
+                rule.onNodeWithContentDescription("Standalone diagram").getUnclippedBoundsInRoot().width > 700.dp
+            }.getOrDefault(false)
+        }
+
+        val imageWidth = rule.onNodeWithContentDescription("Standalone diagram").getUnclippedBoundsInRoot().width
+        val linkedWidth = rule.onNodeWithContentDescription("Linked badge").getUnclippedBoundsInRoot().width
+        val proseWidth = rule.onNodeWithText(imageProse, substring = true).getUnclippedBoundsInRoot().width
+        assertTrue(
+            "widths standalone=$imageWidth linked=$linkedWidth prose=$proseWidth",
+            imageWidth > 700.dp && linkedWidth > 700.dp && proseWidth > 700.dp,
+        )
+    }
+
+    private fun widePng(): ByteArray {
+        val bitmap = Bitmap.createBitmap(2000, 400, Bitmap.Config.ARGB_8888)
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        return out.toByteArray()
     }
 }

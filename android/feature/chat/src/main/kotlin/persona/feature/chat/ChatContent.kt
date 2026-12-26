@@ -56,6 +56,7 @@ import com.mikepenz.markdown.model.markdownAnimations
 import com.mikepenz.markdown.model.markdownDimens
 import com.mikepenz.markdown.model.markdownPadding
 import org.intellij.markdown.MarkdownTokenTypes
+import org.intellij.markdown.ast.ASTNode
 import com.mikepenz.markdown.model.State as MarkdownResult
 import persona.core.contracts.Item
 import persona.core.contracts.SessionKey
@@ -305,6 +306,14 @@ internal fun DrawChatMarkdownBlock(
     }
 }
 
+/**
+ * Paragraph/heading measure modifier for a rendered inline node. Plain text caps at [ProseMaxWidth]; a paragraph
+ * carrying an image (standalone, link-wrapped or inline) must stay full-width, so the cap is decided per node rather
+ * than only from the enclosing block modifier.
+ */
+private fun proseComponentModifier(node: ASTNode): Modifier =
+    if (MarkdownProse.shouldCapMeasure(node)) Modifier.widthIn(max = ProseMaxWidth) else Modifier
+
 @Composable
 private fun DrawFormattedChatMarkdown(
     content: ChatMarkdownBlockContent.Formatted,
@@ -333,15 +342,15 @@ private fun DrawFormattedChatMarkdown(
     val proseModifier = Modifier.widthIn(max = ProseMaxWidth)
     val components = remember(color, bodyStyle, gallery) {
         markdownComponents(
-            paragraph = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.paragraph, modifier = proseModifier) },
-            heading1 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h1, modifier = proseModifier, contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
-            heading2 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h2, modifier = proseModifier, contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
-            heading3 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h3, modifier = proseModifier, contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
-            heading4 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h4, modifier = proseModifier, contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
-            heading5 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h5, modifier = proseModifier, contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
-            heading6 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h6, modifier = proseModifier, contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
-            setextHeading1 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h1, modifier = proseModifier, contentChildType = MarkdownTokenTypes.SETEXT_CONTENT, isHeading = true) },
-            setextHeading2 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h2, modifier = proseModifier, contentChildType = MarkdownTokenTypes.SETEXT_CONTENT, isHeading = true) },
+            paragraph = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.paragraph, modifier = proseComponentModifier(model.node)) },
+            heading1 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h1, modifier = proseComponentModifier(model.node), contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
+            heading2 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h2, modifier = proseComponentModifier(model.node), contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
+            heading3 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h3, modifier = proseComponentModifier(model.node), contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
+            heading4 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h4, modifier = proseComponentModifier(model.node), contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
+            heading5 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h5, modifier = proseComponentModifier(model.node), contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
+            heading6 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h6, modifier = proseComponentModifier(model.node), contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
+            setextHeading1 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h1, modifier = proseComponentModifier(model.node), contentChildType = MarkdownTokenTypes.SETEXT_CONTENT, isHeading = true) },
+            setextHeading2 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h2, modifier = proseComponentModifier(model.node), contentChildType = MarkdownTokenTypes.SETEXT_CONTENT, isHeading = true) },
             orderedList = { model -> MarkdownOrderedList(model.content, model.node, depth = model.listDepth,
                 markerModifier = { firstBaselineAligned().padding(end = 8.dp.dense) },
                 listModifier = { firstBaselineAligned(Modifier.weight(1f)) }) },

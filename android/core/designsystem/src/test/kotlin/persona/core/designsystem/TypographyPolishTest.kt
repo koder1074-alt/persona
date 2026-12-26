@@ -207,4 +207,28 @@ class TypographyPolishTest {
         assertFalse("table stays full-width", MarkdownProse.shouldCapMeasure(blocks[5]))
         assertFalse("fenced code block stays full-width", MarkdownProse.shouldCapMeasure(blocks[6]))
     }
+
+    @Test fun imageBearingParagraphsAreNotCappedWhilePlainProseIs() {
+        val sample = """
+            ![Standalone diagram](diagram.png)
+
+            [![Linked badge](badge.png)](https://example.com)
+
+            Image followed by prose ![inline](inline.png) on the same line.
+
+            Plain prose paragraph that stays on the measure.
+
+            # Heading with image ![h](h.png)
+        """.trimIndent()
+        val parsed = parseMarkdown(sample, flavour = PersonaGfmFlavourDescriptor()) as MarkdownResult.Success
+        val paragraphs = parsed.node.children.filter { it.type.name == "PARAGRAPH" }
+        assertEquals(4, paragraphs.size)
+        assertFalse("standalone image paragraph stays full-width", MarkdownProse.shouldCapMeasure(paragraphs[0]))
+        assertFalse("link-wrapped image paragraph stays full-width", MarkdownProse.shouldCapMeasure(paragraphs[1]))
+        assertFalse("image-plus-text paragraph stays full-width", MarkdownProse.shouldCapMeasure(paragraphs[2]))
+        assertTrue("plain paragraph caps measure", MarkdownProse.shouldCapMeasure(paragraphs[3]))
+
+        val heading = parsed.node.children.first { MarkdownProse.headingLevel(it.type) > 0 }
+        assertFalse("heading carrying an image stays full-width", MarkdownProse.shouldCapMeasure(heading))
+    }
 }

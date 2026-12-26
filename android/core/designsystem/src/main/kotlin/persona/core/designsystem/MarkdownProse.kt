@@ -80,10 +80,13 @@ object MarkdownProse {
      * Whether a top-level Markdown block should be constrained to [ProseMaxWidth] on wide screens.
      * Pure text blocks (paragraphs, headings, and lists/quotes without nested wide blocks) cap their line measure,
      * while tables, code blocks, images, and containers holding them stay free to use the full available width.
+     * Wide blocks nested inside a paragraph (a standalone image, a link-wrapped image, or an inline image) are
+     * detected recursively, so image-bearing paragraphs are not capped either.
      */
     fun shouldCapMeasure(node: ASTNode): Boolean = when {
-        node.type == MarkdownElementTypes.PARAGRAPH || headingLevel(node.type) > 0 -> true
-        node.type in proseContainerTypes -> !containsWideBlock(node)
+        node.type == MarkdownElementTypes.PARAGRAPH ||
+            headingLevel(node.type) > 0 ||
+            node.type in proseContainerTypes -> !containsWideBlock(node)
         else -> false
     }
 
