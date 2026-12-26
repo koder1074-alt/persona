@@ -31,6 +31,7 @@ type taintNodeHarness struct {
 	manager      *rpc.Peer
 	stateReady   chan struct{}
 	stop         func()
+	hangUp       func() // ends the manager's connection; the node lives on
 	mu           sync.Mutex
 	stored       map[string]json.RawMessage
 	pivotEvents  []proto.TaintPivotEvent
@@ -40,7 +41,10 @@ type taintNodeHarness struct {
 	hub          *occurrenceHub           // set: answers cards as the manager does, instead of nextAllow
 	asking       chan proto.Interaction   // set: gets each card, which then waits until ended is closed
 	ended        chan struct{}
-	cancels      chan string // the ids of interaction.cancel notices, in order
+	cancels      chan string                                           // the ids of interaction.cancel notices, in order
+	lark         func(*proto.AssistantLark)                            // set: edits the policy the manager hands out
+	answer       func(context.Context, proto.Interaction) (any, error) // set: answers cards, instead of all the above
+	steps        []string                                              // what the node told the manager of its checks, in order
 	pivotCh      chan proto.TaintPivotEvent
 }
 
@@ -109,7 +113,11 @@ func startTaintNode(t *testing.T, home string, stored map[string]json.RawMessage
 		case "assistant.lark":
 			h.mu.Lock()
 			defer h.mu.Unlock()
-			return proto.AssistantLark{WriteBoundary: proto.AssistantWriteBoundary{Mode: cmp.Or(h.boundaryMode, proto.AssistantWriteEnforce)}}, nil
+			policy := proto.AssistantLark{WriteBoundary: proto.AssistantWriteBoundary{Mode: cmp.Or(h.boundaryMode, proto.AssistantWriteEnforce)}}
+			if h.lark != nil {
+				h.lark(&policy)
+			}
+			return policy, nil
 		case "interaction.create":
 			var req struct {
 				Interaction proto.Interaction `json:"interaction"`
@@ -117,8 +125,12 @@ func startTaintNode(t *testing.T, home string, stored map[string]json.RawMessage
 			_ = json.Unmarshal(params, &req)
 			h.mu.Lock()
 			h.interactions = append(h.interactions, req.Interaction)
+			h.steps = append(h.steps, cardKind(req.Interaction))
 			allow, hub := h.nextAllow, h.hub
 			h.mu.Unlock()
+			if h.answer != nil {
+				return h.answer(ctx, req.Interaction)
+			}
 			if hub != nil {
 				return hub.create(req.Interaction)
 			}
@@ -156,6 +168,7 @@ func startTaintNode(t *testing.T, home string, stored map[string]json.RawMessage
 			if json.Unmarshal(params, &ev) == nil {
 				h.mu.Lock()
 				h.pivotEvents = append(h.pivotEvents, ev)
+				h.steps = append(h.steps, "pivot")
 				h.mu.Unlock()
 				select {
 				case h.pivotCh <- ev:
@@ -171,6 +184,7 @@ func startTaintNode(t *testing.T, home string, stored map[string]json.RawMessage
 	}()
 	extra <- cNode
 
+	h.hangUp = func() { _ = cMgr.Close() }
 	var stopOnce sync.Once
 	h.stop = func() {
 		stopOnce.Do(func() {
