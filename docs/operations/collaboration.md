@@ -224,31 +224,29 @@ The screenshots older docs still link to are listed in `scripts/test/committed_s
 
 ### A clone without screenshot branches
 
-The old branches stay on the remote for now (images in earlier PRs link to them by name), but a clone doesn't have to carry them.
-In an existing clone (once per clone: its worktrees share the refs and objects), stop fetching them, drop the copies already fetched
-and give the space back:
+Older PRs still link to screenshot branches. To start with just `main`, set `repo_url` to the repository URL and
+`clone_dir` to a new directory. Stop if cloning fails. Cloning leaves the shell in its original directory.
 
 ```sh
-git config --add remote.origin.fetch '^refs/heads/artifacts/*'   # negative refspecs, Git 2.29 or later
-git config --add remote.origin.fetch '^refs/heads/pr-assets/*'
-git for-each-ref --format='delete %(refname)' refs/remotes/origin/artifacts/ refs/remotes/origin/pr-assets/ | git update-ref --stdin
-git gc --prune=now
+git clone --single-branch --branch main -- "${repo_url:?}" "${clone_dir:?}"
 ```
 
-`git fetch` and `git fetch --prune` leave them out from then on. `--prune=now` deletes unreachable objects at once, so run it only
-while no other Git command works in this clone or its worktrees; plain `git gc` is safe at any time but keeps them two more weeks
-(`gc.pruneExpire`). Objects a local branch or a reflog entry still reaches stay until those go.
-
-A new clone can start with `main` alone and widen to every branch except the screenshot ones later
-(`git clone -c remote.origin.fetch=^…` does not help: `git clone` fetches them anyway):
+For a new or existing working copy, set `clone_dir` to its root. Check the target and current fetch rules.
 
 ```sh
-git clone --single-branch --branch main https://github.com/<owner>/<repo>.git
-git remote set-branches origin '*'   # later, inside the clone: every branch, then the two exclusions above
-git config --add remote.origin.fetch '^refs/heads/artifacts/*'
-git config --add remote.origin.fetch '^refs/heads/pr-assets/*'
-git fetch origin
+git -C "${clone_dir:?}" rev-parse --show-toplevel &&
+git -C "$clone_dir" remote get-url origin &&
+git -C "$clone_dir" config --get-all remote.origin.fetch &&
+git -C "$clone_dir" for-each-ref --format='%(refname)' refs/remotes/origin/artifacts/ refs/remotes/origin/pr-assets/
 ```
+
+Stop if a check fails or the root or origin differs from the intended clone. The list covers the usual origin paths.
+Check custom destinations separately. The new clone tracks `origin/main`. Keep existing mappings when adding branches.
+
+If origin tracks all branches by default and you no longer need the screenshot branches, append any missing exclusions
+(`^refs/heads/artifacts/*` and `^refs/heads/pr-assets/*`) to that clone's `remote.origin.fetch` before fetching (Git 2.29 or later).
+
+Changing fetch rules alone deletes no refs or objects. Repository settings normally apply to all linked worktrees.
 
 ## Checking PRs with no linked issue
 
