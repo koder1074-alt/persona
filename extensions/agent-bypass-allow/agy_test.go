@@ -620,19 +620,19 @@ func TestAgyAssistantWritesRuntimeWorkspaces(t *testing.T) {
 		}
 	})
 
-	t.Run("jarvis runtime root", func(t *testing.T) {
-		jarvisAsst := filepath.Join(e.home, ".jarvis", "assistant")
-		jarvisRuntime := filepath.Join(e.home, ".jarvis", "runtime-packages", "persona-antigravity-runtime", hash)
-		if err := os.MkdirAll(filepath.Join(jarvisAsst, "charters"), 0o700); err != nil {
+	t.Run("legacy runtime root", func(t *testing.T) {
+		legacyAsst := filepath.Join(e.home, ".jarvis", "assistant")
+		legacyRuntime := filepath.Join(e.home, ".jarvis", "runtime-packages", "persona-antigravity-runtime", hash)
+		if err := os.MkdirAll(filepath.Join(legacyAsst, "charters"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.MkdirAll(jarvisRuntime, 0o700); err != nil {
+		if err := os.MkdirAll(legacyRuntime, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		target := filepath.Join(jarvisAsst, "charters", "weekly.md")
-		req := writeReq("write_file", []string{jarvisAsst, supervisionDir, jarvisRuntime}, target)
+		target := filepath.Join(legacyAsst, "charters", "weekly.md")
+		req := writeReq("write_file", []string{legacyAsst, supervisionDir, legacyRuntime}, target)
 		if got := strings.TrimSpace(e.hook(t, req, now, nil)); got != agyAllowOutput {
-			t.Errorf("jarvis assistant and runtime package workspaces: got %q", got)
+			t.Errorf("legacy assistant and runtime package workspaces: got %q", got)
 		}
 	})
 

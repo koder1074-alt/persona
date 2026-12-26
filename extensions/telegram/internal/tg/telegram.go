@@ -1,6 +1,6 @@
 // Package telegram is the Telegram connector: the user's own account through MTProto (gotd/td), read-only
-// (docs/extensions/telegram.md). It runs in jarvisd-telegram, not in jarvisd (connector/serve, connector/proc): gotd would
-// double jarvisd's size.
+// (docs/extensions/telegram.md). It runs as a standalone extension process, not in personad (connector/serve, connector/proc): gotd would
+// double personad's size.
 //
 // Everything it keeps — the API credentials the user entered and the session — is one sealed blob in the hub
 // (connector.Secrets). The API hash, the session, phone numbers, codes and passwords never go into a status, a prompt,

@@ -111,13 +111,13 @@ func TestAssistantWritesOnAllowsListedDirectories(t *testing.T) {
 		t.Errorf("a manager's assistant project: %q, want allow", got)
 	}
 	// The old name's variable alone counts (an older node mirrors both).
-	jarvisOnly := func(k string) string {
+	legacyOnly := func(k string) string {
 		if k == "JARVIS_ASSISTANT" {
 			return "1"
 		}
 		return ""
 	}
-	if got := e.run(t, e.assistantCall("Write", e.charter()), jarvisOnly); got != allowOutput {
+	if got := e.run(t, e.assistantCall("Write", e.charter()), legacyOnly); got != allowOutput {
 		t.Errorf("JARVIS_ASSISTANT=1: %q, want allow", got)
 	}
 	recent := readAudit(e.data, 1)

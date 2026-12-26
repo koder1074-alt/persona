@@ -50,7 +50,7 @@ func isAssistantWriteTool(name string) bool {
 //   - Persona's node started the Claude Code process as an assistant: it sets PERSONA_ASSISTANT=1 (and the old name,
 //     JARVIS_ASSISTANT=1) in that process's environment only, and Claude Code passes its environment to the hook;
 //   - the conversation's transcript is in the project of the assistant's directory (…/projects/-…-persona-assistant…
-//     or -jarvis-assistant…). Claude Code names the project after the directory the process started in, which a
+//     or the legacy assistant project slug…). Claude Code names the project after the directory the process started in, which a
 //     later cd does not change; Persona's node reads the same thing (IsAssistantTranscript). The health space's
 //     conversations (-persona-health) are not assistant ones here: Persona confirms their writes every time.
 //

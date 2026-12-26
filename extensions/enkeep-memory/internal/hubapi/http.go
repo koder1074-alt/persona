@@ -253,7 +253,7 @@ type hubSession struct {
 	Space     string    `json:"space"`
 	Subagent  bool      `json:"is_subagent"`
 	ByPersona bool      `json:"started_by_persona"`
-	ByJarvis  bool      `json:"started_by_jarvis"`
+	ByLegacy  bool      `json:"started_by_jarvis"`
 
 	ExecutionMachine string `json:"execution_machine_id"`
 	Manager          string `json:"manager"`
@@ -284,7 +284,7 @@ func (s hubSession) session() Session {
 		ExecutionMachine: s.ExecutionMachine, Manager: s.Manager, Rev: s.Rev, SourceKind: s.SourceKind,
 		Updated: s.Updated, Status: s.Status, Assistant: s.Assistant, Health: IsHealth(s.Assistant, s.Space),
 		Space:     spaceOf(s.Assistant, s.Space),
-		ByPersona: s.ByPersona || s.ByJarvis}
+		ByPersona: s.ByPersona || s.ByLegacy}
 	out.Project = s.Repo
 	if out.Project == "" {
 		out.Project = s.Cwd

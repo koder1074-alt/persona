@@ -1,5 +1,5 @@
 // The Telegram connector as a Persona plugin (Persona #1704): the user's own Telegram account over MTProto (gotd),
-// moved out of personad, where it ran as the built-in plugin jarvisd-telegram. The hub starts it and talks the
+// moved out of personad, where it previously ran as a built-in Telegram connector. The hub starts it and talks the
 // process protocol to it over stdin / stdout through Persona's official Go SDK (internal/serve on sdk/go/ext, the
 // connector protocol's connector.* methods); its sign-in stays the hub's sealed connector secret (secrets.*), so a
 // hub that had the built-in one hands it over as it was.

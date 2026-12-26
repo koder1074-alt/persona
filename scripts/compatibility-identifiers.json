@@ -1317,9 +1317,7 @@
       "reason": "Baseline regression fixture or exact compatibility assertion for a persisted contract.",
       "tokens": [
         "JarvisActivityAttributes",
-        "X-Jarvis-Op-Id",
-        "jarvis",
-        "jarvis-circuit"
+        "X-Jarvis-Op-Id"
       ],
       "path_tokens": [],
       "external_refs": []
@@ -1350,15 +1348,8 @@
       "external_refs": []
     },
     "server/internal/node/powershell_start_test.go": {
-      "reason": "Goldens captured from main's start command, which still names the retained legacy MCP tools and unsets the legacy environment aliases.",
+      "reason": "Goldens captured from main's start command, which still names the retained legacy MCP tools.",
       "tokens": [
-        "JARVIS_ASSISTANT",
-        "JARVIS_ASSISTANT_BIN",
-        "JARVIS_CATEGORIES",
-        "JARVIS_GUEST",
-        "JARVIS_SESSION_ID",
-        "JARVIS_SPACE",
-        "JARVIS_TRACK_KIND",
         "mcp__jarvis__report_to_supervisor",
         "mcp__jarvis__task_plan",
         "mcp__jarvis__task_review",
@@ -1448,6 +1439,17 @@
     "server/internal/pushcrypto/compatibility_test.go": {
       "reason": "Baseline regression fixture or exact compatibility assertion for a persisted contract.",
       "tokens": [
+        "jarvis",
+        "jarvis_wake"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/pushcrypto/pushcrypto_rapid_test.go": {
+      "reason": "Rapid property and compatibility vector tests asserting exact HPKE push info string, case-sensitive domain separation, and encrypted cutover fixture plaintext.",
+      "tokens": [
+        "JARVIS",
+        "Jarvis",
         "jarvis",
         "jarvis_wake"
       ],
@@ -1960,6 +1962,417 @@
         "jarvis.notify_user",
         "jarvis.task_plan",
         "mcp__jarvis__task_plan"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "android/spacepro/src/main/kotlin/persona/spacepro/state/SpatialTranscriptActionsModel.kt": {
+      "reason": "Spatial transcript compaction-recovery filter strips both canonical and legacy context blocks.",
+      "tokens": [
+        "jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "android/spacepro/src/test/kotlin/persona/spacepro/SpaceProWave40AssistantThreadsTest.kt": {
+      "reason": "Regression fixture verifying legacy compaction-recovery context blocks are stripped.",
+      "tokens": [
+        "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "deploy/docker/switch.sh": {
+      "reason": "Deployment switch script honors the legacy image environment variable fallback alongside compose.yaml.",
+      "tokens": [
+        "JARVIS_IMAGE"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "deploy/docker/test_compose.py": {
+      "reason": "Regression assertions for compose.yaml and switch.sh honoring the legacy image environment variable fallback.",
+      "tokens": [
+        "JARVIS_IMAGE"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/agent-bypass-allow/README.md": {
+      "reason": "Extension documentation naming the supported legacy home root for assistant writes and runtime packages.",
+      "tokens": [
+        ".jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/agent-bypass-allow/agy.go": {
+      "reason": "Antigravity CLI hook recognizes legacy home directory roots and assistant/guest environment variables.",
+      "tokens": [
+        ".jarvis",
+        "JARVIS_ASSISTANT",
+        "JARVIS_GUEST"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/agent-bypass-allow/agy_test.go": {
+      "reason": "Regression fixture verifying Antigravity CLI assistant writes under the legacy runtime root.",
+      "tokens": [
+        ".jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/agent-bypass-allow/assistant.go": {
+      "reason": "Assistant write-allow hook recognizes legacy home directories, assistant/guest environment variables, and project slugs.",
+      "tokens": [
+        ".jarvis",
+        "JARVIS_ASSISTANT",
+        "JARVIS_GUEST",
+        "jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/agent-bypass-allow/assistant_test.go": {
+      "reason": "Regression fixture verifying assistant write-allow handling of legacy home paths, project slugs, and environment variables.",
+      "tokens": [
+        "-home-u--jarvis-assistant",
+        "-home-u--jarvis-health",
+        ".jarvis",
+        "JARVIS_ASSISTANT"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/agent-bypass-allow/hook.go": {
+      "reason": "Hook socket discovery retains the legacy home directory node socket path as a fallback.",
+      "tokens": [
+        ".jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/agent-bypass-allow/persona-extension.json": {
+      "reason": "Extension manifest default assistant_write_dirs includes the legacy assistant directory for existing installations.",
+      "tokens": [
+        ".jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/ats/node.go": {
+      "reason": "Worktree command runner strips legacy-prefixed environment variables before launching child commands.",
+      "tokens": [
+        "JARVIS_"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/ats/node_test.go": {
+      "reason": "Regression fixture verifying legacy-prefixed environment variables are stripped from child worktree commands.",
+      "tokens": [
+        "JARVIS_EXAMPLE_TOKEN"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/discord/probe_compat_test.go": {
+      "reason": "Exact discovery-request regression fixture retaining both protocol generations.",
+      "tokens": [
+        "jarvis-ports"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/disklessly/cleaner_test.go": {
+      "reason": "Regression fixture verifying host legacy-prefixed secrets are not forwarded to child cleaner commands.",
+      "tokens": [
+        "JARVIS_HUB_TOKEN"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/disklessly/problems.go": {
+      "reason": "Sandbox detection checks both canonical and legacy hub URL environment variables.",
+      "tokens": [
+        "JARVIS_HUB_URL"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/disklessly/scanner.go": {
+      "reason": "Scanner subprocess builder strips legacy-prefixed environment variables.",
+      "tokens": [
+        "JARVIS_"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/enkeep-memory/hardeval_collab.go": {
+      "reason": "Collaboration transcript evaluator strips both canonical and legacy context wrappers.",
+      "tokens": [
+        "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/enkeep-memory/internal/convsrc/convsrc.go": {
+      "reason": "Conversation source parser strips legacy context blocks from transcripts.",
+      "tokens": [
+        "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/enkeep-memory/internal/hubapi/http.go": {
+      "reason": "Hub session wire decoder accepts the legacy started-by JSON field alongside the canonical field.",
+      "tokens": [
+        "started_by_jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/enkeep-memory/internal/hubapi/offline.go": {
+      "reason": "Offline transcript reader strips legacy context blocks from stored messages.",
+      "tokens": [
+        "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/enkeep-memory/internal/relay/relay.go": {
+      "reason": "Relay boilerplate detector and stripper recognize legacy context wrappers.",
+      "tokens": [
+        "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/onepassword/node.go": {
+      "reason": "Subprocess environment filter strips legacy-prefixed host variables before invoking op.",
+      "tokens": [
+        "JARVIS_"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/onepassword/node_test.go": {
+      "reason": "Regression fixture verifying op subprocess environment strips legacy hub and plugin secrets.",
+      "tokens": [
+        "JARVIS_HUB_TOKEN",
+        "JARVIS_PLUGIN_SECRETS"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/recording/internal/recording/meetingroom/prompts.go": {
+      "reason": "Meetingroom prompt sanitizer escapes both canonical and legacy context tags.",
+      "tokens": [
+        "jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/recording/internal/recording/meetingroom/prompts_test.go": {
+      "reason": "Regression fixture verifying meetingroom prompt sanitization escapes legacy context tags.",
+      "tokens": [
+        "JARVIS-CONTEXT",
+        "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/recording/internal/recording/meetingroom/room_test.go": {
+      "reason": "Regression fixture verifying read-only meeting turns refuse the normalized legacy voice tool alias.",
+      "tokens": [
+        "ask_jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/search-as-code/cold_sessions_test.go": {
+      "reason": "Regression fixture verifying archive restore CLI commands do not inherit legacy plugin secrets.",
+      "tokens": [
+        "JARVIS_PLUGIN_SECRETS"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/search-as-code/restore.go": {
+      "reason": "Restore subprocess builder strips legacy-prefixed environment variables.",
+      "tokens": [
+        "JARVIS_"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/token-usage/hardening_test.go": {
+      "reason": "Regression fixture verifying partial canonical hub env does not mix with legacy hub token env.",
+      "tokens": [
+        "JARVIS_HUB_TOKEN"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/voice/internal/compat/legacy.go": {
+      "reason": "Ported compatibility adapter mirrored from server/internal/compat/legacy.go and verified by extensions/voice/port.json.",
+      "tokens": [
+        ".jarvis",
+        "Jarvis",
+        "JarvisActivityAttributes",
+        "_jarvis-hub._tcp",
+        "ask_jarvis",
+        "com.jarvis.hub",
+        "com.jarvis.node",
+        "jarvis",
+        "jarvis-context",
+        "jarvis-link",
+        "jarvis-node",
+        "jarvis-pgdata",
+        "jarvis-ports",
+        "jarvis-postgres",
+        "jarvis-runtime.v1",
+        "jarvis_settings",
+        "jarvis_wake",
+        "jarvisd",
+        "jarvisd.socket",
+        "started_by_jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/voice/testdata/hub/session.json": {
+      "reason": "Generated hub wire fixture retaining the legacy started-by field for voice extension decode tests.",
+      "tokens": [
+        "started_by_jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/water/probe_compat_test.go": {
+      "reason": "Exact discovery-request regression fixture retaining both protocol generations.",
+      "tokens": [
+        "jarvis-ports"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/whatsapp/internal/prompts/prompts.go": {
+      "reason": "Prompt sanitizer escapes closing tags for both canonical and legacy context blocks.",
+      "tokens": [
+        "jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/whatsapp/internal/wa/agent_regression_test.go": {
+      "reason": "Regression fixture verifying injected closing legacy context tags are neutralized.",
+      "tokens": [
+        "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/x/internal/x/grok.go": {
+      "reason": "Subprocess environment filter strips legacy-prefixed host variables before launching grok.",
+      "tokens": [
+        "JARVIS_"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/x/internal/x/grok_internal_test.go": {
+      "reason": "Regression fixture verifying grok subprocess environment strips legacy-prefixed variables.",
+      "tokens": [
+        "JARVIS_",
+        "JARVIS_HUB_TOKEN",
+        "JARVIS_X"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "pluginkit/http.go": {
+      "reason": "Plugin socket discovery retains the legacy plugin socket environment variable as a fallback.",
+      "tokens": [
+        "JARVIS_PLUGIN_SOCKET"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "pluginkit/http_test.go": {
+      "reason": "Regression fixture verifying plugin socket environment variable fallback precedence.",
+      "tokens": [
+        "JARVIS_PLUGIN_SOCKET"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/extensions/recording/meetingroom/prompts.go": {
+      "reason": "Meetingroom prompt sanitizer escapes both canonical and legacy context tags.",
+      "tokens": [
+        "jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/extensions/recording/meetingroom/prompts_test.go": {
+      "reason": "Regression fixture verifying meetingroom prompt sanitization escapes legacy context tags.",
+      "tokens": [
+        "JARVIS-CONTEXT",
+        "jarvis-context"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/extensions/recording/meetingroom/room_test.go": {
+      "reason": "Regression fixture verifying read-only meeting turns refuse the normalized legacy voice tool alias.",
+      "tokens": [
+        "ask_jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/assistant/autonomy/credential_write_gate_test.go": {
+      "reason": "Regression fixture verifying the legacy settings tool alias normalizes to the canonical tool name.",
+      "tokens": [
+        "jarvis_settings"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/compat/compat_rapid_test.go": {
+      "reason": "Property-based convergence tests for legacy header and environment variable compatibility rules.",
+      "tokens": [
+        "JARVIS_",
+        "JARVIS_FOO",
+        "X-Jarvis-Token"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/hub/lookupload/wire_test.go": {
+      "reason": "Baseline regression fixture asserting persisted wire look identities moved from server/internal/hub/compatibility_test.go.",
+      "tokens": [
+        "jarvis",
+        "jarvis-circuit"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/node/larkgateport/doc_write_intercept_test.go": {
+      "reason": "Regression fixture verifying document write interception still matches the legacy MCP server prefix.",
+      "tokens": [
+        "mcp__jarvis__outbound_doc_prepare"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "web/src/views/theme-sync.test.tsx": {
+      "reason": "Regression assertion verifying theme updates still mirror to the legacy localStorage theme key.",
+      "tokens": [
+        "jarvis.theme"
       ],
       "path_tokens": [],
       "external_refs": []

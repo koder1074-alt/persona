@@ -45,8 +45,8 @@ func loadAgentChatTemplate() *template.Template {
 	}).Parse(strings.ReplaceAll(string(raw), "\r\n", "\n")))
 }
 
-// closingTag matches anything a reader could take for the end of a <persona-context> or
-// <jarvis-context> block: either name, any case, and optional spaces around the slash or before '>'.
+// closingTag matches anything a reader could take for the end of a canonical or legacy
+// context block: either name, any case, and optional spaces around the slash or before '>'.
 var closingTag = regexp.MustCompile(`(?i)<\s*/\s*(?:jarvis|persona)-context\s*>`)
 
 // ContextBody sanitizes untrusted text placed inside a <persona-context> block so nothing from

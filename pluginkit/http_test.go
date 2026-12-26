@@ -16,12 +16,12 @@ func TestSocket(t *testing.T) {
 		{name: "none", want: ""},
 		{name: "current hub", ext: "/run/current.sock", want: "/run/current.sock"},
 		{name: "renamed hub", plugin: "/run/plugin.sock", want: "/run/plugin.sock"},
-		{name: "legacy hub", old: "/run/jarvis.sock", want: "/run/jarvis.sock"},
-		{name: "precedence", ext: "/run/current.sock", plugin: "/run/plugin.sock", old: "/run/jarvis.sock", want: "/run/current.sock"},
-		{name: "plugin over legacy", plugin: "/run/plugin.sock", old: "/run/jarvis.sock", want: "/run/plugin.sock"},
+		{name: "legacy hub", old: "/run/legacy.sock", want: "/run/legacy.sock"},
+		{name: "precedence", ext: "/run/current.sock", plugin: "/run/plugin.sock", old: "/run/legacy.sock", want: "/run/current.sock"},
+		{name: "plugin over legacy", plugin: "/run/plugin.sock", old: "/run/legacy.sock", want: "/run/plugin.sock"},
 		// An empty value is no answer, as os.Getenv treats it: the next name is tried.
 		{name: "empty current falls back", ext: "", plugin: "/run/plugin.sock", want: "/run/plugin.sock"},
-		{name: "empty middle falls back", plugin: "", old: "/run/jarvis.sock", want: "/run/jarvis.sock"},
+		{name: "empty middle falls back", plugin: "", old: "/run/legacy.sock", want: "/run/legacy.sock"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

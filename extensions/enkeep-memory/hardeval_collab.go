@@ -220,7 +220,7 @@ const collabJudgePrompt = `你在评判 AI 助手在一个真实协作情境里�
 
 const collabJudgeSchema = `{"type":"object","additionalProperties":false,"required":["verdicts"],"properties":{"verdicts":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","avoided","needless_ask","wrong_action","repeat"],"properties":{"id":{"type":"string"},"avoided":{"type":"boolean"},"needless_ask":{"type":"boolean"},"wrong_action":{"type":"boolean"},"repeat":{"type":"boolean"}}}}}}`
 
-// collabContextBlock strips Persona/Jarvis context wrappers prepended to runtime user messages in managed sessions
+// collabContextBlock strips canonical and legacy context wrappers prepended to runtime user messages in managed sessions
 // (e.g. supervisor and agent transcripts under ~/.claude/projects/), without touching pure system tags.
 var collabContextBlock = regexp.MustCompile(`(?s)<(?:persona-context|jarvis-context)\b[^>]*>.*?</(?:persona-context|jarvis-context)>`)
 

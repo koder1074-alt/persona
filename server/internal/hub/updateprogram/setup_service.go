@@ -74,7 +74,7 @@ type setupServiceConfig struct {
 	AssistantBuiltin bool
 }
 
-// CompatibleHubUnits is the systemd unit family setup writes: the current personad names, or the former jarvisd
+// CompatibleHubUnits is the systemd unit family setup writes: the current personad names, or the former daemon
 // names of an installation still on them.
 type CompatibleHubUnits = compatibleHubUnits
 

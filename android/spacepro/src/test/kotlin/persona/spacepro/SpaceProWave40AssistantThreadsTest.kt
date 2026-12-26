@@ -98,8 +98,8 @@ class SpaceProWave40AssistantThreadsTest {
         val withSurrogates = "<persona-context kind=\"compaction-recovery\" title=\"&#xD800;&#55296;&#xDFFF;\">internal</persona-context>Keep me"
         assertEquals("Keep me", SpatialTranscriptActionsModel.stripCompactionRecoveryContexts(withSurrogates))
 
-        val legacyJarvis = "<jarvis-context kind=\"compaction-recovery\">old</jarvis-context>After"
-        assertEquals("After", SpatialTranscriptActionsModel.stripCompactionRecoveryContexts(legacyJarvis))
+        val legacyContext = "<jarvis-context kind=\"compaction-recovery\">old</jarvis-context>After"
+        assertEquals("After", SpatialTranscriptActionsModel.stripCompactionRecoveryContexts(legacyContext))
 
         // Self-closing tag must NOT swallow user text up to a later closing tag.
         val selfClosing = "<persona-context kind=\"compaction-recovery\" />Important user text</persona-context>"

@@ -55,7 +55,7 @@ func (c *Config) host() string {
 var (
 	ErrNoMachine   = errors.New("the machine is not one of the hub's")
 	ErrOffline     = errors.New("the machine is offline")
-	ErrNodeTooOld  = errors.New("the machine's jarvisd is too old")
+	ErrNodeTooOld  = errors.New("the machine's personad is too old")
 	ErrNoGh        = errors.New("gh is not installed")
 	ErrNotSignedIn = errors.New("gh is not signed in")
 	// ErrHubTooOld: the hub cannot hand an extension a computer's gh login (no connector.credentials.gh_token).

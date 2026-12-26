@@ -12,8 +12,8 @@ import (
 const SocketEnv = "PERSONA_PLUGIN_SOCKET"
 
 // socketEnvNames is the socket's name under each hub generation, newest first: a current hub sends
-// PERSONA_EXTENSION_SOCKET (as sdk/go/ext's Env reads it), older ones PERSONA_PLUGIN_SOCKET, and Persona's
-// JARVIS_PLUGIN_SOCKET.
+// PERSONA_EXTENSION_SOCKET (as sdk/go/ext's Env reads it), older ones PERSONA_PLUGIN_SOCKET, and legacy hubs
+// JARVIS_PLUGIN_SOCKET (without trailing punctuation).
 var socketEnvNames = [3]string{"PERSONA_EXTENSION_SOCKET", SocketEnv, "JARVIS_PLUGIN_SOCKET"}
 
 // Socket is where the hub wants the plugin's HTTP ("" when the manifest asks for none). It reads the name under

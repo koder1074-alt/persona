@@ -398,7 +398,7 @@ func (r *itemQueryRecorder) reset() {
 	r.mu.Unlock()
 }
 
-// nodeLikeLongSession serves total synthetic raw items with the real Jarvis Hub/Node and runtime-sdk
+// nodeLikeLongSession serves total synthetic raw items with the real Persona Hub/Node and runtime-sdk
 // page() semantics:
 //   - without after_seq: the reverse tail branch returns the last 80 raw items, has_more=true when earlier
 //     items exist, and NO more_after (the shape that silently truncated every >80-item session);

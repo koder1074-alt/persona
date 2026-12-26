@@ -13,7 +13,7 @@ import (
 
 var (
 	// Keep both generations in step with server/internal/compat.ContextPattern:
-	// the rolling-upgrade reader still treats jarvis-context as the same block.
+	// the rolling-upgrade reader still treats the legacy context tag as the same block.
 	contextTagRe        = regexp.MustCompile(`(?i)<(\s*/?\s*(?:jarvis|persona)-context\b)`)
 	escapedContextTagRe = regexp.MustCompile(`(?i)&lt;(\s*/?\s*(?:jarvis|persona)-context\b)`)
 )
