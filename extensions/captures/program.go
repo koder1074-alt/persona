@@ -15,7 +15,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 // Program is the standalone capture entry point. Init publishes the real
 // record-backed Service before page or shortcut callbacks can use it. Without
@@ -78,12 +78,15 @@ func programWithService(service *Service) ext.Program {
 	}
 }
 
-// grantedOptions turns on sorting and notices only for the permissions the owner agreed to. An installation that has not
+// grantedOptions turns on sorting, filing and notices only for the permissions the owner agreed to. An installation that has not
 // agreed to them keeps saving captures as before.
 func grantedOptions(init *ext.Init, hub *ext.Hub) []Option {
 	var options []Option
 	if slices.Contains(init.Granted.Hub, "models") {
 		options = append(options, WithClassifier(newModelClassifier(hub)))
+	}
+	if slices.Contains(init.Granted.Hub, scopeKBWrite) {
+		options = append(options, WithFiler(&kbFiler{kb: hub, locale: init.Hub.Locale}))
 	}
 	if slices.Contains(init.Granted.Hub, "notify") {
 		if client, err := init.HubHTTPClient(); err == nil {

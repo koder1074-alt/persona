@@ -31,6 +31,7 @@ type Service struct {
 	scope      Scope
 	store      RecordStore
 	classifier Classifier
+	filer      Filer
 	notifier   SortedNotifier
 	targets    CaptureTargets
 	now        func() time.Time
@@ -66,6 +67,11 @@ func WithCaptureIDs(newID func() (CaptureID, error)) Option {
 // WithClassifier installs the asynchronous classifier used by Run or ClassifyPending.
 func WithClassifier(classifier Classifier) Option {
 	return func(s *Service) { s.classifier = classifier }
+}
+
+// WithFiler files each sorted capture, those that were sorted before it was available included.
+func WithFiler(filer Filer) Option {
+	return func(s *Service) { s.filer = filer }
 }
 
 // WithNotifier tells the owner about each capture sorted from now on.
@@ -180,10 +186,11 @@ func (s *Service) Kick() {
 	}
 }
 
-// Run classifies pending rows and sends their notices until ctx ends. Create never calls Classify directly, so a slow
+// Run classifies pending rows, files them and sends their notices until ctx ends. Filing comes before the notices, so a
+// capture's one notice can say where it went. Create never calls Classify directly, so a slow
 // model or unavailable classifier cannot delay the durable receipt.
 func (s *Service) Run(ctx context.Context) {
-	if !s.Available() || s.classifier == nil && s.notifier == nil {
+	if !s.Available() || s.classifier == nil && s.filer == nil && s.notifier == nil {
 		return
 	}
 	ticker := time.NewTicker(s.poll)
@@ -205,6 +212,12 @@ func (s *Service) Run(ctx context.Context) {
 			}
 		}
 		for {
+			filed, err := s.FilePending(ctx, sortBatchMost)
+			if err != nil || filed < sortBatchMost {
+				break // a capture that was not filed waits for the next poll
+			}
+		}
+		for {
 			sent, err := s.DeliverNotices(ctx, sortBatchMost)
 			if err != nil || sent < sortBatchMost {
 				break // a notice that failed waits for the next poll
@@ -223,9 +236,6 @@ type ClassificationBatch struct {
 
 // ClassifyPending runs at most limit pending rows. It is separate from Create so a worker, test or future scheduler
 // can own execution without changing the acknowledgement contract.
-//
-// Filing a sorted capture would follow SaveClassification here. Where captures are filed is not decided yet (#42443), so
-// a sorted capture stays in the list for the owner.
 func (s *Service) ClassifyPending(ctx context.Context, limit int) (ClassificationBatch, error) {
 	if !s.Available() || s.classifier == nil || limit <= 0 {
 		return ClassificationBatch{}, nil
@@ -268,6 +278,40 @@ func (s *Service) ClassifyPending(ctx context.Context, limit int) (Classificatio
 		}
 	}
 	return batch, nil
+}
+
+// FilePending files at most limit sorted captures and answers how many were filed. The document is written before the
+// capture's status changes, so a filed capture always has one. A failed try is counted and repeated on a later round, up to
+// maxFileAttempts; the capture then stays in the list.
+func (s *Service) FilePending(ctx context.Context, limit int) (int, error) {
+	if !s.Available() || s.filer == nil || limit <= 0 {
+		return 0, nil
+	}
+	rows, err := s.store.PendingFilings(ctx, s.scope, limit)
+	if err != nil {
+		return 0, err
+	}
+	filed := 0
+	for _, row := range rows {
+		ref, fileErr := s.filer.File(ctx, row)
+		if ctx.Err() != nil {
+			return filed, ctx.Err()
+		}
+		if errors.Is(fileErr, errFilerUnavailable) {
+			return filed, nil // the rest would meet the same knowledge base
+		}
+		var to *FiledTo
+		if fileErr == nil {
+			to = &FiledTo{Ref: ref}
+		}
+		if err := s.store.SettleFiling(ctx, s.scope, row.ID, to, s.now().UTC()); err != nil {
+			return filed, err
+		}
+		if to != nil {
+			filed++
+		}
+	}
+	return filed, nil
 }
 
 // DeliverNotices sends at most limit waiting notices and answers how many were accepted. A failed one is kept and tried

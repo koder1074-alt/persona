@@ -63,11 +63,17 @@ func (n *hubNotifier) NotifySorted(ctx context.Context, capture Capture) error {
 	return err
 }
 
-// noticeText names a capture only when it may be named outside the owner's list; otherwise it is only counted.
+// noticeText names a capture only when it may be named outside the owner's list; otherwise it is only counted. A filed one
+// is said to be in the knowledge base.
 func noticeText(capture Capture, locale string) (title, body string) {
 	words := wordsFor(locale)
 	name, ok := capture.SafeTitle()
-	if !ok {
+	switch {
+	case capture.Status == StatusFiled && ok:
+		return words.text("title"), words.format("notice_filed", "{title}", name)
+	case capture.Status == StatusFiled:
+		return words.text("title"), words.count("notice_filed_private", 1)
+	case !ok:
 		return words.text("title"), words.count("brief_count", 1)
 	}
 	track, _ := capture.SafeTrack()

@@ -211,23 +211,29 @@ func (s *hubRecordStore) List(ctx context.Context, scope Scope, filter Filter) (
 }
 
 func (s *hubRecordStore) Pending(ctx context.Context, scope Scope, limit int) ([]Capture, error) {
-	return s.work(ctx, scope, limit, needsSorting)
+	return s.work(ctx, scope, recordCollectionPending, limit, needsSorting)
+}
+
+// PendingFilings reads the active index: it also has the captures that were sorted before filing was allowed.
+func (s *hubRecordStore) PendingFilings(ctx context.Context, scope Scope, limit int) ([]Capture, error) {
+	return s.work(ctx, scope, recordCollectionActive, limit, needsFiling)
 }
 
 func (s *hubRecordStore) PendingNotices(ctx context.Context, scope Scope, limit int) ([]Capture, error) {
-	return s.work(ctx, scope, limit, needsNotice)
+	return s.work(ctx, scope, recordCollectionPending, limit, needsNotice)
 }
 
 // The pending collection is the index of captures with work left: sorting, or a notice to send. Both kinds share it, so
 // notices need no further record permission.
 func needsSorting(c Capture) bool { return c.Status == StatusNew && c.Attempts < maxSortAttempts }
 func needsNotice(c Capture) bool  { return c.Notice != nil }
+func needsFiling(c Capture) bool  { return c.Status == StatusSorted && c.FileAttempts < maxFileAttempts }
 
-func (s *hubRecordStore) work(ctx context.Context, scope Scope, limit int, match func(Capture) bool) ([]Capture, error) {
+func (s *hubRecordStore) work(ctx context.Context, scope Scope, collection string, limit int, match func(Capture) bool) ([]Capture, error) {
 	if err := s.checkScope(scope); err != nil {
 		return nil, err
 	}
-	return s.scan(ctx, recordCollectionPending, "sort_asc", nil, match, limit)
+	return s.scan(ctx, collection, "sort_asc", nil, match, limit)
 }
 
 func (s *hubRecordStore) SaveClassification(ctx context.Context, scope Scope, id CaptureID, result Classification, notify bool, at time.Time) (bool, error) {
@@ -253,6 +259,21 @@ func (s *hubRecordStore) FailClassification(ctx context.Context, scope Scope, id
 		if capture.Attempts >= maxSortAttempts {
 			capture.Status = StatusFailed
 		}
+		return true
+	})
+	return err
+}
+
+func (s *hubRecordStore) SettleFiling(ctx context.Context, scope Scope, id CaptureID, to *FiledTo, at time.Time) error {
+	_, err := s.update(ctx, scope, id, func(capture *Capture) bool {
+		if capture.Status != StatusSorted {
+			return false
+		}
+		if to == nil {
+			capture.FileAttempts++
+			return true
+		}
+		capture.Status, capture.FiledTo, capture.UpdatedAt = StatusFiled, to, at
 		return true
 	})
 	return err
@@ -315,9 +336,11 @@ func (s *hubRecordStore) updateOnce(ctx context.Context, id CaptureID, change fu
 	for _, index := range []struct {
 		collection string
 		keep       bool
+		sortKey    []byte
 	}{
-		{recordCollectionActive, activeStatus(capture.Status)},
-		{recordCollectionPending, needsSorting(capture) || needsNotice(capture)},
+		{recordCollectionActive, activeStatus(capture.Status), createdSort},
+		{recordCollectionPending, needsSorting(capture) || needsNotice(capture), createdSort},
+		{recordCollectionFiled, capture.Status == StatusFiled, captureSortKey(capture.UpdatedAt)},
 	} {
 		current, found, err := s.get(ctx, index.collection, string(id))
 		if err != nil {
@@ -325,7 +348,7 @@ func (s *hubRecordStore) updateOnce(ctx context.Context, id CaptureID, change fu
 		}
 		switch {
 		case index.keep: // a missing index row is repaired: its expected revision is then zero
-			ops = append(ops, mustRecordPut(index.collection, id, current, createdSort, encoded))
+			ops = append(ops, mustRecordPut(index.collection, id, current, index.sortKey, encoded))
 		case found:
 			ops = append(ops, ext.RecordRemove(index.collection, string(id), recordRevision(current)))
 		}

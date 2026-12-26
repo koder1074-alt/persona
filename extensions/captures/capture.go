@@ -111,8 +111,7 @@ type Classification struct {
 	Tagged     bool       `json:"tagged"`
 }
 
-// FiledTo says where a classified capture was filed. The first staging slice stores it for the later migration; it
-// never writes a file itself.
+// FiledTo says where a classified capture was filed. Ref is the knowledge base's own key of the document, docs/<id>.
 type FiledTo struct {
 	Track string `json:"track,omitempty"`
 	Ref   string `json:"ref,omitempty"`
@@ -134,6 +133,7 @@ type Capture struct {
 	Classification    Classification `json:"classification"`
 	FiledTo           *FiledTo       `json:"filed_to,omitempty"`
 	Attempts          int            `json:"attempts,omitempty"`
+	FileAttempts      int            `json:"file_attempts,omitempty"`
 	Notice            *Notice        `json:"notice,omitempty"`
 }
 
@@ -170,14 +170,18 @@ func (c Capture) SafeTitle() (string, bool) {
 	if c.Sensitive() {
 		return "", false
 	}
+	title := c.title()
+	return title, title != ""
+}
+
+// title is the sorted title, or the start of the note when sorting gave none. It ignores sensitivity: outside the owner's
+// own list and documents, use SafeTitle.
+func (c Capture) title() string {
 	title := oneLine(c.Classification.Title)
 	if title == "" {
 		title = oneLine(strings.Join([]string{c.Text, c.URL}, " "))
 	}
-	if title == "" {
-		return "", false
-	}
-	return clipRunes(title, briefTitleMost), true
+	return clipRunes(title, briefTitleMost)
 }
 
 // SafeTrack returns the filed or suggested track only for a capture that may be named outside the list.
