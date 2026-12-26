@@ -258,27 +258,29 @@ func TestHandoffReviewMarketUnavailable(t *testing.T) {
 // The built-ins in use that a newer Persona leaves out are named; one it carries, or one switched off, is not. An
 // app that does not say what the newer one carries gets no such list.
 func TestPausedBuiltins(t *testing.T) {
-	const id = "second-opinion"
-	h := newTestManager(t)
-	h.store = &marketTestStore{extensionStore: newExtensionStore()}
-	startTestExtensions(t, h)
-	phone := deviceToken("dev_phone", roleFull)
-	if err := h.extensions.reg.SetEnabled(t.Context(), id, true, "test"); err != nil {
-		t.Skipf("%s is not in this build: %v", id, err)
+	h, phone, reg, _ := autoHandoffHub(t, true)
+	if p := reg.SnapshotExact(standardID); p == nil || !p.Record.Enabled || p.Record.Source != extension.SourceBuiltin || !reg.AutoBuiltinHandoffOptedIn(standardID) {
+		t.Fatalf("not a built-in in use that moves to the marketplace: %+v", p)
 	}
-	has := func(query string) bool {
-		return slices.ContainsFunc(reviewShown(t, h, phone, query).Pauses, func(p pausedBuiltin) bool { return p.ID == id && p.Name != "" })
+	paused := func(query string) []pausedBuiltin {
+		t.Helper()
+		return reviewShown(t, h, phone, query).Pauses
 	}
-	if !has("?carried=") || !has("?carried=briefing,github") {
-		t.Fatal("a feature the newer Persona drops is not named")
+	for _, query := range []string{"?carried=", "?carried=briefing,github"} {
+		if got := paused(query); len(got) != 1 || got[0].ID != standardID || got[0].Name == "" {
+			t.Fatalf("%s: pauses = %+v, want the feature the newer Persona drops", query, got)
+		}
 	}
-	if has("?carried=briefing,"+id) || has("") {
-		t.Fatal("named without being dropped")
+	if got := paused("?carried=briefing," + standardID); len(got) != 0 {
+		t.Fatalf("a feature the newer Persona carries is named: %+v", got)
 	}
-	if err := h.extensions.reg.SetEnabled(t.Context(), id, false, "test"); err != nil {
+	if got := paused(""); got != nil {
+		t.Fatalf("named without knowing what the newer Persona carries: %+v", got)
+	}
+	if err := reg.SetEnabled(t.Context(), standardID, false, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if has("?carried=") {
-		t.Fatal("a switched-off feature does not pause")
+	if got := paused("?carried="); len(got) != 0 {
+		t.Fatalf("a switched-off feature is named: %+v", got)
 	}
 }
