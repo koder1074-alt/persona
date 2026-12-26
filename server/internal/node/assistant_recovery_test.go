@@ -37,9 +37,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	replaceFakeClaude(t, script)
 	id, err := f.n.assistantSend(context.Background(), "", t.TempDir(), "claude", "original request", nil, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -77,9 +75,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	replaceFakeClaude(t, script)
 	id, err := f.n.assistantSend(context.Background(), "", t.TempDir(), "claude", "original request", nil, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -150,9 +146,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	replaceFakeClaude(t, script)
 	id, err := f.n.assistantSend(context.Background(), "", t.TempDir(), "claude", "original request", nil, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -205,9 +199,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	replaceFakeClaude(t, script)
 	// The manager sends every message of a conversation with interject_background while the setting is on.
 	id, err := f.n.assistantSend(context.Background(), "", t.TempDir(), "claude", "original request", nil, "", "", modelExecution{Fingerprint: "fp", Interject: true})
 	if err != nil {
@@ -358,9 +350,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	replaceFakeClaude(t, script)
 	id, err := f.n.assistantSend(context.Background(), "", t.TempDir(), "claude", "original request", nil, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -462,9 +452,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	replaceFakeClaude(t, script)
 	id, err := f.n.assistantSend(context.Background(), "", t.TempDir(), "claude", "original request", nil, "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -880,9 +868,7 @@ func TestTaskExecutionEachTurnCanRetryWithoutModelFallback(t *testing.T) {
 	f := cliTest(t)
 	retryResult := filepath.Join(f.dir, "retry-result")
 	t.Setenv("CLI_FAKE_RETRY_RESULT_GATE", retryResult)
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+claudeLikeCLI), 0700); err != nil {
-		t.Fatal(err)
-	}
+	replaceFakeClaude(t, claudeLikeCLI)
 	cwd := t.TempDir()
 	execution := modelExecution{Strict: true}
 	var id string
@@ -995,9 +981,7 @@ done
 // A Claude conversation that never ran a background task still moves to the next model: Claude Code reports its task set only on change, so the node asks before restart (#3495).
 func TestAssistantFallbackAsksClaudeForItsTasks(t *testing.T) {
 	f := cliTest(t)
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+claudeLikeCLI), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	replaceFakeClaude(t, claudeLikeCLI)
 	id, err := f.n.assistantSend(context.Background(), "", t.TempDir(), "claude", "original request", nil, "", "")
 	if err != nil {
 		t.Fatal(err)

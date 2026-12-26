@@ -289,9 +289,7 @@ func TestAssistantControlStartRetryKeepsRequestedSettings(t *testing.T) {
   exit 127
 fi
 ` + fakeCLI
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	replaceFakeClaude(t, script)
 	id, err := f.n.assistantSend(context.Background(), "", t.TempDir(), "claude", "hello", nil, "acceptEdits", "high")
 	if err != nil {
 		t.Fatalf("retry with settings: %v", err)
