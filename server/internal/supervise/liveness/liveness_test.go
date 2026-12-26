@@ -389,6 +389,90 @@ func TestMonitorSleepGapImmunityAndWakeGrace(t *testing.T) {
 			t.Fatalf("recovery after VM pause must cap stall at pre-pause sample (15s), got %+v", tr)
 		}
 	})
+
+	t.Run("multi-step recovery after VM pause excludes pause duration from falseAliveDuration", func(t *testing.T) {
+		clk := newFakeClock()
+		m := liveness.NewMonitor(liveness.DefaultMonitorConfig().
+			WithMode(liveness.ModeEnforce).
+			WithThreshold(2).
+			WithRecoverSuccesses(2).
+			WithExpectedMax(20 * time.Second).
+			WithSleepGapThreshold(10 * time.Second).
+			WithClock(clk.now))
+
+		clk.advance(15 * time.Second)
+		m.RecordFailure() // stallStart = 16s
+		clk.advance(15 * time.Second)
+		trQ := m.RecordFailure() // quarantined at 31s (stall = 15s)
+		if !trQ.ActionQuarantine() || trQ.To() != liveness.StateQuarantined {
+			t.Fatalf("expected quarantine, got %+v", trQ)
+		}
+
+		// VM pauses 2 hours; first post-wake probe succeeds and enters recovering.
+		clk.advance(2 * time.Hour)
+		tr1 := m.RecordSuccess()
+		if !tr1.SleepGap() || tr1.Recovered() || tr1.To() != liveness.StateRecovering {
+			t.Fatalf("expected recovering with sleepGap, got %+v", tr1)
+		}
+		if snap := m.Snapshot(); snap.FalseAliveDuration() != 15*time.Second {
+			t.Fatalf("snapshot after wake must exclude 2h pause (want 15s), got %v", snap.FalseAliveDuration())
+		}
+
+		// Second post-wake probe succeeds 15s later and completes recovery.
+		clk.advance(15 * time.Second)
+		tr2 := m.RecordSuccess()
+		if !tr2.Recovered() || tr2.To() != liveness.StateHealthy {
+			t.Fatalf("expected recovery to healthy, got %+v", tr2)
+		}
+		if tr2.StallDuration() != 30*time.Second || tr2.FalseAliveDuration() != 30*time.Second {
+			t.Fatalf("multi-step recovery must exclude 2h pause (want 30s), got stall=%v falseAlive=%v", tr2.StallDuration(), tr2.FalseAliveDuration())
+		}
+		if snap := m.Snapshot(); snap.LastStallDuration() != 30*time.Second || snap.TotalFalseAliveDuration() != 30*time.Second {
+			t.Fatalf("totals must exclude 2h pause (want 30s), got %+v", snap)
+		}
+	})
+
+	t.Run("sleep gap during RecordFailure or RecordSkipped while quarantined excludes pause duration", func(t *testing.T) {
+		for _, kind := range []string{"failure", "skipped"} {
+			t.Run(kind, func(t *testing.T) {
+				clk := newFakeClock()
+				m := liveness.NewMonitor(liveness.DefaultMonitorConfig().
+					WithMode(liveness.ModeEnforce).
+					WithThreshold(2).
+					WithRecoverSuccesses(2).
+					WithExpectedMax(20 * time.Second).
+					WithSleepGapThreshold(10 * time.Second).
+					WithWakeGrace(30 * time.Second).
+					WithClock(clk.now))
+
+				clk.advance(15 * time.Second)
+				m.RecordFailure()
+				clk.advance(15 * time.Second)
+				m.RecordFailure() // quarantined with 15s elapsed stall
+
+				clk.advance(2 * time.Hour)
+				if kind == "failure" {
+					tr := m.RecordFailure()
+					if !tr.SleepGap() || tr.To() != liveness.StateQuarantined {
+						t.Fatalf("expected quarantined sleepGap on failure, got %+v", tr)
+					}
+				} else {
+					m.RecordSkipped()
+				}
+				if snap := m.Snapshot(); snap.FalseAliveDuration() != 15*time.Second {
+					t.Fatalf("post-wake snapshot must exclude 2h pause (want 15s), got %v", snap.FalseAliveDuration())
+				}
+
+				clk.advance(15 * time.Second)
+				m.RecordSuccess()
+				clk.advance(15 * time.Second)
+				trRec := m.RecordSuccess()
+				if !trRec.Recovered() || trRec.StallDuration() != 45*time.Second || trRec.FalseAliveDuration() != 45*time.Second {
+					t.Fatalf("recovery after post-wake %s must exclude 2h pause (want 45s), got %+v", kind, trRec)
+				}
+			})
+		}
+	})
 }
 
 func TestMonitorLongInferenceResponsiveStaysHealthyAndConcurrentRace(t *testing.T) {

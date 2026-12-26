@@ -368,9 +368,10 @@ func (m *Monitor) Quarantined() bool {
 func (m *Monitor) RecordSkipped() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now, _, sleepGap := m.sampleLocked(ClockSample{}, 0)
+	prevValid := m.hasSample
+	now, prevSample, sleepGap := m.sampleLocked(ClockSample{}, 0)
 	if sleepGap {
-		m.onSleepGapLocked(now)
+		m.onSleepGapLocked(prevValid, prevSample, now)
 	}
 }
 
@@ -386,7 +387,23 @@ func (m *Monitor) sampleLocked(started ClockSample, callTimeout time.Duration) (
 	return now, prev, gap
 }
 
-func (m *Monitor) onSleepGapLocked(now ClockSample) {
+// excludeSleepGapLocked shifts stallStart across a detected sleep / VM pause span so
+// pause time never leaks into Snapshot, multi-step recovery, or total false-alive metrics.
+func (m *Monitor) excludeSleepGapLocked(prevValid bool, prevSample, now ClockSample) {
+	if !m.stallActive || !prevValid {
+		return
+	}
+	if now.mono > prevSample.mono {
+		gapStart := max(prevSample.mono, m.stallStart)
+		if now.mono > gapStart {
+			m.stallStart += now.mono - gapStart
+		}
+	} else if now.mono < prevSample.mono && prevSample.mono >= m.stallStart {
+		m.stallStart -= prevSample.mono - now.mono
+	}
+}
+
+func (m *Monitor) onSleepGapLocked(prevValid bool, prevSample, now ClockSample) {
 	m.sleepGapCount++
 	m.strikes.Reset()
 	m.recoveryStreak = 0
@@ -395,7 +412,9 @@ func (m *Monitor) onSleepGapLocked(now ClockSample) {
 	}
 	if m.current == StateSuspect {
 		m.current, m.stallActive, m.wouldQuarantined = StateHealthy, false, false
+		return
 	}
+	m.excludeSleepGapLocked(prevValid, prevSample, now)
 }
 
 // RecordSuccess clears wake grace immediately, resets strikes, and restores health.
@@ -411,6 +430,7 @@ func (m *Monitor) RecordSuccessSince(started ClockSample, callTimeout time.Durat
 	now, prevSample, sleepGap := m.sampleLocked(started, callTimeout)
 	if sleepGap {
 		m.sleepGapCount++
+		m.excludeSleepGapLocked(prevValid, prevSample, now)
 	}
 	m.graceActive, m.graceUntil = false, 0
 	m.strikes.Reset()
@@ -418,14 +438,9 @@ func (m *Monitor) RecordSuccessSince(started ClockSample, callTimeout time.Durat
 	if m.current == StateHealthy {
 		return Transition{from: prev, to: StateHealthy, mode: m.cfg.mode, sleepGap: sleepGap}
 	}
-	endMono := now.mono
-	if sleepGap && prevValid && prevSample.mono < endMono {
-		// Exclude host sleep / VM pause span from runtime stall accounting.
-		endMono = prevSample.mono
-	}
 	if m.current == StateSuspect {
 		m.current = StateHealthy
-		stallDur := m.elapsedStallAtLocked(endMono)
+		stallDur := m.elapsedStallAtLocked(now.mono)
 		m.lastStallDuration = stallDur
 		var falseAlive time.Duration
 		if m.wouldQuarantined {
@@ -438,7 +453,7 @@ func (m *Monitor) RecordSuccessSince(started ClockSample, callTimeout time.Durat
 	m.recoveryStreak++
 	if m.recoveryStreak >= m.cfg.recoverSuccesses {
 		m.current, m.recoveryStreak = StateHealthy, 0
-		stallDur := m.elapsedStallAtLocked(endMono)
+		stallDur := m.elapsedStallAtLocked(now.mono)
 		m.lastStallDuration = stallDur
 		m.totalFalseAliveDuration += stallDur
 		m.stallActive, m.wouldQuarantined = false, false
@@ -457,10 +472,11 @@ func (m *Monitor) RecordFailure() Transition {
 func (m *Monitor) RecordFailureSince(started ClockSample, callTimeout time.Duration) Transition {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now, _, sleepGap := m.sampleLocked(started, callTimeout)
+	prevValid := m.hasSample
+	now, prevSample, sleepGap := m.sampleLocked(started, callTimeout)
 	prev := m.current
 	if sleepGap {
-		m.onSleepGapLocked(now)
+		m.onSleepGapLocked(prevValid, prevSample, now)
 		return Transition{from: prev, to: m.current, mode: m.cfg.mode, sleepGap: true, inWakeGrace: m.graceActive}
 	}
 	if m.graceActive {
