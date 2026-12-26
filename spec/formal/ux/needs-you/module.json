@@ -99,7 +99,7 @@
       "target": {
         "pipeline": true,
         "slot1": "dock",
-        "gen": 1
+        "gen": 2
       }
     },
     {
@@ -110,7 +110,7 @@
         "rollup": "parentParked",
         "phase1": "parked",
         "phase2": "active",
-        "gen": 1
+        "gen": 2
       }
     },
     {
@@ -119,7 +119,8 @@
       "invariant": "ProbeBriefingHeldSuppressed",
       "target": {
         "phase1": "briefingHeld",
-        "gen": 1
+        "gen": 1,
+        "clientRows": 2
       }
     },
     {
@@ -128,7 +129,8 @@
       "invariant": "ProbeCanWaitSuppressed",
       "target": {
         "phase1": "canWait",
-        "gen": 1
+        "gen": 1,
+        "clientRows": 2
       }
     },
     {
@@ -167,6 +169,24 @@
       }
     },
     {
+      "name": "StaleReadDistinctGenerations",
+      "cfg": "cfg/probe_StaleReadDistinctGenerations.cfg",
+      "invariant": "ProbeStaleReadDistinctGenerations",
+      "target": {
+        "phase1": "dismissed",
+        "visible1": "folded",
+        "gen": 2,
+        "appliedGen": 2,
+        "pendingReads": [],
+        "readPhase": "none",
+        "viewActive1": false,
+        "viewSynced1": true,
+        "fenced1": true,
+        "lastSnapshot": "rejected1",
+        "lastPush": "none"
+      }
+    },
+    {
       "name": "OverflowVisibility",
       "cfg": "cfg/probe_OverflowVisibility.cfg",
       "invariant": "ProbeOverflowVisibility",
@@ -181,7 +201,8 @@
       "invariant": "ProbeMutedListedNotCounted",
       "target": {
         "visible1": "muted",
-        "gen": 1
+        "gen": 1,
+        "clientRows": 2
       }
     },
     {
@@ -269,7 +290,7 @@
         "viewSynced1": true,
         "coreSummary": 1,
         "legacyTree": 1,
-        "clientRows": 1,
+        "clientRows": 2,
         "lastPush": "applied"
       }
     },

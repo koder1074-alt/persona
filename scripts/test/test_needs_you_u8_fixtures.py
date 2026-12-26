@@ -6,8 +6,9 @@ Validates cases.json against schema.json with the repository's standard-library 
 event sequence through a small reference model of the cross-client contract documented in
 spec/fixtures/needs-you/u8/README.md: conservation (>= 1 at convergence), single-ownership exclusivity (<= 1 per
 scope), suppressed-zero, single semantic source, parent-child once, pipeline dock once, scope disjoint, generation
-fenced stale-snapshot rejection, visibility policy (listed vs counted, listed_not_counted) and unknown-not-zero.
-Every one of the 24 required scenarios must be present.
+fenced stale-snapshot rejection, visibility policy (listed vs counted, listed_not_counted across
+muted, quiet_task, can_wait and briefing_held) and unknown-not-zero. Every one of the 24 required scenarios
+must be present.
 
 All 24 scenarios are deterministic and every source reference is a repository file:line verified to exist.
 """
@@ -63,6 +64,17 @@ PHASES = (
     "resolved",
 )
 SUPPRESSED_PHASES = frozenset(phase for phase in PHASES if phase != "active")
+# Listing is decoupled from the active phase. Documented listed phases are active rows, Can wait
+# decisions folded at the foot of Needs you (docs/design/DESIGN_SYSTEM.md:1314,
+# docs/assistant/todo-status-sop.md:424-425) and briefing-held decisions or held questions
+# (docs/design/DESIGN_SYSTEM.md:1226, spec/fixtures/needs-you/README.md:23,
+# docs/protocol/counts.md:152). The other phases have no Needs you row.
+LISTED_PHASES = ("active", "can_wait", "briefing_held")
+LISTED_NOT_COUNTED_PHASES = ("can_wait", "briefing_held")
+HIDDEN_PHASES = tuple(phase for phase in PHASES if phase not in LISTED_PHASES)
+# Archived and overflow-hidden rows are not listed; muted rows stay listed and uncounted.
+LISTED_VISIBILITIES = ("visible", "folded", "muted")
+HIDDEN_VISIBILITIES = ("overflow", "archived")
 VISIBILITIES = ("visible", "folded", "overflow", "archived", "muted")
 OWNERS = ("main", "d1")
 SLOTS = ("main_tray", "main_badge", "d1_tree", "dock")
@@ -214,13 +226,27 @@ class State:
     def listed(self, rid):
         req = self.requests[rid]
         return (
-            req["phase"] == "active"
-            and req["visibility"] in ("visible", "folded", "muted")
+            req["phase"] in LISTED_PHASES
+            and req["visibility"] in LISTED_VISIBILITIES
             and not self.carried_child(rid)
         )
 
+    def listed_not_counted_reasons(self, rid):
+        """Documented reasons a listed row counts nowhere (empty when counted or hidden)."""
+        if not self.listed(rid):
+            return ()
+        req = self.requests[rid]
+        reasons = []
+        if req["visibility"] == "muted":
+            reasons.append("muted")
+        if req["quiet_task"]:
+            reasons.append("quiet_task")
+        if req["phase"] in LISTED_NOT_COUNTED_PHASES:
+            reasons.append(req["phase"])
+        return tuple(reasons)
+
     def listed_not_counted(self, rid):
-        return self.listed(rid) and self.requests[rid]["visibility"] == "muted"
+        return bool(self.listed_not_counted_reasons(rid))
 
     def suppressed(self, rid):
         return self.requests[rid]["phase"] in SUPPRESSED_PHASES
@@ -232,6 +258,7 @@ class State:
             and req["visibility"] in ("visible", "folded", "overflow")
             and not self.carried_child(rid)
             and req["server_known"]
+            and not req["quiet_task"]
         )
 
     def count(self, rid, surface):
@@ -240,6 +267,7 @@ class State:
             not req["server_known"]
             or req["visibility"] not in ("visible", "folded", "overflow")
             or req["phase"] in SUPPRESSED_PHASES
+            or req["quiet_task"]
             or self.carried_child(rid)
         ):
             return 0
@@ -521,30 +549,60 @@ def check_invariants(state, summary, where):
             errors.append(f"{where}: NoStaleResurrection {rid} fenced view is active")
         if requests[rid]["client_view"] != state.client_view[rid]:
             errors.append(f"{where}: NoStaleResurrection {rid} client_view mismatch")
-    # VisibilityPolicy: muted/archived/overflow/bot_home listing and counting rules.
+    # VisibilityPolicy: listing is decoupled from the active phase and represents every
+    # documented listed-but-uncounted reason (muted, quiet_task, can_wait, briefing_held);
+    # archived and overflow visibility suppress listing, and hidden phases have no row.
     for rid in sorted(state.requests):
         req = state.requests[rid]
         visibility = req["visibility"]
+        phase = req["phase"]
         listed = requests[rid]["listed"]
         listed_not_counted = requests[rid]["listed_not_counted"]
         total = requests[rid]["total_count"]
         header = requests[rid]["header_count"]
-        active_row = req["phase"] == "active" and not state.carried_child(rid)
-        if not active_row:
-            if listed or listed_not_counted:
-                errors.append(f"{where}: VisibilityPolicy {rid} non-active row must not be listed")
-        elif visibility == "muted":
-            if not (listed and listed_not_counted and total == 0):
-                errors.append(f"{where}: VisibilityPolicy {rid} muted must be listed_not_counted with zero count")
-        elif visibility == "archived":
-            if listed or listed_not_counted or total != 0:
-                errors.append(f"{where}: VisibilityPolicy {rid} archived must be unlisted and uncounted")
-        elif visibility == "overflow":
-            if listed or listed_not_counted or header != 0:
-                errors.append(f"{where}: VisibilityPolicy {rid} overflow must be unlisted with header zero")
-        elif visibility in ("visible", "folded"):
-            if not listed or listed_not_counted:
-                errors.append(f"{where}: VisibilityPolicy {rid} {visibility} must be listed and not listed_not_counted")
+        carried = state.carried_child(rid)
+        must_list = (
+            phase in LISTED_PHASES
+            and visibility in LISTED_VISIBILITIES
+            and not carried
+        )
+        reasons = state.listed_not_counted_reasons(rid)
+        expected_not_counted = bool(reasons)
+        if listed != must_list:
+            errors.append(
+                f"{where}: VisibilityPolicy {rid} listed={listed} but phase {phase} "
+                f"visibility {visibility} carried={carried} requires listed={must_list}"
+            )
+        if listed_not_counted != expected_not_counted:
+            errors.append(
+                f"{where}: VisibilityPolicy {rid} listed_not_counted={listed_not_counted} "
+                f"but documented listed-not-counted reasons are {list(reasons)}"
+            )
+        if listed_not_counted and (total != 0 or header != 0):
+            errors.append(
+                f"{where}: VisibilityPolicy {rid} listed-not-counted row counts "
+                f"total={total} header={header}"
+            )
+        if not listed:
+            if listed_not_counted:
+                errors.append(f"{where}: VisibilityPolicy {rid} unlisted row must not be listed_not_counted")
+            if visibility == "archived" and total != 0:
+                errors.append(f"{where}: VisibilityPolicy {rid} archived must be uncounted (total {total})")
+            if visibility == "overflow" and header != 0:
+                errors.append(f"{where}: VisibilityPolicy {rid} overflow must have header zero (got {header})")
+            if phase in HIDDEN_PHASES and total != 0:
+                errors.append(f"{where}: VisibilityPolicy {rid} hidden phase {phase} counts {total}")
+            if carried and total != 0:
+                errors.append(f"{where}: VisibilityPolicy {rid} carried child counts {total}")
+        else:
+            if not listed_not_counted and phase != "active":
+                errors.append(f"{where}: VisibilityPolicy {rid} listed phase {phase} must be listed_not_counted")
+            if not listed_not_counted and visibility == "muted":
+                errors.append(f"{where}: VisibilityPolicy {rid} muted must be listed_not_counted")
+            if not listed_not_counted and req["quiet_task"]:
+                errors.append(f"{where}: VisibilityPolicy {rid} quiet task must be listed_not_counted")
+            if not listed_not_counted and req["server_known"] and total == 0:
+                errors.append(f"{where}: VisibilityPolicy {rid} counted listed row has zero count")
         if req["bot_home"]:
             if visibility not in ("visible", "folded"):
                 errors.append(f"{where}: VisibilityPolicy {rid} bot_home must be visible or folded")
@@ -760,7 +818,149 @@ class NeedsYouU8FixtureTests(unittest.TestCase):
                 for ref in mark["source"]:
                     self.assertIsNone(check_source_ref(ref), ref)
                     checked += 1
-        self.assertEqual(checked, 158)
+        self.assertEqual(checked, 167)
+
+    def state_from_events(self, events, mutate=None):
+        case = copy.deepcopy(self.cases["unsupervised_failed_start_counted"])
+        if mutate is not None:
+            mutate(case)
+        case["events"] = events
+        state = State(case)
+        for event in events:
+            state.apply(event)
+        return state
+
+    def test_can_wait_is_listed_not_counted_and_archived_overrides(self):
+        case = copy.deepcopy(self.cases["can_wait_suppressed"])
+        state = State(case)
+        for event in case["events"]:
+            state.apply(event)
+        self.assertEqual(state.requests["r1"]["phase"], "can_wait")
+        self.assertTrue(state.listed("r1"))
+        self.assertFalse(state.countable_active("r1"))
+        self.assertTrue(state.listed_not_counted("r1"))
+        self.assertEqual(state.listed_not_counted_reasons("r1"), ("can_wait",))
+        self.assertEqual(state.total_count("r1"), 0)
+        summary = state.summary()
+        self.assertTrue(summary["requests"]["r1"]["listed"])
+        self.assertTrue(summary["requests"]["r1"]["listed_not_counted"])
+        self.assertEqual(summary["requests"]["r1"]["total_count"], 0)
+        self.assertEqual(summary["totals"]["listed"], 2)
+        self.assertEqual(summary["totals"]["listed_not_counted"], 1)
+        self.assertEqual(check_invariants(state, summary, "can_wait listed"), [])
+
+        archived = self.state_from_events([
+            {"type": "server_update", "request": "r1", "field": "phase", "value": "can_wait"},
+            {"type": "server_update", "request": "r1", "field": "visibility", "value": "archived"},
+        ])
+        self.assertEqual(archived.requests["r1"]["phase"], "can_wait")
+        self.assertEqual(archived.requests["r1"]["visibility"], "archived")
+        self.assertFalse(archived.listed("r1"))
+        self.assertFalse(archived.listed_not_counted("r1"))
+        self.assertEqual(archived.total_count("r1"), 0)
+        self.assertEqual(archived.header_count("r1"), 0)
+        self.assertEqual(check_invariants(archived, archived.summary(), "can_wait archived"), [])
+
+        overflow = self.state_from_events([
+            {"type": "server_update", "request": "r1", "field": "phase", "value": "can_wait"},
+            {"type": "server_update", "request": "r1", "field": "visibility", "value": "overflow"},
+        ])
+        self.assertFalse(overflow.listed("r1"))
+        self.assertFalse(overflow.listed_not_counted("r1"))
+        self.assertEqual(overflow.total_count("r1"), 0)
+        self.assertEqual(overflow.header_count("r1"), 0)
+        self.assertEqual(check_invariants(overflow, overflow.summary(), "can_wait overflow"), [])
+
+    def test_tamper_can_wait_hidden_row_is_rejected(self):
+        document = self.tampered()
+        case = self.case(document, "can_wait_suppressed")
+        case["expected"]["requests"]["r1"]["listed"] = False
+        case["expected"]["requests"]["r1"]["listed_not_counted"] = False
+        case["expected"]["totals"]["listed"] = 1
+        case["expected"]["totals"]["listed_not_counted"] = 0
+        checkpoint = case["expected"]["checkpoints"]["after_can_wait"]["requests"]["r1"]
+        checkpoint["listed"] = False
+        checkpoint["listed_not_counted"] = False
+        errors = validate_document(document, self.validator, self.schema, SCHEMA_PATH.name)
+        self.assertTrue(any("VisibilityPolicy" in error for error in errors), errors)
+        self.assertTrue(any("can_wait_suppressed" in error and "listed" in error for error in errors), errors)
+
+    def test_documented_listed_not_counted_reasons(self):
+        for case_name, phase in (
+            ("muted_listed_not_counted", "active"),
+            ("can_wait_suppressed", "can_wait"),
+            ("briefing_held_suppressed", "briefing_held"),
+        ):
+            expected = self.cases[case_name]["expected"]["requests"]["r1"]
+            self.assertEqual(expected["phase"], phase, case_name)
+            self.assertTrue(expected["listed"], case_name)
+            self.assertTrue(expected["listed_not_counted"], case_name)
+            self.assertEqual(expected["total_count"], 0, case_name)
+        quiet_checkpoint = self.cases["quiet_task_supervisor_routing"]["expected"]["checkpoints"][
+            "after_quiet_active"
+        ]["requests"]["r1"]
+        self.assertEqual(quiet_checkpoint["phase"], "active")
+        self.assertTrue(quiet_checkpoint["listed"])
+        self.assertTrue(quiet_checkpoint["listed_not_counted"])
+        self.assertEqual(quiet_checkpoint["total_count"], 0)
+
+        muted = self.state_from_events([
+            {"type": "server_update", "request": "r1", "field": "visibility", "value": "muted"},
+        ])
+        self.assertTrue(muted.listed("r1"))
+        self.assertTrue(muted.listed_not_counted("r1"))
+        self.assertEqual(muted.listed_not_counted_reasons("r1"), ("muted",))
+        self.assertEqual(muted.total_count("r1"), 0)
+        self.assertEqual(check_invariants(muted, muted.summary(), "muted"), [])
+
+        def make_quiet(case):
+            case["initial"]["requests"][0]["quiet_task"] = True
+
+        quiet = self.state_from_events([], mutate=make_quiet)
+        self.assertTrue(quiet.listed("r1"))
+        self.assertTrue(quiet.listed_not_counted("r1"))
+        self.assertEqual(quiet.listed_not_counted_reasons("r1"), ("quiet_task",))
+        self.assertEqual(quiet.total_count("r1"), 0)
+        self.assertEqual(check_invariants(quiet, quiet.summary(), "quiet_task"), [])
+
+        for phase in ("can_wait", "briefing_held"):
+            state = self.state_from_events([
+                {"type": "server_update", "request": "r1", "field": "phase", "value": phase},
+            ])
+            self.assertTrue(state.listed("r1"), phase)
+            self.assertTrue(state.listed_not_counted("r1"), phase)
+            self.assertEqual(state.listed_not_counted_reasons("r1"), (phase,))
+            self.assertEqual(state.total_count("r1"), 0, phase)
+            self.assertEqual(check_invariants(state, state.summary(), phase), [])
+
+        for phase in ("deferred", "dismissed", "parked", "superseded", "supervisor_held", "resolved"):
+            state = self.state_from_events([
+                {"type": "server_update", "request": "r1", "field": "phase", "value": phase},
+            ])
+            self.assertFalse(state.listed("r1"), phase)
+            self.assertFalse(state.listed_not_counted("r1"), phase)
+            self.assertEqual(state.total_count("r1"), 0, phase)
+            self.assertEqual(check_invariants(state, state.summary(), phase), [])
+
+        muted_dismissed = self.state_from_events([
+            {"type": "server_update", "request": "r1", "field": "visibility", "value": "muted"},
+            {"type": "server_update", "request": "r1", "field": "phase", "value": "dismissed"},
+        ])
+        self.assertFalse(muted_dismissed.listed("r1"))
+        self.assertFalse(muted_dismissed.listed_not_counted("r1"))
+        self.assertEqual(check_invariants(muted_dismissed, muted_dismissed.summary(), "muted dismissed"), [])
+
+        for visibility in ("archived", "overflow"):
+            for phase in ("active", "can_wait"):
+                events = []
+                if phase != "active":
+                    events.append({"type": "server_update", "request": "r1", "field": "phase", "value": phase})
+                events.append({"type": "server_update", "request": "r1", "field": "visibility", "value": visibility})
+                state = self.state_from_events(events)
+                self.assertFalse(state.listed("r1"), (visibility, phase))
+                self.assertFalse(state.listed_not_counted("r1"), (visibility, phase))
+                self.assertEqual(state.header_count("r1"), 0, (visibility, phase))
+                self.assertEqual(check_invariants(state, state.summary(), f"{visibility} {phase}"), [])
 
     def test_push_snapshot_is_replayed(self):
         push_cases = {

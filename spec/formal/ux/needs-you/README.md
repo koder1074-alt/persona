@@ -4,9 +4,12 @@ This directory holds the Wave U8 PR 1 L1 bounded TLA+ specification for the U8 n
 owner-attention cross-surface conservation contract (`docs/review/ux-invariants.md`,
 `docs/operations/dual-track-verification.md`, tracking issue #40625). It models two owner requests
 moving through the needs-you lifecycle, the partitioned count surfaces and owner scopes, parent-child
-rollup, cardless `role_pipeline` owner actions, visibility policy, generation-fenced snapshots and
-pushes, single-source projections, count-availability reporting and unknown count reporting. The
-matching cross-client data contract lives in `spec/fixtures/needs-you/u8/`.
+rollup, cardless `role_pipeline` owner actions, visibility and listing policy (listing is decoupled
+from the active phase; muted, `canWait` and `briefingHeld` rows stay listed while counting nowhere),
+distinct strictly increasing server revisions, generation-fenced snapshot reads that capture the
+actual snapshot payload and pushes, single-source projections, count-availability reporting and
+unknown count reporting. The matching cross-client data contract lives in
+`spec/fixtures/needs-you/u8/`.
 
 **Scope note.** Wave U8 PR 1 delivers the specification, model and configs only. No production Server,
 Web, Apple, Android or HarmonyOS code is changed; production fixes follow in later U8 waves.
@@ -16,7 +19,7 @@ Web, Apple, Android or HarmonyOS code is changed; production fixes follow in lat
 - `NeedsYouU8.tla` - the bounded state machine: server lifecycle transitions, local owner and supervisor
   actions, parent-child rollup transitions, cardless pipeline and dock ownership, visibility and slot
   transitions, generation-fenced snapshot reads and pushes, count availability, projection
-  reconciliation, the ten U8 clause invariants (including `SingleSource`), `TypeOK`, and twenty-one
+  reconciliation, the ten U8 clause invariants (including `SingleSource`), `TypeOK`, and twenty-two
   reachability probe predicates.
 - `module.json` - harness descriptor: configs, invariants, required actions, probes, ablation, invariant
   config template and the single-line mutant matrix.
@@ -26,16 +29,17 @@ Web, Apple, Android or HarmonyOS code is changed; production fixes follow in lat
 - `cfg/deadlock.cfg` - full `Next` graph with only TLC's deadlock detector.
 - `cfg/graph.cfg` - full `Next` graph dump for probes.
 - `cfg/ablate.cfg` - ablation `Strict = FALSE`; TLC must violate `AllSafe` with exit code 12.
-- `cfg/probe_*.cfg` - twenty-one BFS-minimal reachability probes (negated targets).
+- `cfg/probe_*.cfg` - twenty-two BFS-minimal reachability probes (negated targets).
 - `../.gitignore` (`spec/formal/ux/.gitignore`) - shared UX ignore file that ignores local TLC and mutant
   build output.
 
 ## State abstraction and bounds
 
 The production needs-you projection has unbounded requests, arbitrary ids and unbounded generations. The
-bounded model uses two requests (`r1` owned by the main scope, `r2` owned by direction `d1`), one
-server projection generation bit (`0` initial, `1` changed), at most one in-flight snapshot read and a
-bounded push channel:
+bounded model uses two requests (`r1` owned by the main scope, `r2` owned by direction `d1`), a bounded
+server projection generation in `0..3` (`MaxGen = 3`) where every server revision strictly advances the
+generation, at most one in-flight snapshot read that captures its generation and actual phase payload, and
+a bounded push channel:
 
 | Model item | Bound / abstraction |
 | --- | --- |
@@ -44,16 +48,21 @@ bounded push channel:
 | `visible1` | `r1` ranges over `visible`, `folded`, `overflow`, `archived`, `muted`; `r2` is always visible. |
 | `slot1` / `pipeline` | `r1` owns `mainTray`, `mainBadge` or `dock`; `pipeline` marks a cardless `role_pipeline` owner action; `slot1 = "dock"` requires `pipeline` and `rollup = "none"`. |
 | `rollup` | `none`, `parentWaiting` (`r1` parent active, `r2` child carried), `parentParked` (`r1` parent parked, `r2` child action counted on its own). Rollup and `pipeline` are mutually exclusive. |
-| `gen` / `appliedGen` | Server projection generation and last client-applied snapshot generation in `0..1`. Generation `0` carries the initial active phases; generation `1` carries the changed phases. |
-| `pendingReads` | At most one in-flight read: `{}`, `{0}` or `{1}`. A stale `{0}` snapshot delivered after `appliedGen = 1` must be rejected. |
+| `gen` / `appliedGen` | Server projection generation and last client-applied snapshot generation in `0..3`. Every server revision requires `gen < MaxGen` and sets `gen' = gen + 1`, so no two revisions share a generation; `MaxGen = 3` is the smallest bound that keeps the three-revision `AttachChild -> ParkParent -> EscalateParent` chain reachable. Setup transitions (`SetVisibility`, `SetMainSlot`, `SetPipeline`) are bounded to the first revision (`gen = 0`). |
+| `pendingReads` | At most one in-flight read: `{}` or `{g}` for `g` in `0..3`. `StartRead` requires no pending read and captures the current generation and `phase1` in `pendingReads` and `readPhase`; it is bounded to `phase1` in `active` and `briefingHeld`. A stale read delivered after `appliedGen` advanced past its captured generation must be rejected. |
+| `readPhase` | The actual captured snapshot payload: `"none"` whenever `pendingReads = {}`, otherwise the `phase1` captured at `StartRead`. `ApplySnapshot` uses only this captured payload, never the live phase at apply time. |
 | `viewActive1` / `viewSynced1` | Client view abstraction for `r1`: whether the view is still the active state and whether it equals the canonical phase (`Converged = appliedGen = gen /\ pendingReads = {} /\ viewSynced1`). |
 | `fenced1` | The client applied a non-active local or snapshot outcome; a fenced client view is never active (`NoStaleResurrection`). |
-| `lastPush` | Outcome of the last push: `none`, `applied` or `rejected`. `PushSnapshot(g)` is bounded to a fresh generation-1 push while `phase1 = "active"` and a stale generation-0 push after `appliedGen = 1`; older pushes are rejected and never resurrect a closed or answered item. |
+| `lastPush` | Outcome of the last push: `none`, `applied` or `rejected`. `PushSnapshot(g)` is bounded to a fresh current-generation push while `phase1 = "active"` and `gen >= 1`, and a stale generation-0 push carrying the initial active payload after `appliedGen >= 1`; older pushes are rejected and never resurrect a closed or answered item. |
+| `lastSnapshot` | Outcome and generation of the last `ApplySnapshot`: `none`, `applied0..3` or `rejected0..3`. Every other action resets it to `none`, so it witnesses a stale-read rejection without multiplying idle states. |
 | `serverKnown` / `reported` | Server count projection availability and the independent client report state (`unknown`, `zero` or `counted`). Init sets `counted`; `ServerCountUnknown` sets `unknown`; `ServerCountKnown` sets `counted`. |
-| `clientRows` / `coreSummary` / `legacyTree` | `clientRows` is the dynamically refreshed client-visible listed row count (`RowsFor(phase1, phase2, visible1, rollup)`), taking values `0`, `1` or `2` and never exceeding the two canonical requests. `coreSummary` follows the next canonical total (`TotalFor(...)`) eagerly on every transition. `legacyTree` is the legacy direction-tree count: phase and rollup canonical transitions in a non-converged state update `coreSummary` immediately while `legacyTree` keeps its previous value, creating reachable transient drift (`coreSummary /= legacyTree`); every subsequent transition refreshes `legacyTree`, and `ApplySnapshot`, `PushSnapshot`, `ReadTimeout` and `ReconcileProjections` synchronize both summaries to the canonical total. |
+| `clientRows` / `coreSummary` / `legacyTree` | `clientRows` is the dynamically refreshed client-visible listed row count (`RowsFor(phase1, phase2, visible1, rollup)`): `active`, `canWait` and `briefingHeld` rows stay listed (r1 with `visible`, `folded` or `muted`; r2 `active` or `canWait`), so `clientRows` takes values `0`, `1` or `2` and never exceeds the two canonical requests. `coreSummary` follows the next canonical total (`TotalFor(...)`) eagerly on every transition. `legacyTree` is the legacy direction-tree count: phase and rollup canonical transitions in a non-converged state update `coreSummary` immediately while `legacyTree` keeps its previous value, creating reachable transient drift (`coreSummary /= legacyTree`); every subsequent transition refreshes `legacyTree`, and `ApplySnapshot`, `PushSnapshot`, `ReadTimeout` and `ReconcileProjections` synchronize both summaries to the canonical total. |
 
-Every variable ranges over a finite set; there is no unbounded counter. The full graph has 12671 distinct
-states and 163833 edges from one initial state.
+Every variable ranges over a finite set; there is no unbounded counter. `ReconcileProjections` is
+client-only and enabled in every state, so the bounded graph has no deadlocks; every server revision
+strictly advances `gen`, and no transition mutates the server projection without advancing it. The full
+graph has 9007 distinct states and 44814 edges from one initial state; the `normal`, `fault`, `deadlock`
+and `graph` configs each find 9007 distinct states.
 
 ## U8 clause to TLA+ invariant mapping
 
@@ -78,16 +87,16 @@ one of the ten U8 clauses. The ten clauses map one-to-one onto the other invaria
 
 | TLA action | U8 clause / behavior |
 | --- | --- |
-| `StartRead` / `ApplySnapshot(g)` / `ReadTimeout` | Snapshot reads at the current generation, delivery with generation fencing (`g >= appliedGen` applies; an older snapshot is rejected), and the read-timeout fault. |
-| `PushSnapshot(g)` | Generation-fenced server push: a fresh generation-1 push while `phase1 = "active"` converges the client view and synchronizes `clientRows`, `coreSummary` and `legacyTree`; a stale generation-0 push after `appliedGen = 1` is rejected and sets `lastPush = "rejected"` without changing the view. |
-| `HoldForBriefing`, `SetCanWait`, `Park`, `SupervisedFailure` | Server lifecycle transitions into suppressed states (`briefingHeld`, `canWait`, `parked`, `supervisorHeld`) without a local optimistic view. |
-| `CardAnswer`, `Dismiss`, `Later`, `SupervisorHandoff`, `Supersede` | Local owner/supervisor actions that move `r1` into `resolved`, `dismissed`, `deferred`, `supervisorHeld` or `superseded`, fence the client view and advance `appliedGen`. |
-| `Escalate`, `BriefingRelease` | Local actions returning a parked/supervisor-held or briefing-held request to `active` and clearing the fence. |
-| `AttachChild`, `ParkParent`, `EscalateParent`, `DetachChild` | Parent-child rollup: attach the carried child, park the parent (suppressed while the child surfaces), escalate the parent back to `parentWaiting`, detach. |
-| `SetPipeline`, `PipelineOwnsDock`, `ClearPipeline` | Cardless `role_pipeline` owner action: dock as a view of the same slot, dock as the owning surface, or back to a scope surface. |
-| `SetMainSlot`, `SetVisibility` | Main-scope surface partition and visibility policy transitions. |
-| `ServerCountUnknown`, `ServerCountKnown` | Server count availability transitions and the explicit client `reported` state update. |
-| `ReconcileProjections` | Client projection reconciliation: refreshes `clientRows` to the canonical listed row count (`RowsNow`) and sets `coreSummary = legacyTree = TotalNow`. |
+| `StartRead` / `ApplySnapshot(g)` / `ReadTimeout` | `StartRead` captures the current generation and actual `phase1` payload in `pendingReads` and `readPhase`; `ApplySnapshot` applies only that captured payload, never the live phase, with generation fencing (`g >= appliedGen` applies; an older snapshot is rejected and records `lastSnapshot = "rejected<g>"`), and `ReadTimeout` drops a pending read. |
+| `PushSnapshot(g)` | Generation-fenced server push: a fresh current-generation push while `phase1 = "active"` converges the client view and synchronizes `clientRows`, `coreSummary` and `legacyTree`; a stale generation-0 push carrying the initial active payload after `appliedGen >= 1` is rejected and sets `lastPush = "rejected"` without changing the view. |
+| `HoldForBriefing`, `SetCanWait`, `Park`, `SupervisedFailure` | Server lifecycle transitions into suppressed states (`briefingHeld`, `canWait`, `parked`, `supervisorHeld`) without a local optimistic view; each strictly advances `gen` (`gen' = gen + 1`). |
+| `CardAnswer`, `Dismiss`, `Later`, `SupervisorHandoff`, `Supersede` | Local owner/supervisor actions that move `r1` into `resolved`, `dismissed`, `deferred`, `supervisorHeld` or `superseded`, fence the client view, advance `gen` and `appliedGen` to the same distinct generation. |
+| `Escalate`, `BriefingRelease` | Local actions returning a parked/supervisor-held or briefing-held request to `active` and clearing the fence, with a distinct generation. |
+| `AttachChild`, `ParkParent`, `EscalateParent`, `DetachChild` | Parent-child rollup: attach the carried child, park the parent (suppressed while the child surfaces), escalate the parent back to `parentWaiting`, detach; each advances `gen`. |
+| `SetPipeline`, `PipelineOwnsDock`, `ClearPipeline` | Cardless `role_pipeline` owner action: dock as a view of the same slot, dock as the owning surface, or back to a scope surface; `SetPipeline` is bounded to `gen = 0`, and every step advances `gen`. |
+| `SetMainSlot`, `SetVisibility` | Main-scope surface partition and visibility policy transitions, bounded to `gen = 0` and advancing `gen` to `1`. |
+| `ServerCountUnknown`, `ServerCountKnown` | Server count availability transitions and the explicit client `reported` state update, each advancing `gen`. |
+| `ReconcileProjections` | Client-only projection reconciliation, enabled in every state: refreshes `clientRows` to the canonical listed row count (`RowsNow`) and sets `coreSummary = legacyTree = TotalNow` without changing the server revision. |
 
 Phase and rollup canonical transitions update `coreSummary` eagerly and leave `legacyTree` unchanged
 when the next state is not converged, making transient drift reachable in bounded one-step states;
@@ -105,8 +114,8 @@ every subsequent transition refreshes `legacyTree`, and the convergence actions 
 | `ParentChildOnce` | A carried child counts zero; a parked parent is parked and counts zero; the parent-child pair scope total is at most one. |
 | `PipelineOnce` | A dock count is never additive; a cardless active pipeline counts once either on the owning dock or on its slot with a non-additive dock view. |
 | `ScopeDisjoint` | A request never counts on a surface outside its owner scope (the pipeline dock is the only out-of-scope surface and is governed by `PipelineOnce`). |
-| `NoStaleResurrection` | A fenced client view is never active; a stale snapshot or push cannot resurrect a resolved, dismissed, deferred or handed-off item. |
-| `VisibilityPolicy` | Muted is listed and listed-not-counted with zero count; archived is unlisted and uncounted; overflow is unlisted with header count zero; visible/folded are listed. |
+| `NoStaleResurrection` | A fenced client view is never active; a stale snapshot (captured older payload) or push cannot resurrect a resolved, dismissed, deferred or handed-off item. |
+| `VisibilityPolicy` | Listing is decoupled from the active phase: muted, `canWait` and `briefingHeld` rows stay listed and listed-not-counted with zero count; archived is unlisted and uncounted; overflow is unlisted with header count zero; visible/folded active rows are listed; `deferred`, `dismissed`, `parked`, `superseded`, `supervisorHeld` and `resolved` rows are not listed; `r2` `canWait` stays listed and uncounted. |
 | `UnknownNotZero` | When the server count is unknown, the independent client `reported` state stays `unknown` rather than collapsing to `zero`. |
 | `SingleSource` | `clientRows <= 2` (clients never invent a non-canonical request) and at convergence `coreSummary = legacyTree` (Core summary and legacy direction tree never drift at convergence). `Converged` does not mention either summary variable, so the implication is non-tautological: transient drift is reachable while not converged. |
 
@@ -137,20 +146,21 @@ minimum. Observed BFS lengths and witnesses from the current model:
 | `CardlessPipelineOwnerAction` | Cardless pipeline as a view of its slot | 1 | `SetPipeline` |
 | `PipelineDockOwnsSlot` | Cardless pipeline owning the dock | 2 | `SetPipeline, PipelineOwnsDock` |
 | `ParentParkedChildAction` | Parent parked while child stays active | 2 | `AttachChild, ParkParent` |
-| `BriefingHeldSuppressed` | Briefing-held suppressed phase | 1 | `HoldForBriefing` |
-| `CanWaitSuppressed` | Can wait suppressed phase | 1 | `SetCanWait` |
+| `BriefingHeldSuppressed` | Briefing-held suppressed phase stays listed (`clientRows = 2`) | 1 | `HoldForBriefing` |
+| `CanWaitSuppressed` | Can wait suppressed phase stays listed (`clientRows = 2`) | 1 | `SetCanWait` |
 | `DismissedSuppressed` | Dismissed fenced phase | 1 | `Dismiss` |
 | `LaterDeferred` | Later-deferred fenced phase | 1 | `Later` |
 | `StaleSnapshotFenced` | Stale generation-0 read still in flight after a generation-1 dismiss | 2 | `StartRead, Dismiss` |
+| `StaleReadDistinctGenerations` | Generation-1 read captured as active is fenced after Dismiss moved to generation 2 | 4 | `SetVisibility, StartRead, Dismiss, ApplySnapshot` |
 | `OverflowVisibility` | Overflow visibility policy | 1 | `SetVisibility` |
-| `MutedListedNotCounted` | Muted listed-not-counted policy | 1 | `SetVisibility` |
+| `MutedListedNotCounted` | Muted listed-not-counted policy stays listed (`clientRows = 2`) | 1 | `SetVisibility` |
 | `ArchivedSuppressed` | Archived suppressed policy | 1 | `SetVisibility` |
 | `QuietSupervisorHandoff` | Local supervisor handoff with fence | 1 | `SupervisorHandoff` |
 | `UnknownCountReported` | Unknown server count keeps the client report at `unknown` | 1 | `ServerCountUnknown` |
 | `ConvergedAfterSnapshot` | Server phase change, snapshot read and apply converge the client view | 3 | `HoldForBriefing, StartRead, ApplySnapshot` |
 | `PushSnapshotConverged` | Fresh generation-1 push converges the active client view | 2 | `SetVisibility, PushSnapshot` |
 | `StalePushFenced` | Stale generation-0 push after a generation-1 dismiss is fenced | 2 | `Dismiss, PushSnapshot` |
-| `SingleSourceReconciled` | After a phase transition drifts the summaries, a fresh generation-1 push converges and reconciles both to the canonical total | 2 | `SetCanWait, PushSnapshot` |
+| `SingleSourceReconciled` | After a phase transition drifts the summaries, a fresh generation-1 push converges and reconciles both to the canonical total (`clientRows = 2`) | 2 | `SetCanWait, PushSnapshot` |
 | `ProjectionDriftObserved` | Reachable transient Core summary vs legacy direction-tree drift | 1 | `HoldForBriefing` |
 
 Every modeled action appears in at least one probe witness or is exercised by the required-action edge
@@ -170,7 +180,7 @@ with zero unintended kills:
 | `M5_parent_child_double_count` | carried child is never suppressed | `ParentChildOnce` |
 | `M6_pipeline_dock_additive` | the dock counts whenever a pipeline is present, even as a view | `PipelineOnce` |
 | `M7_scope_leak_to_direction` | `InScope` ignores the owner scope once the generation advances | `ScopeDisjoint` |
-| `M8_stale_snapshot_resurrects` | `ApplySnapshot` drops the `g >= appliedGen` fence | `NoStaleResurrection` |
+| `M8_stale_snapshot_resurrects` | `ApplySnapshot` drops the `g >= appliedGen` fence and replays a captured stale active payload after Dismiss | `NoStaleResurrection` |
 | `M9_header_counts_overflow` | the section header count includes overflow-hidden rows | `VisibilityPolicy` |
 | `M10_unknown_collapses_zero` | `ServerCountUnknown` writes `reported' = "zero"` instead of `"unknown"` | `UnknownNotZero` |
 | `M11_single_source_drift` | `PushSnapshot` keeps the stale `legacyTree` instead of synchronizing it on convergence | `SingleSource` |

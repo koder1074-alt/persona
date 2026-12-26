@@ -79,7 +79,8 @@ fixed or stopped for maintainers, never waived. The super rules in `docs/SUPER_R
   always and `== 1` at convergence for an active owner-visible request; a suppressed request
   satisfies `sum_s x[r, s] == 0`. `U8-SUPPRESSED-ZERO`: `deferred`, `dismissed`, `briefing_held`,
   `can_wait`, `parked` without escalation, `superseded`, `supervisor_held` and `resolved`
-  requests count nowhere on owner-attention surfaces. `U8-PARENT-CHILD-ONCE`: a visible waiting
+  requests count nowhere on owner-attention surfaces; count suppression for `can_wait` and
+  `briefing_held` never hides their row. `U8-PARENT-CHILD-ONCE`: a visible waiting
   parent carries its child's action and the pair counts once; a parked parent counts nowhere
   while the child action counts once on its own surface. `U8-PIPELINE-ONCE`: a cardless
   `role_pipeline` `owner_action_required` request counts once, and a pipeline dock is either the
@@ -92,10 +93,13 @@ fixed or stopped for maintainers, never waived. The super rules in `docs/SUPER_R
   reconciliation is allowed). `U8-CONVERGENCE`: bounded reconciliation from
   any local action, snapshot read, push or handoff with generation fencing never lets an older
   snapshot resurrect answered, dismissed, deferred or handed-off items.
-  `U8-LISTED-NOT-COUNTED`: listing without counting is explicit via `listed_not_counted`, as for
-  a muted row; archived rows are neither listed nor counted; overflow-hidden rows are not listed
-  and not counted by the visible section header; a bot Home Chat stays listed and counted once
-  with `bot_homes` reporting it. `U8-UNKNOWN-NOT-ZERO`: an unknown count is reported as
+  `U8-LISTED-NOT-COUNTED`: listing is decoupled from the active phase and listing without
+  counting is explicit via `listed_not_counted` for every documented reason: muted rows, quiet
+  tasks' rows, `can_wait` decisions folded at the foot of Needs you and `briefing_held` decisions
+  or held questions stay listed while counting nowhere; `deferred`, `dismissed`, `parked`,
+  `superseded`, `supervisor_held` and `resolved` rows are not listed; archived rows are neither
+  listed nor counted; overflow-hidden rows are not listed and not counted by the visible section
+  header; a bot Home Chat stays listed and counted once with `bot_homes` reporting it. `U8-UNKNOWN-NOT-ZERO`: an unknown count is reported as
   `unknown`, and an absent optional counts-view field never withholds an available required
   count.
 

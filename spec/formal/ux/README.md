@@ -51,8 +51,10 @@ client adoption remains in Wave 5 PR 2-6.
   `cases.json`, 13 scenarios) and `scripts/test/test_chat_timeline_fixtures.py`.
 - `spec/formal/ux/needs-you/NeedsYouU8.tla` - bounded needs-you lifecycle and cross-surface count policy:
   two requests, partitioned scope surfaces (`mainTray`/`mainBadge`/`d1Tree`) and a non-additive pipeline
-  dock, parent-child rollup, visibility policy (`listed` vs `listed_not_counted`), generation-fenced
-  snapshot reads and pushes, unknown-not-zero reporting and single-source projection reconciliation.
+  dock, parent-child rollup, visibility and listing policy (`listed` vs `listed_not_counted` across muted,
+  `canWait` and `briefingHeld` rows), distinct strictly increasing server revisions, generation-fenced
+  snapshot reads that capture the actual payload and pushes, unknown-not-zero reporting and single-source
+  projection reconciliation.
 - `spec/formal/ux/needs-you/module.json` - descriptor for the shared harness.
 - `spec/formal/ux/needs-you/cfg/` - `normal.cfg`, `fault.cfg`, `deadlock.cfg`, `graph.cfg`, `ablate.cfg`,
   and one `probe_<Name>.cfg` per reachability probe.
@@ -197,16 +199,24 @@ The bounded model has two owner requests (`r1` owned by the main scope, `r2` own
 the nine lifecycle phases for `r1` (`r2` bounded to `active` and `canWait`), the `r1` visibility
 classes (`visible`, `folded`, `overflow`, `archived`, `muted`), `r1`'s slot (`mainTray`, `mainBadge` or
 `dock`) with the cardless `pipeline` flag, the parent-child `rollup`
-(`none`/`parentWaiting`/`parentParked`), server and applied generations in `0..1`, at most one
-in-flight snapshot read (`{}`, `{0}` or `{1}`), the bounded push outcome (`lastPush`), the client view
-abstraction (`viewActive1`, `viewSynced1`), the fence bit (`fenced1`), `serverKnown` and the independent
-client report state (`reported`), and the single-source projection variables (`clientRows`,
-`coreSummary`, `legacyTree`). `clientRows` is refreshed dynamically from the listed rows (values `0..2`);
-`coreSummary` follows the canonical total eagerly while phase/rollup transitions in a non-converged state
-leave `legacyTree` lagging, making transient `coreSummary /= legacyTree` drift reachable; every next
-transition and convergence (`ApplySnapshot`, `PushSnapshot`, `ReadTimeout`) plus `ReconcileProjections`
-synchronize the summaries. `Strict = TRUE` models the current guards; `Strict = FALSE` is the
-ablation. The full graph has 12671 states / 163833 edges / 1 initial state.
+(`none`/`parentWaiting`/`parentParked`), server and applied generations in `0..3` (`MaxGen = 3`; every
+server revision strictly advances `gen` so no two revisions share a generation), at most one in-flight
+snapshot read (`{}` or `{g}`) with its captured actual phase payload (`readPhase`, `"none"` when no read
+is pending), the bounded push outcome (`lastPush`), the last snapshot apply outcome and generation
+(`lastSnapshot`), the client view abstraction (`viewActive1`, `viewSynced1`), the fence bit (`fenced1`),
+`serverKnown` and the independent client report state (`reported`), and the single-source projection
+variables (`clientRows`, `coreSummary`, `legacyTree`). `StartRead` captures `<<gen, phase1>>` and
+`ApplySnapshot` applies only that captured payload, never the live phase; listing is decoupled from the
+active phase so `canWait` and `briefingHeld` rows stay listed while counting nowhere. `clientRows` is
+refreshed dynamically from the listed rows (values `0..2`); `coreSummary` follows the canonical total
+eagerly while phase/rollup transitions in a non-converged state leave `legacyTree` lagging, making
+transient `coreSummary /= legacyTree` drift reachable; every next transition and convergence
+(`ApplySnapshot`, `PushSnapshot`, `ReadTimeout`) plus the always-enabled client-only
+`ReconcileProjections` synchronize the summaries. Setup transitions (`SetVisibility`, `SetMainSlot`,
+`SetPipeline`) are bounded to `gen = 0`, and `StartRead` is bounded to `phase1` in `active` and
+`briefingHeld`. `Strict = TRUE` models the current guards; `Strict = FALSE` is the ablation. The full
+graph has 9007 states / 44814 edges / 1 initial state; the `normal`, `fault`, `deadlock` and `graph`
+configs each find 9007 distinct states.
 
 | Invariant | Meaning |
 | --- | --- |
@@ -218,7 +228,7 @@ ablation. The full graph has 12671 states / 163833 edges / 1 initial state.
 | `PipelineOnce` | The pipeline dock is the owning surface or a non-additive view, never a second count |
 | `ScopeDisjoint` | A request never counts on a surface outside its owner scope |
 | `NoStaleResurrection` | A fenced client view is never active after a stale snapshot or push |
-| `VisibilityPolicy` | Muted/archived/overflow/visible/folded listing and counting rules |
+| `VisibilityPolicy` | Listing is decoupled from the active phase: muted, `canWait` and `briefingHeld` rows stay listed and listed-not-counted with zero count; archived is unlisted and uncounted; overflow is unlisted with header count zero; visible/folded active rows are listed; hidden phases are unlisted; `r2` `canWait` stays listed and uncounted |
 | `UnknownNotZero` | Unknown server counts keep the independent client `reported` state at `unknown` |
 | `SingleSource` | `clientRows <= 2` and at convergence `coreSummary = legacyTree` (no invented requests, no summary/tree drift at convergence; transient drift is reachable before reconciliation) |
 
@@ -226,13 +236,14 @@ ablation. The full graph has 12671 states / 163833 edges / 1 initial state.
 
 Gate 2 probes cover the supervised and unsupervised failed-start paths, supersession, the cardless
 pipeline dock view and dock-owning slot, parent-parked child action, briefing-held and Can wait
-suppression, dismissal and Later deferral, stale snapshot and push fencing, overflow/muted/archived
-visibility, quiet supervisor handoff, unknown count reporting, snapshot convergence, fresh push
-convergence, stale push fencing, single-source projection reconciliation and reachable transient
-projection drift: `SupervisedFailedStart` (1), `UnsupervisedFailedStartCounted` (1), `SupersededFenced` (1),
-`CardlessPipelineOwnerAction` (1), `PipelineDockOwnsSlot` (2), `ParentParkedChildAction` (2),
-`BriefingHeldSuppressed` (1), `CanWaitSuppressed` (1), `DismissedSuppressed` (1), `LaterDeferred` (1),
-`StaleSnapshotFenced` (2), `OverflowVisibility` (1), `MutedListedNotCounted` (1),
+suppression (both listed), dismissal and Later deferral, stale snapshot and push fencing, stale-read
+fencing across distinct generations, overflow/muted/archived visibility, quiet supervisor handoff,
+unknown count reporting, snapshot convergence, fresh push convergence, stale push fencing, single-source
+projection reconciliation and reachable transient projection drift: `SupervisedFailedStart` (1),
+`UnsupervisedFailedStartCounted` (1), `SupersededFenced` (1), `CardlessPipelineOwnerAction` (1),
+`PipelineDockOwnsSlot` (2), `ParentParkedChildAction` (2), `BriefingHeldSuppressed` (1),
+`CanWaitSuppressed` (1), `DismissedSuppressed` (1), `LaterDeferred` (1), `StaleSnapshotFenced` (2),
+`StaleReadDistinctGenerations` (4), `OverflowVisibility` (1), `MutedListedNotCounted` (1),
 `ArchivedSuppressed` (1), `QuietSupervisorHandoff` (1), `UnknownCountReported` (1),
 `ConvergedAfterSnapshot` (3), `PushSnapshotConverged` (2), `StalePushFenced` (2),
 `SingleSourceReconciled` (2) and `ProjectionDriftObserved` (1). `cfg/ablate.cfg` sets `Strict = FALSE`, which disables the suppression,
@@ -249,7 +260,7 @@ exactly its directed invariant:
 | `M5_parent_child_double_count` | carried child is never suppressed | `ParentChildOnce` |
 | `M6_pipeline_dock_additive` | the dock counts whenever a pipeline is present | `PipelineOnce` |
 | `M7_scope_leak_to_direction` | `InScope` ignores owner scope after the generation advances | `ScopeDisjoint` |
-| `M8_stale_snapshot_resurrects` | `ApplySnapshot` drops the `g >= appliedGen` fence | `NoStaleResurrection` |
+| `M8_stale_snapshot_resurrects` | `ApplySnapshot` drops the `g >= appliedGen` fence and replays a captured stale active payload after Dismiss | `NoStaleResurrection` |
 | `M9_header_counts_overflow` | the section header count includes overflow rows | `VisibilityPolicy` |
 | `M10_unknown_collapses_zero` | `ServerCountUnknown` writes `reported' = "zero"` | `UnknownNotZero` |
 | `M11_single_source_drift` | `PushSnapshot` keeps the stale `legacyTree` on convergence | `SingleSource` |

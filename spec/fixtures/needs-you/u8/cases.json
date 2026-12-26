@@ -1397,11 +1397,12 @@
     },
     {
       "name": "briefing_held_suppressed",
-      "description": "A decision held for the next briefing is not owner-attention counted until it is released.",
+      "description": "A briefing-held decision stays listed in the uncounted Needs you group and is not owner-attention counted until it is released.",
       "contract": [
         "U8-SUPPRESSED-ZERO",
         "U8-CONSERVATION",
-        "U8-EXCLUSIVITY"
+        "U8-EXCLUSIVITY",
+        "U8-LISTED-NOT-COUNTED"
       ],
       "initial": {
         "requests": [
@@ -1455,13 +1456,16 @@
       "source": [
         "web/src/lib/conversation-subtask-status.ts:499",
         "web/src/lib/conversation-subtask-status.ts:500",
-        "server/internal/assistant/todo/projection/view.go:640"
+        "server/internal/assistant/todo/projection/view.go:640",
+        "docs/design/DESIGN_SYSTEM.md:1226",
+        "spec/fixtures/needs-you/README.md:23",
+        "docs/protocol/counts.md:152"
       ],
       "known_differences": [
         {
           "client": "apple",
           "decision": "U8-P1-4-APPLE-RAW-TREE",
-          "why": "The Apple sidebar keeps the raw direction-tree count for briefing-held decisions instead of the suppressed owner-attention count.",
+          "why": "The Apple sidebar keeps the raw direction-tree count for briefing-held decisions instead of the listed-not-counted owner-attention rule.",
           "source": [
             "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:422",
             "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:432"
@@ -1469,7 +1473,9 @@
           "replace": {
             "requests.r1.total_count": 1,
             "surface_totals.main_tray": 1,
-            "surface_totals.section_header": 2
+            "surface_totals.section_header": 2,
+            "requests.r1.listed_not_counted": false,
+            "totals.listed_not_counted": 0
           }
         }
       ],
@@ -1479,8 +1485,8 @@
           "r1": {
             "phase": "briefing_held",
             "client_view": "briefing_held",
-            "listed": false,
-            "listed_not_counted": false,
+            "listed": true,
+            "listed_not_counted": true,
             "counts": {
               "main_tray": 0,
               "main_badge": 0,
@@ -1520,8 +1526,8 @@
         },
         "totals": {
           "counted": 1,
-          "listed": 1,
-          "listed_not_counted": 0,
+          "listed": 2,
+          "listed_not_counted": 1,
           "bot_homes": 0
         },
         "checkpoints": {
@@ -1532,8 +1538,8 @@
                 "client_view": "briefing_held",
                 "total_count": 0,
                 "reported": 0,
-                "listed": false,
-                "listed_not_counted": false
+                "listed": true,
+                "listed_not_counted": true
               },
               "r2": {
                 "phase": "active",
@@ -1557,11 +1563,12 @@
     },
     {
       "name": "can_wait_suppressed",
-      "description": "A Can wait decision is left out of the owner-attention count, matching docs/protocol/counts.md.",
+      "description": "A Can wait decision stays listed at the foot of Needs you while being left out of the owner-attention count, matching docs/design/DESIGN_SYSTEM.md and docs/protocol/counts.md.",
       "contract": [
         "U8-SUPPRESSED-ZERO",
         "U8-CONSERVATION",
-        "U8-SINGLE-SOURCE"
+        "U8-SINGLE-SOURCE",
+        "U8-LISTED-NOT-COUNTED"
       ],
       "initial": {
         "requests": [
@@ -1615,13 +1622,16 @@
       "source": [
         "docs/protocol/counts.md:190",
         "server/internal/assistant/todo/projection/list.go:364",
-        "server/internal/assistant/todo/projection/view.go:716"
+        "server/internal/assistant/todo/projection/view.go:716",
+        "docs/design/DESIGN_SYSTEM.md:1314",
+        "docs/assistant/todo-status-sop.md:424",
+        "spec/fixtures/needs-you/README.md:7"
       ],
       "known_differences": [
         {
           "client": "server",
           "decision": "U8-P1-4-SERVER-COUNTS-CAN-WAIT",
-          "why": "The to-do projection places a Can wait decision in the NeedsYou section and Counts adds every NeedsYou row, while docs/protocol/counts.md says Can wait is left out.",
+          "why": "The to-do projection places a Can wait decision in the NeedsYou section and Counts adds every NeedsYou row as counted, while docs/design/DESIGN_SYSTEM.md and docs/protocol/counts.md keep it listed-not-counted and left out of the count.",
           "source": [
             "server/internal/assistant/todo/projection/view.go:716",
             "server/internal/assistant/todo/projection/view.go:717",
@@ -1632,20 +1642,24 @@
           "replace": {
             "requests.r1.total_count": 1,
             "surface_totals.main_tray": 1,
-            "surface_totals.section_header": 2
+            "surface_totals.section_header": 2,
+            "requests.r1.listed_not_counted": false,
+            "totals.listed_not_counted": 0
           }
         },
         {
           "client": "apple",
           "decision": "U8-P1-4-APPLE-RAW-TREE",
-          "why": "The Apple sidebar keeps the raw direction-tree count for Can wait decisions.",
+          "why": "The Apple sidebar keeps the raw direction-tree count for Can wait decisions instead of the listed-not-counted rule.",
           "source": [
             "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:422",
             "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:432"
           ],
           "replace": {
             "requests.r1.total_count": 1,
-            "surface_totals.section_header": 2
+            "surface_totals.section_header": 2,
+            "requests.r1.listed_not_counted": false,
+            "totals.listed_not_counted": 0
           }
         }
       ],
@@ -1655,8 +1669,8 @@
           "r1": {
             "phase": "can_wait",
             "client_view": "can_wait",
-            "listed": false,
-            "listed_not_counted": false,
+            "listed": true,
+            "listed_not_counted": true,
             "counts": {
               "main_tray": 0,
               "main_badge": 0,
@@ -1696,8 +1710,8 @@
         },
         "totals": {
           "counted": 1,
-          "listed": 1,
-          "listed_not_counted": 0,
+          "listed": 2,
+          "listed_not_counted": 1,
           "bot_homes": 0
         },
         "checkpoints": {
@@ -1708,8 +1722,8 @@
                 "client_view": "can_wait",
                 "total_count": 0,
                 "reported": 0,
-                "listed": false,
-                "listed_not_counted": false
+                "listed": true,
+                "listed_not_counted": true
               },
               "r2": {
                 "phase": "active",
@@ -2408,7 +2422,8 @@
       ],
       "source": [
         "docs/protocol/counts.md:180",
-        "spec/fixtures/needs-you/README.md:18"
+        "spec/fixtures/needs-you/README.md:18",
+        "docs/protocol/agent-states.md:81"
       ],
       "known_differences": [
         {
@@ -2422,7 +2437,9 @@
           "replace": {
             "requests.r1.total_count": 1,
             "surface_totals.main_tray": 1,
-            "surface_totals.section_header": 2
+            "surface_totals.section_header": 2,
+            "requests.r1.listed_not_counted": false,
+            "totals.listed_not_counted": 0
           }
         }
       ],
@@ -3185,6 +3202,14 @@
       },
       "events": [
         {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 0,
+          "checkpoint": "after_quiet_active"
+        },
+        {
           "type": "server_update",
           "request": "r1",
           "field": "phase",
@@ -3202,7 +3227,9 @@
       "source": [
         "web/src/lib/todo-triage.ts:366",
         "web/src/lib/todo-triage.ts:370",
-        "server/internal/assistant/tray/entries.go:622"
+        "server/internal/assistant/tray/entries.go:622",
+        "docs/protocol/counts.md:190",
+        "spec/fixtures/needs-you/README.md:18"
       ],
       "known_differences": [
         {
@@ -3294,6 +3321,33 @@
                 "reported": 0,
                 "listed": false,
                 "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          },
+          "after_quiet_active": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 0,
+                "reported": 0,
+                "listed": true,
+                "listed_not_counted": true
               },
               "r2": {
                 "phase": "active",
