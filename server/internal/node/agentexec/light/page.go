@@ -36,8 +36,8 @@ func DiskItemsPage(items []proto.Item, lines int, history string, raw json.RawMe
 			for k < len(page) && page[k].Seq == page[k-1].Seq {
 				k++ // never split one source line's items across pages
 			}
+			cut = k < len(page)
 			page = page[:k]
-			cut = true
 		}
 		toSeq := lines
 		if len(page) > 0 {
