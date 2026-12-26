@@ -32,7 +32,7 @@ try:
 except ImportError:  # Windows: nothing is shared
     fcntl = None
 
-VERSION = 1
+VERSION = 2  # 2: the update switches, CI_BASE_SHA and the opt-in tests' variables joined the key
 MAX_AGE = 24 * 60 * 60
 MAX_ENTRIES = 500
 LOCKS = 64
@@ -42,10 +42,19 @@ SUMMARY = re.compile(r"^(?:--- |ok\b|FAIL\b|PASS\b).*$", re.M)
 UNCLEAR = re.compile(r"\[(?:build|setup) failed\]|no tests to run|^(?:panic|fatal error): ", re.M)
 GO_SETTINGS = ("GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "GOEXPERIMENT", "GOTOOLCHAIN", "GODEBUG", "GOFIPS140", "GOAMD64",
                "GOARM", "GOARM64", "CGO_ENABLED", "CC", "CXX", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_LDFLAGS")
-# Variables the server's tests or the go command read. A new PERSONA_ one counts without being listed.
-PREFIXES = ("PERSONA_", "GO", "CGO_", "PG")
+# Variables the server's tests or the go command read from their caller. A new PERSONA_ one counts without being listed,
+# as does any with UPDATE in its name (counted()): such a switch makes a test write its golden file and pass. The ones a
+# test only gives to a program it starts itself are not here: the caller's value does not reach that program.
+PREFIXES = ("PERSONA_", "GO", "CGO_", "PG",
+            # Tests that skip unless these are set: live runs, evaluations, browser checks, exports.
+            "CCLIVE", "GATEWAYLIVE", "ROUNDLIVE", "KB_LARK_", "NOTIFY_EVAL_", "TIMELINE_EVAL_", "SKILL_IMPORT_QA",
+            "TASK_WORKSPACE_QA", "TODO_REPOSITORY_QA", "WORKSPACE_BOARD_QA", "WORKSPACE_NAMING_QA", "TEST_DENO_", "W64_",
+            "EVENTBUS_EXPORT_", "JOBRUNNER_", "LINKTRAY_", "WIRE_COUNTS_")
 NAMES = ("PATH", "HOME", "TMPDIR", "SHELL", "USER", "TZ", "LANG", "LC_ALL", "CI", "CODEX_HOME", "CLAUDE_CONFIG_DIR",
-         "HERDR_SOCKET_PATH", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
+         "XDG_CONFIG_HOME", "HERDR_SOCKET_PATH", "HERDR_SESSION", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy",
+         "https_proxy", "no_proxy", "CI_BASE_SHA", "DOMAIN_LAYERS_MOVES", "UPGRADE_AUDIT_MIN_CLIENT", "AGY_TRACE_SEED",
+         "RAPID_SEED", "HC_BIN", "HERDR_LIVE_WORKSPACE", "ORCA_LIVE_META", "PROJECT_TODO_VECTORS_OUT",
+         "LINK_MAC_SERVICE_TEST", "NODE_MAC_SERVICE_TEST")
 # Different in every worktree or call, and no Go test reads them from its environment.
 IGNORED = ("PERSONA_HEAVY_SLOT", "PERSONA_PORT")
 
@@ -63,6 +72,11 @@ def outcome(code, output):
     return ("fail", failed) if code == 1 and failed else None
 
 
+def counted(name):
+    """Whether a variable's value can change what a test says."""
+    return (name.startswith(PREFIXES) or name in NAMES or "UPDATE" in name) and not name.startswith(IGNORED)
+
+
 def context(env):
     """What else than the commit and the command decides the answer, or None when go cannot say."""
     try:
@@ -74,8 +88,7 @@ def context(env):
         return None
     if not isinstance(settings, dict) or not settings.get("GOVERSION"):
         return None
-    variables = {name: value for name, value in env.items()
-                 if (name.startswith(PREFIXES) or name in NAMES) and not name.startswith(IGNORED)}
+    variables = {name: value for name, value in env.items() if counted(name)}
     return {"go": settings, "env": variables}
 
 

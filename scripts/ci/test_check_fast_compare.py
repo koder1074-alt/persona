@@ -636,7 +636,9 @@ class NamedTestsTests(unittest.TestCase):
         found = compare.default_directory({"PERSONA_HEAVY_SLOT_DIR": "/example/persona/slots"})
         self.assertEqual(Path("/example/persona/base-results"), found)
 
-    def test_tests_compares_the_named_tests_with_the_merge_base(self):
+    def compare_foo(self, untracked=()):
+        """(output, go runs) of the tests command on TestA of a package that passes at the base and fails here, with
+        files git does not track yet."""
         root = Path(tempfile.mkdtemp(prefix="check-fast-named-"))
         self.addCleanup(shutil.rmtree, root)
 
@@ -649,6 +651,9 @@ class NamedTestsTests(unittest.TestCase):
         git("add", "-A")
         git("commit", "-q", "-m", "base")
         git("tag", "base")
+        for path in untracked:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text("new\n")
         real, asked = compare.Runner.__call__, []
 
         def run(runner, argv, cwd, timeout, slot=None):
@@ -661,8 +666,20 @@ class NamedTestsTests(unittest.TestCase):
                 mock.patch.object(compare, "default_directory", lambda env: None), contextlib.redirect_stdout(out):
             code = compare.main(["tests", "--root", str(root), "--base-ref", "base", "./internal/foo", "TestA"])
         self.assertEqual(0, code, out.getvalue())
-        self.assertIn("NEW      server/internal/foo TestA: passes at ", out.getvalue())
+        return out.getvalue(), asked
+
+    def test_tests_compares_the_named_tests_with_the_merge_base(self):
+        out, asked = self.compare_foo(untracked=["server/internal/bar/bar_test.go"])  # another package's
+        self.assertIn("NEW      server/internal/foo TestA: passes at ", out)
         self.assertEqual([("^(TestA)$", "go")] * 2, asked)
+
+    def test_an_untracked_test_file_makes_the_named_tests_edited(self):
+        for path in ("server/internal/foo/main_test.go", "server/internal/foo/testdata/caf\u00e9.json"):
+            with self.subTest(path):
+                out, asked = self.compare_foo(untracked=[path])
+                self.assertIn("EDITED   server/internal/foo TestA: not attributable", out)
+                self.assertIn(path, out)
+                self.assertEqual([], asked)
 
 
 class RunnerTests(unittest.TestCase):

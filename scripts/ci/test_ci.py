@@ -649,6 +649,9 @@ class ManualWorkflowTests(unittest.TestCase):
         go_setup = next(step for step in jobs['static']['steps'] if step.get('uses') == 'actions/setup-go@v5')
         self.assertEqual(go_setup['with'], {'go-version-file': 'server/go.mod'})
         self.assertEqual(jobs['archguard-checks']['needs'], 'static')
+        # TestStandardExtensionsArePortable runs the recording extension's tests, one of which skips without this fixture.
+        checkout = jobs['archguard-checks']['steps'][0]['with']
+        self.assertIn('spec/fixtures/meeting-echo', checkout['sparse-checkout'].splitlines())
         self.assertIn("needs.static.outputs.archguard == 'true'", jobs['archguard-checks']['if'])
         self.assertIn(
             'AGY turnfsm JSONL trace cross-check',

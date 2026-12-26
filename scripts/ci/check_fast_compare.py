@@ -852,7 +852,8 @@ def compare_tests(args):
         return done.stdout.strip()
 
     base = git("merge-base", "HEAD", args.base_ref)
-    changed = git("diff", "--name-only", "--no-renames", base).splitlines()
+    changed = git("diff", "--name-only", "--no-renames", "-z", base).split("\0")
+    changed += git("ls-files", "--others", "--exclude-standard", "-z").split("\0")  # as check-fast's changed_files
     work = Path(tempfile.mkdtemp(prefix="check-fast-tests."))
     comparison = Comparison([], args.root, changed, work / "compare", Commit(base, "merge base with", ref_name(args.base_ref)),
                             run=Runner(args.timeout_bin), timeouts=Timeouts(args.timeout_go),

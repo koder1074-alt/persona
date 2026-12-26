@@ -993,6 +993,36 @@ class CheckFastServerInputsTests(unittest.TestCase):
                 if other == "server/internal/foo/x.go":
                     self.assertIn("./internal/foo/...", packages, out)  # its own row applies too
 
+    def test_storeguard_runs_once_wherever_it_is_planned(self):
+        # Its tests are the same in the hub group and in the guard job (#42752). The guard job leaves it out only when
+        # this plan tests it anyway, so no change that ran it before stops running it.
+        self.hub_repo()
+        self.write("server/internal/hub/storeguard/store_test.go", "package storeguard\n")
+        self.write("server/internal/hub/hub_doc_test.go", 'package hub\n\nconst doc = "docs/hub-page.md"\n')
+        self.write("docs/hub-page.md", "page\n")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "storeguard")
+        self.git("tag", "-f", "base")
+        whole, own, guard = "./internal/hub/...", "./internal/hub/storeguard/...", "./internal/hub/storeguard"
+        for changed, runs in {
+            "server/internal/hub/hub.go": [whole],  # the hub group and the guard job
+            "docs/hub-page.md": [whole],  # the hub group alone: a hub test reads the page
+            "server/internal/hub/storeguard/store_test.go": [own],  # the component rule: its own group and the guard job
+            "server/internal/hub/pushburst/push.go": [guard],  # the component rule leaves it to the guard job
+            "server/internal/node/node.go": [guard],
+        }.items():
+            with self.subTest(changed=changed):
+                self.git("checkout", "-q", "--", ".")
+                self.go_log.unlink(missing_ok=True)
+                with (self.repo / changed).open("a") as file:
+                    file.write("\n// changed\n")
+                out, _ = self.check_fast()
+                self.assertEqual(runs, [package for call in self.go_calls() if "test -count=1" in call
+                                        for package in call.split() if package in (whole, own, guard)], out)
+                if changed.startswith("server/"):  # the other whole-package guards are untouched
+                    guards = GUARD_PACKAGES if runs == [guard] else GUARD_PACKAGES.replace(" " + guard, "")
+                    self.assertTrue(any(call.endswith(" test -count=1 " + guards) for call in self.go_calls()), out)
+
     def test_a_non_hub_change_does_not_trigger_the_hub_rule(self):
         self.hub_repo()
         self.write("server/internal/node/node.go", "package node\n\n// changed\n")

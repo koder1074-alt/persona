@@ -95,6 +95,20 @@ class BaseResultsTests(unittest.TestCase):
                 self.ask(compute, **case)
                 self.assertEqual(1, compute.runs)
 
+    def test_a_switch_that_changes_what_a_test_does_is_a_miss_both_ways(self):
+        # UPDATE_GOLDEN=1 writes the golden file and passes, so its pass must not answer a plain run; an outer
+        # CI_BASE_SHA changes what a guard compares with; the others turn on a test that skips without them.
+        for number, name in enumerate(("UPDATE_GOLDEN", "DOMAIN_LAYERS_UPDATE", "DOMAIN_LAYERS_MOVES", "CI_BASE_SHA",
+                                       "PROMPTS_UPDATE", "UPDATE", "UPGRADE_AUDIT_MIN_CLIENT", "RAPID_SEED", "CCLIVE",
+                                       "NOTIFY_EVAL_RUNS", "TEST_DENO_PATH", "WORKSPACE_BOARD_QA")):
+            with self.subTest(name):
+                commit = "%040x" % number
+                switched, plain, other = Compute(PASS), Compute(PASS), Compute(PASS)
+                self.ask(switched, self.worktree(**{name: "1"}), commit=commit)
+                self.ask(plain, commit=commit)
+                self.ask(other, self.worktree(**{name: "2"}), commit=commit)
+                self.assertEqual((1, 1, 1), (switched.runs, plain.runs, other.runs))
+
     def test_a_worktrees_own_port_and_slot_settings_do_not_matter(self):
         self.ask(Compute(PASS), self.worktree(PERSONA_PORT="25410", PERSONA_HEAVY_SLOTS_GO="2"))
         second = Compute(PASS)

@@ -637,20 +637,27 @@ GO_GUARD_TESTS='^(TestHubAnswersOnlyItsOwnRoutes|TestHubDoesNotImportTheManager|
 # Under a component rule the second command leaves out that root package: its guard tests are root package tests, and
 # compiling them is the cost the rule saves (assistant_plan, #22548; hub_plan, #34788). node_plan needs no exclusion:
 # the node root package is not in this list. internal/hub/storeguard is a different, lightweight package in
-# GO_GUARD_PKGS and still runs whole.
+# GO_GUARD_PKGS and still runs whole, except when this plan already tests it: go test ./internal/hub/... (or the package's
+# own group) runs the same tests, which do not read CI_BASE_SHA (#42752). It is left out here and not there, since a
+# changed doc or fixture can plan the hub group without this job.
 job_go_guards() {
   [ "$HAVE_GO" -eq 1 ] || skip "go not found"
   JOB_SLOT=go
   local -x GOFLAGS="$GO_TEST_GOFLAGS"
-  local _inner=$((TIMEOUT_GO_TEST - 10)) _rc=0 _base="" _pkgs=() _p
+  local _inner=$((TIMEOUT_GO_TEST - 10)) _rc=0 _base="" _pkgs=() _whole=() _p
   [ "$_inner" -lt 5 ] && _inner=5
   [ "$ALL" -eq 1 ] || _base=$MB
   for _p in "${GO_GUARD_TEST_PKGS[@]}"; do
     if [ "$COMPONENT_RULE" = components ] && [ "$_p" = "./$COMPONENT_ROOT" ]; then continue; fi
     _pkgs+=("$_p")
   done
-  in_dir server step "$TIMEOUT_GO_TEST" "CI_BASE_SHA=$_base go test ${GO_GUARD_PKGS[*]}" \
-    env "CI_BASE_SHA=$_base" go test -count=1 -timeout "${_inner}s" "${GO_GUARD_PKGS[@]}" || _rc=$?
+  for _p in "${GO_GUARD_PKGS[@]}"; do
+    if [ "$_p" = "./$HUB_ROOT/storeguard" ] &&
+      { arr_has "$HUB_ROOT" "${GO_GROUPS[@]:-}" || arr_has "$HUB_ROOT/storeguard" "${GO_GROUPS[@]:-}"; }; then continue; fi
+    _whole+=("$_p")
+  done
+  in_dir server step "$TIMEOUT_GO_TEST" "CI_BASE_SHA=$_base go test ${_whole[*]}" \
+    env "CI_BASE_SHA=$_base" go test -count=1 -timeout "${_inner}s" "${_whole[@]}" || _rc=$?
   in_dir server step "$TIMEOUT_GO_TEST" "go test -run <guard tests> ${_pkgs[*]}" \
     go test -count=1 -timeout "${_inner}s" -run "$GO_GUARD_TESTS" "${_pkgs[@]}" || _rc=$?
   return "$_rc"
