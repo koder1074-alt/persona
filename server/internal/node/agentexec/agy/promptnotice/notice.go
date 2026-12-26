@@ -172,17 +172,23 @@ func cancelledStatus(status string) bool {
 	}
 }
 
+func normalizedStepType(stepType string) string {
+	return strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(stepType)), "CORTEX_STEP_TYPE_")
+}
+
 // CancelledErrorStep reports a cancelled ERROR_MESSAGE or PLANNER_RESPONSE step.
 func CancelledErrorStep(stepType, status string) bool {
-	if stepType != "ERROR_MESSAGE" && stepType != "PLANNER_RESPONSE" {
+	switch normalizedStepType(stepType) {
+	case "ERROR_MESSAGE", "PLANNER_RESPONSE":
+		return cancelledStatus(status)
+	default:
 		return false
 	}
-	return cancelledStatus(status)
 }
 
 // InterruptedErrorStep reports an interrupted ERROR_MESSAGE step.
 func InterruptedErrorStep(stepType, status, errorText, content string) bool {
-	if stepType != "ERROR_MESSAGE" {
+	if normalizedStepType(stepType) != "ERROR_MESSAGE" {
 		return false
 	}
 	text := errorText

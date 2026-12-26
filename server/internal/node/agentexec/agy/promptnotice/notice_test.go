@@ -29,6 +29,23 @@ func TestPlannerFailureClassification(t *testing.T) {
 	}
 }
 
+func TestCortexPrefixedErrorStepHelpers(t *testing.T) {
+	for _, typ := range []string{"ERROR_MESSAGE", "CORTEX_STEP_TYPE_ERROR_MESSAGE"} {
+		if !InterruptedErrorStep(typ, "CORTEX_STEP_STATUS_ERROR", "The stream was interrupted.", "") {
+			t.Errorf("InterruptedErrorStep(%q) = false, want true", typ)
+		}
+		if !CancelledErrorStep(typ, "CORTEX_STEP_STATUS_CANCELLED") {
+			t.Errorf("CancelledErrorStep(%q) = false, want true", typ)
+		}
+	}
+	if !CancelledErrorStep("CORTEX_STEP_TYPE_PLANNER_RESPONSE", "CORTEX_STEP_STATUS_CANCELED") {
+		t.Error("CancelledErrorStep(CORTEX_STEP_TYPE_PLANNER_RESPONSE) = false, want true")
+	}
+	if InterruptedErrorStep("CORTEX_STEP_TYPE_PLANNER_RESPONSE", "ERROR", "The stream was interrupted.", "") {
+		t.Error("InterruptedErrorStep(PLANNER_RESPONSE) = true, want false")
+	}
+}
+
 func TestRenderedStatus(t *testing.T) {
 	for _, tc := range []struct {
 		status, want string
