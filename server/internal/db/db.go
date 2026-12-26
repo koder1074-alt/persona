@@ -503,8 +503,7 @@ func (d *DB) migrateFrom(ctx context.Context, fsys fs.FS) error {
 		} else if track == ManagerMigrationTrack() && healthAuthorityClaimed(candidate) {
 			// Health CLAIMED is the sole supported generation-3 Manager receipt here. Keep the published policy at
 			// 1..1 for unrelated cutovers; N-1 still rejects this database on rollback.
-			policy.Read.Max = HealthAuthorityDataGeneration
-			policy.Write.Max = HealthAuthorityDataGeneration
+			policy = HealthAuthorityCompatibility(policy)
 		}
 		result, err := candidate.ClassifyAt(policy, candidate.Generation(track))
 		if err != nil {

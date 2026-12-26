@@ -77,12 +77,7 @@ func (r Registry) CheckStartup(policy db.CompatibilityPolicy, release HubPolicy,
 		return err
 	}
 	receipts := ledger.Receipts(policy.Track)
-	manager := policy.Track == db.ManagerMigrationTrack()
-	if manager && db.HealthAuthorityClaimedReceipts(receipts) && live == db.HealthAuthorityDataGeneration && target == live {
-		policy = db.HealthAuthorityCompatibility(policy)
-		return checkWriteWindow(policy, live, ledger.ClassifyAt)
-	}
-	if target-live > 1 || manager && len(receipts) != 0 {
+	if target-live > 1 || policy.Track == db.ManagerMigrationTrack() && len(receipts) != 0 {
 		_, err := r.ResolveMigrationRange(policy, from, ledger)
 		return err
 	}
@@ -107,13 +102,6 @@ func (r Registry) checkCandidateStartup(policy db.CompatibilityPolicy, from, tar
 	receipts := make([]db.MigrationReceipt, len(ledger.Receipts))
 	for i, receipt := range ledger.Receipts {
 		receipts[i] = db.MigrationReceipt{Track: policy.Track, Generation: receipt.Generation, UnitID: receipt.Unit}
-	}
-	if live == db.HealthAuthorityDataGeneration && target == live &&
-		policy.Track == db.ManagerMigrationTrack() && db.HealthAuthorityClaimedReceipts(receipts) {
-		// Only the owner-confirmed generation-3 terminal state bypasses an executable upgrade step. Later targets
-		// use the ordinary range resolver, including a one-hop generation-4 target, so its receipts and units bind.
-		policy = db.HealthAuthorityCompatibility(policy)
-		return checkWriteWindow(policy, live, ledger.ClassifyAt)
 	}
 	_, err := r.resolveMigrationRange(policy, from, live, ledger.Fresh, receipts, ledger.ClassifyAt)
 	return err
@@ -156,12 +144,20 @@ func (u MigrationUnit) checkMilestones(policy db.CompatibilityPolicy, target int
 	return nil
 }
 
+// claimedManager recognizes the owner-confirmed Health claim, which no executable step records.
+func claimedManager(track db.MigrationTrack, receipts []db.MigrationReceipt) bool {
+	return track == db.ManagerMigrationTrack() && db.HealthAuthorityClaimedReceipts(receipts)
+}
+
 // Both ledger views classify ordinary milestones at the final generation,
 // never at an intermediate generation the candidate need not support.
 func (r Registry) resolveMigrationRange(policy db.CompatibilityPolicy, from, live int64, fresh bool, receipts []db.MigrationReceipt,
 	classify classifyAt) ([]MigrationUnit, error) {
 	if err := validatePredecessor(policy.Track, from); err != nil {
 		return nil, err
+	}
+	if claimedManager(policy.Track, receipts) {
+		policy = db.HealthAuthorityCompatibility(policy)
 	}
 	target := startupTarget(live, from)
 	if err := checkWriteWindow(policy, target, classify); err != nil || fresh {
@@ -215,11 +211,13 @@ func (r Registry) resolveSteps(track db.MigrationTrack, receipts []db.MigrationR
 	}
 
 	live := int64(db.BaselineGeneration)
-	if track == db.ManagerMigrationTrack() && db.HealthAuthorityClaimedReceipts(receipts) {
-		// The exact Health prefix consists of the optional generation-2 Manager cutover and the owner-confirmed
-		// generation-3 marker. Neither is a pending executable unit. Every other receipt history takes the ordinary
-		// validation loop below.
-		live = db.HealthAuthorityDataGeneration
+	if claimedManager(track, receipts) {
+		// The claim's exact receipts are all known: the optional generation-2 Manager cutover, the generation-3 marker
+		// and the generation-4 to-do split, in whichever order they committed. None is a pending executable unit. Every
+		// other receipt history takes the ordinary validation loop below.
+		for _, receipt := range receipts {
+			live = max(live, receipt.Generation)
+		}
 	} else {
 		for i, receipt := range receipts {
 			// A legacy fresh installation replaces only the initial prefix.

@@ -54,6 +54,9 @@ func TestJoiningStepAcrossUpgradeGates(t *testing.T) {
 		{name: "ordinary", steps: 1, chain: true},
 		{name: "Health claimed", setup: claimRow, steps: 1},
 		{name: "cutover then claimed", setup: cutoverRow + claimRow, steps: 1},
+		{name: "split and claimed", setup: dbtest.SplitTodosSQL + ";" + splitRow + claimRow},
+		{name: "split, cutover and claimed", setup: dbtest.SplitTodosSQL + ";" + cutoverRow + claimRow + splitRow},
+		{name: "claimed with an unknown receipt", setup: claimRow + `INSERT INTO schema_migrations (version, name, part) VALUES (-5, 'upgrade:forged', 'upgrade:manager')`, blocked: true},
 		{name: "already split", setup: dbtest.SplitTodosSQL + ";" + splitRow},
 		{name: "cutover only", setup: cutoverRow, blocked: true},
 		{name: "unknown generation 3", setup: `INSERT INTO schema_migrations (version, name, part) VALUES (-3, 'upgrade:forged', 'upgrade:manager')`, blocked: true},
@@ -121,6 +124,42 @@ func TestJoiningStepAcrossUpgradeGates(t *testing.T) {
 				t.Errorf("candidate: %s", &out)
 			}
 		})
+	}
+}
+
+// A release without a Manager step must plan nothing for a claimed Manager, whoever asks: the standalone guardian, and
+// a cutover that changes only the Hub. The split stays beyond that release's window.
+func TestClaimedManagerWithoutStep(t *testing.T) {
+	track := db.ManagerMigrationTrack()
+	policy := db.CurrentCompatibility(track)
+	registry := HubMigrationRegistry()
+	ctx := t.Context()
+	d, err := db.Open(ctx, pipelineDatabase(t), db.AllSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	for _, tc := range []struct {
+		setup string
+		want  error
+	}{
+		{claimRow, nil},
+		{dbtest.SplitTodosSQL + ";" + splitRow, db.ErrUnsupportedGeneration},
+	} {
+		if err := d.Transaction(ctx, func(tx pgx.Tx) error { _, err := tx.Exec(ctx, tc.setup); return err }); err != nil {
+			t.Fatal(err)
+		}
+		ledger, err := db.ReadMigrationLedger(ctx, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		steps, err := registry.ResolveMigrationRange(policy, 0, ledger)
+		if !errors.Is(err, tc.want) || len(steps) != 0 {
+			t.Fatalf("resolved %d steps, %v, want %v", len(steps), err, tc.want)
+		}
+		if err := registry.CheckStartup(policy, HubPolicy{}, ledger.Generation(track), ledger); !errors.Is(err, tc.want) {
+			t.Fatalf("startup: %v, want %v", err, tc.want)
+		}
 	}
 }
 

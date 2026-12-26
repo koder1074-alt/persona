@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 )
@@ -95,6 +96,7 @@ func TestJoiningStepManagerStates(t *testing.T) {
 		{"cutover then claimed", insertCutover + insertClaim, ManagerUnsplit(), true, []int64{2, 3, 4}},
 		{"cutover only", insertCutover, ManagerLayoutUnknown(), false, nil},
 		{"already split", dbtest.SplitTodosSQL + ";" + insertSplit, ManagerSplit(), false, []int64{4}},
+		{"split and claimed", dbtest.SplitTodosSQL + ";" + insertSplit + insertClaim, ManagerSplit(), false, []int64{3, 4}},
 		{"receipt without the tables", insertSplit, ManagerLayoutUnknown(), false, []int64{4}},
 		{"tables without the receipt", dbtest.SplitTodosSQL, ManagerLayoutUnknown(), false, nil},
 		{"unknown receipt", `INSERT INTO schema_migrations (version, name, part) VALUES (-3, 'upgrade:forged', 'upgrade:manager')`, ManagerLayoutUnknown(), false, nil},
@@ -226,6 +228,91 @@ func TestJoiningStepBootstrap(t *testing.T) {
 			d.Close()
 		}
 		t.Fatalf("this release opened a split database: %v", err)
+	}
+}
+
+// The claim and the split are independent. Both orders end with the same receipts, tables and window.
+func TestSplitAndHealthClaimCommute(t *testing.T) {
+	window := GenerationRange{4, 4}
+	policy := CompatibilityPolicy{Track: ManagerMigrationTrack(), Read: window, Write: window}
+	run := func(splitFirst bool) ([]string, string) {
+		t.Helper()
+		ctx := t.Context()
+		url := migratedDatabase(t, ManagerSet)
+		d, err := Attach(ctx, url, ManagerSet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		lease, err := d.TakeoverManagerWriterLease(ctx, "split-and-claim", time.Minute)
+		if err != nil || lease == nil {
+			t.Fatalf("lease: %+v, %v", lease, err)
+		}
+		d.SetWriterLease(lease)
+		if err := d.EnableHealthAuthority(ctx); err != nil {
+			t.Fatal(err)
+		}
+		split := func() {
+			t.Helper()
+			if _, err := ApplyControlledMigration(ctx, d, splitTodosFixture(t), &policy); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if splitFirst {
+			split()
+		}
+		frozen, err := d.FreezeHealthAuthority(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.ClaimHealthAuthority(ctx, HealthAuthorityClaim{ExpectedEpoch: frozen.Epoch,
+			Target:   HealthAuthorityTarget{Extension: "health", StorageKey: "space", SpaceID: "space", InstallationGeneration: 1},
+			Evidence: HealthAuthorityEvidence{Source: "confirmed"}}); err != nil {
+			t.Fatal(err)
+		}
+		if !splitFirst {
+			split()
+		}
+		reopened, err := Open(ctx, url, ManagerSet, WithMigrationCompatibility(HealthAuthorityCompatibility(policy)))
+		if err != nil {
+			t.Fatalf("restart with split first=%t: %v", splitFirst, err)
+		}
+		defer reopened.Close()
+		if err := reopened.CheckHealthAuthorityStartup(ctx); err != nil {
+			t.Fatal(err)
+		}
+		ledger, err := ReadMigrationLedger(ctx, reopened)
+		if err != nil || ledger.ManagerLayout(nil) != ManagerSplit() || !healthAuthorityClaimed(ledger) || ledger.Generation(policy.Track) != 4 {
+			t.Fatalf("split first=%t: %+v, %v", splitFirst, ledger.Receipts(policy.Track), err)
+		}
+		if err := RequireExistingManagerCompatibility(ctx, url, false); !errors.Is(err, ErrUnsupportedGeneration) {
+			t.Fatalf("this release admitted a split database: %v", err)
+		}
+		if old, err := Open(ctx, url, ManagerSet); !errors.Is(err, ErrUnsupportedGeneration) {
+			if err == nil {
+				old.Close()
+			}
+			t.Fatalf("this release opened a split database: %v", err)
+		}
+		return records(t, reopened), startupDatabaseSnapshot(t, reopened).schema
+	}
+	rows, schema := run(true)
+	otherRows, otherSchema := run(false)
+	if !slices.Equal(rows, otherRows) || schema != otherSchema {
+		t.Fatalf("orders differ: same ledger=%t, same schema=%t", slices.Equal(rows, otherRows), schema == otherSchema)
+	}
+}
+
+func TestHealthClaimedWindowIsAMaximum(t *testing.T) {
+	for _, tc := range []struct{ window, want GenerationRange }{
+		{GenerationRange{1, 1}, GenerationRange{1, 3}},
+		{GenerationRange{1, 4}, GenerationRange{1, 4}},
+		{GenerationRange{4, 4}, GenerationRange{4, 4}},
+	} {
+		got := HealthAuthorityCompatibility(CompatibilityPolicy{Track: ManagerMigrationTrack(), Read: tc.window, Write: tc.window})
+		if got.Read != tc.want || got.Write != tc.want {
+			t.Errorf("window %+v became %+v and %+v, want %+v", tc.window, got.Read, got.Write, tc.want)
+		}
 	}
 }
 
