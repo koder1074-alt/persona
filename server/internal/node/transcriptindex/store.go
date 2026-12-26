@@ -5,6 +5,7 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/transcript/diskindex"
@@ -128,6 +129,9 @@ var defaultStores struct {
 // Default returns the process-wide store at dir with DefaultMaxBytes. The first
 // call opens it; later calls share it so concurrent reads reuse one LRU state.
 func Default(dir string) (*Store, error) {
+	if dir != "" {
+		dir = filepath.Clean(dir)
+	}
 	defaultStores.mu.Lock()
 	defer defaultStores.mu.Unlock()
 	if defaultStores.stores == nil {

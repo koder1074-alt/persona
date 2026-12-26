@@ -34,6 +34,9 @@ type AgyScreenErrorBook struct {
 }
 
 func (b *AgyScreenErrorBook) initLocked(cap int) {
+	if cap <= 0 {
+		cap = 1
+	}
 	if b.order == nil {
 		b.cap = cap
 		b.order = list.New()
@@ -97,7 +100,7 @@ func (b *AgyScreenErrorBook) Record(cacheKey string, inputSeq int, readErr bool,
 		return false
 	}
 	e.read = true
-	if !found || slices.ContainsFunc(e.steps, func(s agytranscript.AgyStep) bool { return s.Seq() == step.Seq() }) {
+	if !found || maxKept <= 0 || slices.ContainsFunc(e.steps, func(s agytranscript.AgyStep) bool { return s.Seq() == step.Seq() }) {
 		return false
 	}
 	e.steps = append(e.steps, step)
