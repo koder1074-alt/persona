@@ -10,6 +10,7 @@ export const MATH_FENCE: string = 'math';
 interface FenceInfo {
   readonly char: string;
   readonly length: number;
+  readonly baseIndent: number;
 }
 
 interface TableState {
@@ -28,31 +29,50 @@ export interface MathSpan {
   readonly tex: string;
 }
 
-function isIndentedCode(line: string): boolean {
-  return line.startsWith('    ') || line.startsWith('\t');
+function leadingSpaceCount(line: string): number {
+  let cols = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === ' ') cols++;
+    else if (ch === '\t') cols += 4 - (cols % 4);
+    else break;
+  }
+  return cols;
 }
 
-function stripFenceIndent(line: string): string | undefined {
-  if (isIndentedCode(line)) return undefined;
-  let i = 0;
-  while (i < 3 && i < line.length && line[i] === ' ') i++;
-  if (i < line.length && (line[i] === ' ' || line[i] === '\t')) return undefined;
-  return line.slice(i);
+function isIndentedCode(line: string, baseIndent: number = 0): boolean {
+  return leadingSpaceCount(line) >= baseIndent + 4;
 }
 
-function openingFence(line: string): FenceInfo | undefined {
-  const rest = stripFenceIndent(line);
+function stripFenceIndent(line: string, baseIndent: number): string | undefined {
+  const indent = leadingSpaceCount(line);
+  if (indent < baseIndent || indent > baseIndent + 3) return undefined;
+  return line.replace(/^[ \t]+/, '');
+}
+
+function listMarkerContentIndent(line: string, baseIndent: number): number | undefined {
+  const indent = leadingSpaceCount(line);
+  if (indent > baseIndent + 3) return undefined;
+  const rest = line.replace(/^[ \t]+/, '');
+  if (isThematicBreak(rest)) return undefined;
+  const match = /^([-+*]|\d{1,9}[.)])(?:([ \t]+)|$)/.exec(rest);
+  if (!match) return undefined;
+  return indent + match[1].length + (match[2] ? match[2].length : 1);
+}
+
+function openingFence(line: string, baseIndent: number): FenceInfo | undefined {
+  const rest = stripFenceIndent(line, baseIndent);
   if (rest === undefined) return undefined;
   const char = rest[0];
   if (char !== '`' && char !== '~') return undefined;
   let length = 1;
   while (rest[length] === char) length++;
   if (length < 3 || (char === '`' && rest.includes('`', length))) return undefined;
-  return { char, length };
+  return { char, length, baseIndent };
 }
 
 function closesFence(line: string, fence: FenceInfo): boolean {
-  const rest = stripFenceIndent(line);
+  const rest = stripFenceIndent(line, fence.baseIndent);
   if (rest === undefined) return false;
   let count = 0;
   while (count < rest.length && rest[count] === fence.char) count++;
@@ -85,26 +105,64 @@ function isThematicBreak(text: string): boolean {
   return /^(?:-[ \t]*){3,}$|^(?:\*[ \t]*){3,}$|^(?:_[ \t]*){3,}$/.test(text);
 }
 
+function findCodeSpanEnd(value: string, start: number, count: number): number {
+  let i = start + count;
+  while (i < value.length) {
+    if (value[i] === '`') {
+      let end = i + 1;
+      while (end < value.length && value[end] === '`') end++;
+      if (end - i === count) return i;
+      i = end;
+    } else {
+      i++;
+    }
+  }
+  return -1;
+}
+
+function endsWithEscapedPipe(value: string): boolean {
+  if (!value.endsWith('|')) return false;
+  let slashes = 0;
+  for (let i = value.length - 2; i >= 0 && value[i] === '\\'; i--) slashes++;
+  return slashes % 2 === 1;
+}
+
 function splitTableCells(row: string): string[] {
-  const trimmed = row.trim();
+  let value = row.trim();
+  if (value.startsWith('|')) value = value.slice(1);
+  if (value.endsWith('|') && !endsWithEscapedPipe(value)) value = value.slice(0, -1);
   const parts: string[] = [];
   let current = '';
-  let escaped = false;
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (ch === '|' && !escaped) {
+  let codeTicks = 0;
+  for (let i = 0; i < value.length;) {
+    const ch = value[i];
+    if (ch === '\\' && i + 1 < value.length && (codeTicks === 0 || value[i + 1] === '|')) {
+      current += ch + value[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let end = i + 1;
+      while (end < value.length && value[end] === '`') end++;
+      const count = end - i;
+      if (codeTicks === 0) {
+        if (findCodeSpanEnd(value, i, count) >= 0) codeTicks = count;
+      } else if (codeTicks === count) {
+        codeTicks = 0;
+      }
+      current += value.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '|' && codeTicks === 0) {
       parts.push(current);
       current = '';
     } else {
       current += ch;
     }
-    escaped = ch === '\\';
+    i++;
   }
   parts.push(current);
-  if (parts.length > 1 && trimmed.startsWith('|')) parts.shift();
-  if (parts.length > 1 && trimmed.endsWith('|') && (trimmed.length < 2 || trimmed[trimmed.length - 2] !== '\\')) {
-    parts.pop();
-  }
   return parts;
 }
 
@@ -140,7 +198,7 @@ function opensTable(trimmed: string, nextLine: string): TableState | undefined {
 
 function continuesTable(table: TableState, line: string, trimmed: string): boolean {
   const q = unquoteLine(trimmed);
-  if (q.depth !== table.depth || !q.rest) return false;
+  if (q.depth !== table.depth || !q.rest || !q.rest.includes('|')) return false;
   if (table.inItem && table.depth === 0 && !(line.startsWith(' ') || line.startsWith('\t'))) return false;
   if (isAtxHeading(q.rest) || isThematicBreak(q.rest) || stripListMarker(q.rest) !== undefined) return false;
   return true;
@@ -324,16 +382,34 @@ function rewriteInlineLine(line: string): string {
 function rewriteTableRow(line: string): string {
   let out = '';
   let cell = '';
-  let escaped = false;
-  for (let i = 0; i < line.length; i++) {
+  let codeTicks = 0;
+  for (let i = 0; i < line.length;) {
     const ch = line[i];
-    if (ch === '|' && !escaped) {
+    if (ch === '\\' && i + 1 < line.length && (codeTicks === 0 || line[i + 1] === '|')) {
+      cell += ch + line[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let end = i + 1;
+      while (end < line.length && line[end] === '`') end++;
+      const count = end - i;
+      if (codeTicks === 0) {
+        if (findCodeSpanEnd(line, i, count) >= 0) codeTicks = count;
+      } else if (codeTicks === count) {
+        codeTicks = 0;
+      }
+      cell += line.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '|' && codeTicks === 0) {
       out += rewriteInlineLine(cell) + '|';
       cell = '';
     } else {
       cell += ch;
     }
-    escaped = ch === '\\';
+    i++;
   }
   return out + rewriteInlineLine(cell);
 }
@@ -347,6 +423,7 @@ export function rewriteMathMarkdown(md: string): string {
   const out: string[] = [];
   let fence: FenceInfo | undefined = undefined;
   let table: TableState | undefined = undefined;
+  const listIndents: number[] = [];
   let blockEnd = '';
   let blockStart = 0;
 
@@ -363,18 +440,34 @@ export function rewriteMathMarkdown(md: string): string {
       continue;
     }
     if (fence) {
-      if (closesFence(line, fence)) fence = undefined;
-      out.push(line);
-      continue;
+      if (fence.baseIndent > 0 && trimmed.length > 0 && leadingSpaceCount(line) < fence.baseIndent) {
+        fence = undefined;
+      } else {
+        if (closesFence(line, fence)) fence = undefined;
+        out.push(line);
+        continue;
+      }
     }
-    const opened = openingFence(line);
+    if (trimmed.length > 0) {
+      const indent = leadingSpaceCount(line);
+      while (listIndents.length > 0 && indent < listIndents[listIndents.length - 1]) {
+        listIndents.pop();
+      }
+    }
+    const activeListIndent = listIndents.length > 0 ? listIndents[listIndents.length - 1] : 0;
+    const markerIndent = listMarkerContentIndent(line, activeListIndent);
+    if (markerIndent !== undefined) {
+      listIndents.push(markerIndent);
+    }
+    const baseIndent = listIndents.length > 0 ? listIndents[listIndents.length - 1] : 0;
+    const opened = openingFence(line, baseIndent);
     if (opened) {
       fence = opened;
       table = undefined;
       out.push(line);
       continue;
     }
-    if (isIndentedCode(line)) {
+    if (isIndentedCode(line, baseIndent)) {
       table = undefined;
       out.push(line);
       continue;
