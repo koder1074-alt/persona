@@ -5955,7 +5955,7 @@
   },
   {
     "name": "decisions_query",
-    "description": "channel auto|work|portrait|life|people|all project→work scope.personal→portrait tag=space:slug\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "query: 3-8 keywords for past rules, people, projects or shorthands not in context (retry once with other terms if empty). channel auto|work|portrait|life|people|all project→work scope.personal→portrait tag=space:slug\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -6007,6 +6007,9 @@
               "fact"
             ]
           }
+        },
+        "query": {
+          "type": "string"
         }
       },
       "additionalProperties": false

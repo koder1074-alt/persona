@@ -429,8 +429,17 @@ func recallItemAllowed(it wire.MemoryRecallItem, isOwnerPrivate bool) bool {
 	if dom == "health" || origin == "health" {
 		return false
 	}
+	for _, raw := range it.Subjects {
+		subj := strings.ToLower(strings.TrimSpace(raw))
+		if subj == "track:health" {
+			return false
+		}
+		if !isOwnerPrivate && (subj == "track:life" || subj == "track:portrait") {
+			return false
+		}
+	}
 	if !isOwnerPrivate {
-		if isLifeOrPersonalTag(dom) || isLifeOrPersonalTag(origin) {
+		if isLifeOrPersonalTag(dom) || isLifeOrPersonalTag(origin) || origin == "private" {
 			return false
 		}
 		if strings.Contains(strings.ToLower(string(it.SubKind)), "private") {

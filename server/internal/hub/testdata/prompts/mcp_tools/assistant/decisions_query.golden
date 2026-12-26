@@ -1,6 +1,6 @@
 {
   "name": "decisions_query",
-  "description": "channel auto|work|portrait|life|people|all project→work scope.personal→portrait tag=space:slug",
+  "description": "query: 3-8 keywords for past rules, people, projects or shorthands not in context (retry once with other terms if empty). channel auto|work|portrait|life|people|all project→work scope.personal→portrait tag=space:slug",
   "input_schema": {
     "type": "object",
     "properties": {
@@ -52,6 +52,9 @@
             "fact"
           ]
         }
+      },
+      "query": {
+        "type": "string"
       }
     },
     "additionalProperties": false

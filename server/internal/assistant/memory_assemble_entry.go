@@ -44,22 +44,7 @@ func (s *Service) memoryEntryUses(ctx context.Context, entries []proto.Assistant
 		floors[space] = floor{cats, ok}
 		return floors[space]
 	}
-	var sessions, untagged []string
-	seen, seenUntagged := map[string]bool{}, map[string]bool{}
-	for _, e := range entries {
-		sid := e.Source.Session
-		if sid == "" {
-			continue
-		}
-		if !seen[sid] {
-			seen[sid] = true
-			sessions = append(sessions, sid)
-		}
-		if len(e.Category) == 0 && !seenUntagged[sid] {
-			seenUntagged[sid] = true
-			untagged = append(untagged, sid)
-		}
-	}
+	sessions, untagged := memoryapp.EntrySessions(entries)
 	var spaces map[string]spaceTold
 	if len(sessions) > 0 {
 		spaces = s.conversationSpaces(ctx, sessions)

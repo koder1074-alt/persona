@@ -52,6 +52,7 @@ const (
 // Stable transport validation errors re-exported by extmgr so callers match
 // with errors.Is without inspecting message text.
 var (
+	ErrMethodUnknown    = errors.New("unknown_method")
 	ErrResponseTooLarge = errors.New("response_too_large")
 	ErrResponseInvalid  = errors.New("response_invalid")
 	ErrRequestInvalid   = errors.New("request_invalid")
@@ -186,6 +187,31 @@ func ValidateRecallParams(params wire.MemoryRecallParams) error {
 		return fmt.Errorf("%w: max_bytes must be between %d and %d", ErrRequestInvalid, RecallMinMaxBytes, RecallMaxMaxBytes)
 	}
 	return nil
+}
+
+// ValidateLedgerFeedbackParams checks ledger_feedback batch bounds before any extension RPC.
+func ValidateLedgerFeedbackParams(params wire.MemoryLedgerFeedbackParams) error {
+	if len(params.BatchID) < 8 || len(params.BatchID) > 128 {
+		return fmt.Errorf("%w: batch_id must be 8 to 128 bytes", ErrRequestInvalid)
+	}
+	if len(params.Events) == 0 || len(params.Events) > FeedbackEventsMost {
+		return fmt.Errorf("%w: events must contain 1 to %d items", ErrRequestInvalid, FeedbackEventsMost)
+	}
+	return nil
+}
+
+// WrapCallError classifies raw memory method transport errors into stable sentinels.
+func WrapCallError(ctxErr, callCtxErr, err error, isUnknown bool, extension string, timeout time.Duration) error {
+	switch {
+	case isUnknown:
+		return fmt.Errorf("%w: %s: %v", ErrMethodUnknown, extension, err)
+	case errors.Is(ctxErr, context.DeadlineExceeded), errors.Is(callCtxErr, context.DeadlineExceeded):
+		return fmt.Errorf("memory method timeout after %s: %w", timeout, context.DeadlineExceeded)
+	case ctxErr != nil:
+		return fmt.Errorf("memory method canceled: %w", ctxErr)
+	default:
+		return fmt.Errorf("memory method call: %w", err)
+	}
 }
 
 // DecodeObject strictly decodes a single JSON object and rejects trailing data.
