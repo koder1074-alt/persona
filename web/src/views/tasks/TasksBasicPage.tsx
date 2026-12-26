@@ -6,6 +6,7 @@ import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useStat
 import { useTasksSlotSurface } from "../../core/tasks-slot-surface";
 import { formatDate, t } from "../../i18n";
 import { credentialOwner, errorText, subscribeCredentialOwner } from "../../lib/api";
+import { currentCountsHub, todosNeedsYouCount } from "../../lib/counts-view";
 import { ago } from "../../lib/format";
 import { defaultManager, useChosenManager, useShownManager } from "../../lib/manager-choice";
 import { multiManager, useRoster } from "../../lib/managers";
@@ -429,6 +430,10 @@ export function TasksBasicPage({ selectedId, manager: routeManager, standalone, 
 
   const tasks = useMemo(() => cachedList?.tasks ?? [], [cachedList]);
   const counts = cachedList?.counts ?? getCachedTaskCounts(listManager) ?? { open: 0, closed: 0, needs_you: 0 };
+  // Filter totals cover every page. Only the color follows the current attention count.
+  const attention = useStore((s) => s.readOnlySession ? undefined : todosNeedsYouCount(s.countsViews, currentCountsHub(), s.features, roster, listManager));
+  const hasCurrentRequest = attention !== undefined ? attention > 0 :
+    tasks.some((task) => !task.quiet && parseCoreTaskPhase(task.phase) === "needs_you" && !recheckDecision(task));
   const visible = useMemo(() => filterTaskSummaries(tasks, filter, localWords), [tasks, filter, localWords]);
   const canLoadMore = useMemo(
     () =>
@@ -730,7 +735,7 @@ export function TasksBasicPage({ selectedId, manager: routeManager, standalone, 
                           label={item.label}
                           count={item.count}
                           selected={selected}
-                          highlight={item.id === "needs_you" && !tasks.some(recheckDecision)}
+                          highlight={item.id === "needs_you" && hasCurrentRequest}
                         />
                       </button>
                     );
