@@ -1262,6 +1262,43 @@ function limitRewindIdsWithFlag(
   return { ids: new Set(list.slice(list.length - limit)), truncated: true };
 }
 
+/** Drop every id retracted by the merged removed-item/removed-turn evidence. Returns the original set reference
+ *  when nothing overlaps so unchanged streaming ticks stay zero-copy. */
+function filterRemovedTurnIds(
+  ids: ReadonlySet<string> | undefined,
+  removedItemIds: ReadonlySet<string> | undefined,
+  removedTurnIds: ReadonlySet<string> | undefined,
+): ReadonlySet<string> | undefined {
+  if (!ids) return undefined;
+  let overlap = false;
+  for (const id of ids) {
+    if (removedItemIds?.has(id) || removedTurnIds?.has(id)) {
+      overlap = true;
+      break;
+    }
+  }
+  if (!overlap) return ids;
+  const next = new Set<string>();
+  for (const id of ids) {
+    if (!removedItemIds?.has(id) && !removedTurnIds?.has(id)) next.add(id);
+  }
+  return next;
+}
+
+function addSurvivingItemIdentities(
+  items: Iterable<RewindTranscriptItem>,
+  target: Set<string>,
+  removedItemIds: ReadonlySet<string> | undefined,
+  removedTurnIds: ReadonlySet<string> | undefined,
+): void {
+  for (const item of items) {
+    const id = nonEmptyId(item.id);
+    if (id !== null && !removedItemIds?.has(id) && !removedTurnIds?.has(id)) target.add(id);
+    const turnId = nonEmptyId(item.turn_id);
+    if (turnId !== null && !removedItemIds?.has(turnId) && !removedTurnIds?.has(turnId)) target.add(turnId);
+  }
+}
+
 /** Bound the turn-proof set, keeping turn identities referenced by active/deferred cards first. */
 function capTurnProofIds(
   ids: ReadonlySet<string> | undefined,
@@ -1319,7 +1356,11 @@ function boundBranchRewind(
   const removedItems = limitRewindIdsWithFlag(rewind.removedItemIds, rewind.removedItemIdsTruncated, limit);
   const removedTurns = limitRewindIdsWithFlag(rewind.removedTurnIds, rewind.removedTurnIdsTruncated, limit);
   const retiredCards = limitRewindIdsWithFlag(rewind.retiredCardIds, rewind.retiredCardIdsTruncated, limit);
-  const survivingTurnIds = capTurnProofIds(rewind.survivingTurnIds, priorityTurnIds ?? EMPTY_ANCHOR_IDS, limit);
+  const survivingTurnIds = capTurnProofIds(
+    filterRemovedTurnIds(rewind.survivingTurnIds, removedItems.ids, removedTurns.ids),
+    priorityTurnIds ?? EMPTY_ANCHOR_IDS,
+    limit,
+  );
   const changed = visibleItemIds !== rewind.visibleItemIds
     || anchorCausalSeqs !== rewind.anchorCausalSeqs
     || removedItems.ids !== rewind.removedItemIds
@@ -1381,13 +1422,6 @@ function collectProtectedTurnIds(conversation: string, deferred?: Map<string, Fe
 
 type RewindTranscriptItem = Pick<Item, "id" | "seq" | "causal_seq" | "turn_id">;
 
-function addItemTurnIdentities(item: RewindTranscriptItem, target: Set<string>): void {
-  const id = nonEmptyId(item.id);
-  if (id !== null) target.add(id);
-  const turnId = nonEmptyId(item.turn_id);
-  if (turnId !== null) target.add(turnId);
-}
-
 function rewindTranscriptSeq(item: Pick<Item, "seq" | "causal_seq">): number {
   const transcriptSeq = typeof item.seq === "number" && Number.isFinite(item.seq) && item.seq > 0
     ? item.seq
@@ -1440,12 +1474,9 @@ function mergeBranchRewind(previous: FeedBranchRewind | undefined, next: FeedBra
   const removedItemIds = new Set([...(previous?.removedItemIds ?? []), ...(next.removedItemIds ?? [])]);
   const removedTurnIds = new Set([...(previous?.removedTurnIds ?? []), ...(next.removedTurnIds ?? [])]);
   const retiredCardIds = new Set([...(previous?.retiredCardIds ?? []), ...(next.retiredCardIds ?? [])]);
-  let survivingTurnIds: ReadonlySet<string> | undefined;
-  if (next.survivingTurnIds && previous?.survivingTurnIds) {
-    survivingTurnIds = new Set([...previous.survivingTurnIds, ...next.survivingTurnIds]);
-  } else {
-    survivingTurnIds = next.survivingTurnIds ?? previous?.survivingTurnIds;
-  }
+  // A new rewrite never carries the previous rewrite's surviving-turn proof forward: rebuild it strictly from the
+  // incoming post-rewrite proof and drop every id retracted by the complete merged evidence before bounding.
+  const survivingTurnIds = filterRemovedTurnIds(next.survivingTurnIds, removedItemIds, removedTurnIds);
   const merged: FeedBranchRewind = {
     ...next,
     anchorCausalSeqs: next.anchorCausalSeqs ?? previous?.anchorCausalSeqs,
@@ -1599,24 +1630,14 @@ function protectedDeferredAnchors(deferred: Map<string, FeedItem> | undefined, l
   return protectedAnchors;
 }
 
-function collectSurvivingTurnProof(
-  current: FeedBranchRewind,
-  items: readonly RewindTranscriptItem[],
-  conversation: string,
-  deferred: Map<string, FeedItem> | undefined,
-): ReadonlySet<string> | undefined {
-  if (!hasTruncatedRetractionEvidence(current)) return current.survivingTurnIds;
-  const proof = new Set(current.survivingTurnIds ?? []);
-  for (const item of items) addItemTurnIdentities(item, proof);
-  return capTurnProofIds(proof, collectProtectedTurnIds(conversation, deferred));
-}
-
 /** Extend a stored branch rewind with transcript items loaded after the rewrite (older pages when scrolling up, or
- *  newer pages of a live turn), so deferred cards anchored to them promote into the active feed and timeline. Unknown
+ *  newer pages of a live turn), so deferred cards anchored to them promote into the active feed and timeline. This is
+ *  the non-destructive reconciliation path: no new retraction is introduced, so newly observed surviving turn ids are
+ *  unioned into `survivingTurnIds` while every id in `removedTurnIds`/`removedItemIds` is still excluded. Unknown
  *  anchors are never discarded solely because earlier history has finished loading: a forward card may arrive before
  *  its transcript item does. Unchanged and tail-appended snapshots use an identity/boundary-checked incremental path so
  *  streaming ticks stay proportional to the delta plus the bounded window instead of rescanning all loaded history. */
-export function extendFeedBranchRewindTranscript(
+export function reconcileFeedBranchRewind(
   conversation: string,
   items: readonly RewindTranscriptItem[],
   earlierHistoryPending: boolean,
@@ -1769,13 +1790,28 @@ export function extendFeedBranchRewindTranscript(
     anchorsChanged = true;
   }
   let nextSurvivingTurnIds = current.survivingTurnIds;
-  if (hasTruncatedRetractionEvidence(current)) {
-    if (fastHandled) {
-      const proof = new Set(current.survivingTurnIds ?? []);
-      for (const item of fastItems) addItemTurnIdentities(item, proof);
-      nextSurvivingTurnIds = capTurnProofIds(proof, collectProtectedTurnIds(conversation, deferred), limit);
+  {
+    const existing = filterRemovedTurnIds(current.survivingTurnIds, current.removedItemIds, current.removedTurnIds);
+    const proof = new Set<string>();
+    if (fastHandled && prefixDelta !== undefined) {
+      // Older page prepended: keep older delta identities ahead of the newer existing proof so the bound evicts
+      // oldest transcript identities first, matching a full snapshot scan.
+      addSurvivingItemIdentities(fastItems, proof, current.removedItemIds, current.removedTurnIds);
+      for (const id of existing ?? []) proof.add(id);
+    } else if (fastHandled) {
+      for (const id of existing ?? []) proof.add(id);
+      addSurvivingItemIdentities(fastItems, proof, current.removedItemIds, current.removedTurnIds);
     } else {
-      nextSurvivingTurnIds = collectSurvivingTurnProof(current, items, conversation, deferred);
+      // Full snapshot scan: insert transcript identities in snapshot order first so existing ids already present keep
+      // their transcript position and any previously proven non-snapshot ids stay behind newer snapshot identities.
+      addSurvivingItemIdentities(items, proof, current.removedItemIds, current.removedTurnIds);
+      for (const id of existing ?? []) proof.add(id);
+    }
+    const capped = capTurnProofIds(proof, collectProtectedTurnIds(conversation, deferred), limit);
+    if (capped !== undefined && (capped.size > 0 || current.survivingTurnIds !== undefined)) {
+      nextSurvivingTurnIds = capped;
+    } else {
+      nextSurvivingTurnIds = undefined;
     }
     if (sameIdSet(nextSurvivingTurnIds, current.survivingTurnIds)) nextSurvivingTurnIds = current.survivingTurnIds;
   }
@@ -1830,7 +1866,7 @@ export function extendFeedBranchRewindTranscript(
     else delete next.retiredCardIdsTruncated;
     if (retired.truncated && next.survivingTurnIds === undefined) {
       const proof = new Set<string>();
-      for (const item of items) addItemTurnIdentities(item, proof);
+      addSurvivingItemIdentities(items, proof, next.removedItemIds, next.removedTurnIds);
       next.survivingTurnIds = capTurnProofIds(proof, priorityTurnIds, limit);
     }
   }
@@ -1841,6 +1877,9 @@ export function extendFeedBranchRewindTranscript(
   }
   return next;
 }
+
+/** Backward-compatible name for the non-destructive reconciliation path (`reconcileFeedBranchRewind`). */
+export const extendFeedBranchRewindTranscript = reconcileFeedBranchRewind;
 
 /** Forget a conversation's stored branch-rewind filter and deferred buffer when a clear boundary supersedes prior
  *  rewrites or a conversation resets. */
@@ -1920,9 +1959,14 @@ export function applyFeedBranchRewind(conversation: string, rewind: FeedBranchRe
   collectCardTurnIds(deferredWithoutReplaced, priorityTurnIds);
   collectCardTurnIds(replacement, priorityTurnIds);
   if (willTruncate) {
-    const proof = new Set(context.survivingTurnIds ?? []);
+    const proof = new Set<string>();
+    for (const id of context.survivingTurnIds ?? []) {
+      if (!context.removedItemIds?.has(id) && !context.removedTurnIds?.has(id)) proof.add(id);
+    }
     if (context.visibleItemIds) {
-      for (const id of context.visibleItemIds) proof.add(id);
+      for (const id of context.visibleItemIds) {
+        if (!context.removedItemIds?.has(id) && !context.removedTurnIds?.has(id)) proof.add(id);
+      }
     }
     context = { ...context, survivingTurnIds: proof };
   }

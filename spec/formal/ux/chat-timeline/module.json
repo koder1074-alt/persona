@@ -16,7 +16,8 @@
     "TypeOK",
     "NoRetractedResurrection",
     "RewindDeferredConverges",
-    "IndependentRewriteCoordinates"
+    "IndependentRewriteCoordinates",
+    "NoChainedStaleProofResurrection"
   ],
   "required_actions": [
     "Disconnect",
@@ -37,6 +38,7 @@
     "SettleFallback",
     "ClearFloor",
     "BranchRewind",
+    "ChainedBranchRewind",
     "OverflowRetraction",
     "RenderTimeline",
     "EnterBeforeClear",
@@ -342,6 +344,17 @@
         "visibleItems": [],
         "rendered": []
       }
+    },
+    {
+      "name": "ChainedRewriteProofInvalidated",
+      "cfg": "cfg/probe_ChainedRewriteProofInvalidated.cfg",
+      "invariant": "ProbeChainedRewriteProofInvalidated",
+      "target": {
+        "rewritten": true,
+        "chainedRewind": true,
+        "survivingProof": false,
+        "turnCardVerdict": "deferred"
+      }
     }
   ],
   "ablation": {
@@ -409,6 +422,12 @@
       "old": "  IF truncated THEN recv ELSE recv \\cup {\"f2\"}",
       "new": "  IF truncated THEN recv \\cup {\"f2\"} ELSE recv",
       "target": "NoRetractedResurrection"
+    },
+    {
+      "id": "M11_chained_proof_carried_forward",
+      "old": "  /\\ survivingProof' = FALSE",
+      "new": "  /\\ survivingProof' = survivingProof",
+      "target": "NoChainedStaleProofResurrection"
     }
   ],
   "workers": 1,

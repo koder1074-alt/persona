@@ -59,6 +59,7 @@ const ADDITIONAL_REQUIRED_CASES = [
   "branch_rewind_leave_before_clear_reconciles_deferred",
   "branch_rewind_leading_slice_trim_bounded_anchor_window",
   "branch_rewind_truncated_retraction_turns_fail_closed",
+  "branch_rewind_chained_stale_surviving_proof_fails_closed",
 ] as const;
 
 const ALL_REQUIRED_CASES = [...REQUIRED_CASES, ...ADDITIONAL_REQUIRED_CASES] as const;
@@ -149,7 +150,7 @@ function collectContractMismatches(testCase: ContractCase): string[] {
 }
 
 describe("U7 chat timeline contract vectors", () => {
-  it("loads exactly the 19 required scenarios from the shared contract document", () => {
+  it("loads exactly the 20 required scenarios from the shared contract document", () => {
     expect(casesDocument.version).toBe(1);
     expect(casesDocument.cases).toHaveLength(ALL_REQUIRED_CASES.length);
     const names = casesDocument.cases.map((entry) => entry.name);
@@ -226,6 +227,13 @@ describe("U7 chat timeline contract vectors", () => {
     const tamperedTruncatedHeld = JSON.parse(JSON.stringify(truncatedCase)) as ContractCase;
     tamperedTruncatedHeld.expected.held_after_after_stale_pending = ["c-alive"];
     expect(collectContractMismatches(tamperedTruncatedHeld).length).toBeGreaterThan(0);
+    const chainedCase = casesDocument.cases.find((entry) => entry.name === "branch_rewind_chained_stale_surviving_proof_fails_closed")!;
+    const tamperedChainedDeferred = JSON.parse(JSON.stringify(chainedCase)) as ContractCase;
+    tamperedChainedDeferred.expected.deferred_after_after_stale_pending = [];
+    expect(collectContractMismatches(tamperedChainedDeferred).length).toBeGreaterThan(0);
+    const tamperedChainedHeld = JSON.parse(JSON.stringify(chainedCase)) as ContractCase;
+    tamperedChainedHeld.expected.held_after_after_older_page = ["c-older", "c-stale-turn", "c-survivor"];
+    expect(collectContractMismatches(tamperedChainedHeld).length).toBeGreaterThan(0);
 
     const rewind: U7RewindContext = {
       toTurn: 1,

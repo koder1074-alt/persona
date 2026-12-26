@@ -475,7 +475,10 @@ export function u7BoundRewind(
   const removedItems = limitFlagged(context.removedItemIds, context.removedItemIdsTruncated);
   const removedTurns = limitFlagged(context.removedTurnIds, context.removedTurnIdsTruncated);
   const retiredCards = limitFlagged(context.retiredCardIds, context.retiredCardIdsTruncated);
-  let survivingTurnIds = new Set(context.survivingTurnIds ?? []);
+  let survivingTurnIds = new Set<string>();
+  for (const turnId of context.survivingTurnIds ?? []) {
+    if (!context.removedItemIds.has(turnId) && !context.removedTurnIds.has(turnId)) survivingTurnIds.add(turnId);
+  }
   if (survivingTurnIds.size > limit) {
     const priority = priorityTurnIds ?? new Set<string>();
     const bounded = new Set<string>();
@@ -642,11 +645,16 @@ export function u7ExtendRewindWindow(state: U7State, earlierHistoryPending?: boo
     ? (oldOrder.length ? oldOrder : nextOrder)
     : nextOrder;
   const pending = earlierHistoryPending === undefined ? context.earlierHistoryPending : Boolean(earlierHistoryPending);
-  const survivingTurnIds = new Set(context.survivingTurnIds ?? []);
+  const survivingTurnIds = new Set<string>();
+  for (const turnId of context.survivingTurnIds ?? []) {
+    if (!context.removedItemIds.has(turnId) && !context.removedTurnIds.has(turnId)) survivingTurnIds.add(turnId);
+  }
   for (const item of snapshot) {
-    survivingTurnIds.add(item.id);
+    if (!context.removedItemIds.has(item.id) && !context.removedTurnIds.has(item.id)) survivingTurnIds.add(item.id);
     const turnId = u7NonEmptyString(item.turn_id);
-    if (turnId !== null) survivingTurnIds.add(turnId);
+    if (turnId !== null && !context.removedItemIds.has(turnId) && !context.removedTurnIds.has(turnId)) {
+      survivingTurnIds.add(turnId);
+    }
   }
   const nextRaw: U7RewindContext = {
     toTurn: context.toTurn,
@@ -1002,11 +1010,13 @@ export function applyU7Event(state: U7State, event: U7Event, where: string = eve
       if (visibleIds.length > state.anchorLimit) visibleIds = visibleIds.slice(visibleIds.length - state.anchorLimit);
       const minSeqs = postSnapshot.map((item) => u7ItemCausalSeq(item)).filter((seq) => seq > 0);
       const visibleMin = minSeqs.length ? Math.min(...minSeqs) : previous?.visibleTranscriptMinSeq;
-      const survivingTurnIds = new Set(previous?.survivingTurnIds ?? []);
+      const survivingTurnIds = new Set<string>();
       for (const item of postSnapshot) {
-        survivingTurnIds.add(item.id);
+        if (!allRemovedTurnIds.has(item.id) && !removedItemIds.has(item.id)) survivingTurnIds.add(item.id);
         const turnId = u7NonEmptyString(item.turn_id);
-        if (turnId !== null) survivingTurnIds.add(turnId);
+        if (turnId !== null && !allRemovedTurnIds.has(turnId) && !removedItemIds.has(turnId)) {
+          survivingTurnIds.add(turnId);
+        }
       }
       const rawContext: U7RewindContext = {
         toTurn,
@@ -1073,7 +1083,9 @@ export function applyU7Event(state: U7State, event: U7Event, where: string = eve
       };
       if (u7RetractionEvidenceIncomplete(fullContext, state.anchorLimit)) {
         const proof = new Set(fullContext.survivingTurnIds ?? []);
-        for (const id of fullContext.visibleItemIds) proof.add(id);
+        for (const id of fullContext.visibleItemIds) {
+          if (!fullContext.removedItemIds.has(id) && !fullContext.removedTurnIds.has(id)) proof.add(id);
+        }
         fullContext.survivingTurnIds = proof;
       }
       const priority = new Set<string>();
@@ -1478,8 +1490,14 @@ export function u7CheckInvariants(
       ["removed_item_ids", rewind.removedItemIds],
       ["removed_turn_ids", rewind.removedTurnIds],
       ["retired_card_ids", rewind.retiredCardIds],
+      ["surviving_turn_ids", rewind.survivingTurnIds ?? new Set<string>()],
     ] as const) {
       if (values.size > limit) errors.push(`rewind ${label} ${values.size} exceeds bound ${limit}`);
+    }
+    for (const id of rewind.survivingTurnIds ?? []) {
+      if (rewind.removedItemIds.has(id) || rewind.removedTurnIds.has(id)) {
+        errors.push(`rewind surviving_turn_ids contains removed id ${id}`);
+      }
     }
     for (const cardId of rewind.retiredCardIds) {
       if (state.received.has(cardId) || state.deferred.has(cardId)) {

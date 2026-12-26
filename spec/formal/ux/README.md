@@ -36,7 +36,8 @@ client adoption remains in Wave 5 PR 2-6.
 - `spec/formal/ux/chat-timeline/ChatTimelineU7.tla` - bounded dual-stream chat timeline: causal
   anchors, bidirectional clock skew, out-of-order WebSocket delivery, reconnect catch-up, history
   pagination, optimistic send and echo, settled fallback, clear floor, branch rewind with
-  unknown-anchor defer/promote and scope/before-clear reconciliation, bounded-retraction truncation
+  unknown-anchor defer/promote and scope/before-clear reconciliation, chained-rewrite surviving-proof
+  invalidation, bounded-retraction truncation
   with fail-closed non-resurrection of unproven/retracted turn-only cards, and the single ordering key. The key is lexicographic: causal entries use `(causal_seq, role_rank, time_bucket,
   time_value_ns, id)` and legacy/ablation entries use `(time_bucket, time_value_ns, id)`, with
   `time_value_ns` on one nanosecond scale (`NsPerMs = 1_000_000`, max `5_000_000` ns) and
@@ -49,7 +50,7 @@ client adoption remains in Wave 5 PR 2-6.
   the exported TLC graph. Wave 5 PR 2 adds the server-side real-code Go emitter
   (`server/internal/assistant/feedwindow/formal_trace_test.go`); client emitters follow in Wave 5 PR 3-6.
 - `spec/fixtures/chat-timeline/` - shared cross-client contract fixtures (`README.md`, `schema.json`,
-  `cases.json`, 19 scenarios) and `scripts/test/test_chat_timeline_fixtures.py`.
+  `cases.json`, 20 scenarios) and `scripts/test/test_chat_timeline_fixtures.py`.
 - `spec/formal/ux/needs-you/NeedsYouU8.tla` - bounded needs-you lifecycle and cross-surface count policy:
   two requests, partitioned scope surfaces (`mainTray`/`mainBadge`/`d1Tree`) and a non-additive pipeline
   dock, parent-child rollup, visibility and listing policy (`listed` vs `listed_not_counted` across muted,
@@ -152,7 +153,8 @@ items (`u1` turn 1, `u2` turn 2 through the optimistic echo path), one assistant
 optimistic bubble (`opt`), clock skew in `{-1, 0, +1}`, inbox/missed/received feed sets,
 inbox/missed/visible item sets, resolved/settled card sets, a clear floor in `{0, 2}`, optimistic,
 accepted, rewritten, scope-paused (`scopePaused`, before-clear/pending reconciliation) and
-bounded-retraction-truncated (`retractionTruncated`) flags, and the rendered projection.
+bounded-retraction-truncated (`retractionTruncated`) flags, the chained-rewrite proof variables
+(`chainedRewind`, `survivingProof`, `turnCardVerdict`), and the rendered projection.
 `CausalAware = TRUE` models the U7 causal-aware client; `CausalAware = FALSE` is the wall-clock-only
 ablation.
 
@@ -166,19 +168,21 @@ ablation.
 | `NoRetractedResurrection` | After `rewritten`, retracted `f2` is absent from received/resolved/settled/inbox/missed/rendered state, including a stale unproven-card replay after `retractionTruncated` |
 | `RewindDeferredConverges` | After `rewritten` with `scopePaused` false and `u1` visible, deferred `f1` is never left received-unresolved |
 | `IndependentRewriteCoordinates` | With `rewritten` and `floor = 0`, `f1` stays in received state, so rewind never drops it by comparing feed `causal_seq` 50 with transcript `to_turn` 1 |
-| `TypeOK` | Bounded domains, rendered projection consistency, no Epoch 0 time, disjoint resolved/settled and boolean `scopePaused`/`retractionTruncated` |
+| `NoChainedStaleProofResurrection` | After `chainedRewind`, the previously proven surviving turn is absent from the rebuilt proof (`~survivingProof`) and the delayed pre-rewrite turn-only card is never kept (`turnCardVerdict /= "kept"`) |
+| `TypeOK` | Bounded domains, rendered projection consistency, no Epoch 0 time, disjoint resolved/settled, boolean `scopePaused`/`retractionTruncated`/`chainedRewind`/`survivingProof` and bounded `turnCardVerdict` |
 
 ### Probes, ablation and mutants
 
 Gate 2 probes cover the held, resolved, settled, paginated, optimistic, echoed, out-of-order,
-reconnect catch-up, clear-floor, branch-rewind, deferred-promotion, paused-scope and
-truncated-retraction fail-closed states: `FeedHeld` (BFS min 2), `UnanchoredHeld` (2),
+reconnect catch-up, clear-floor, branch-rewind, deferred-promotion, paused-scope, truncated-retraction
+fail-closed and chained-rewrite proof-invalidation states: `FeedHeld` (BFS min 2), `UnanchoredHeld` (2),
 `AnchorResolved` (5), `AssistantDelivered` (3), `SettledFallback` (6), `HistoryPrepended` (7),
 `PrependFeedPageReached` (3), `OptimisticShown` (2), `SendAccepted` (3), `EchoReconciled` (4),
 `OutOfOrderConverged` (5), `CatchUpFeedReached` (4), `CatchUpItemsReached` (4),
 `ClearFloorDropsOlder` (5), `BranchRewindReached` (4), `BranchRewindAtomic` (6),
-`DeferredOlderPromoted` (5), `RewindScopePaused` (6) and `TruncatedRetractionFailsClosed` (5). The full
-graph is 40146 states / 246225 edges / 3 initial states.
+`DeferredOlderPromoted` (5), `RewindScopePaused` (6), `TruncatedRetractionFailsClosed` (5) and
+`ChainedRewriteProofInvalidated` (5). The full
+graph is 53514 states / 327873 edges / 3 initial states.
 
 Gate 3 automatically runs `cfg/ablate.cfg`, which sets `CausalAware = FALSE` (the deliberately buggy
 wall-clock-only ablation mode) and must violate `AllSafe`. `cfg/ablate_causal.cfg` and
@@ -187,7 +191,7 @@ automatically by the runner: run `java -jar "$TLA_JAR" -config cfg/ablate_causal
 ChatTimelineU7.tla` and `java -jar "$TLA_JAR" -config cfg/ablate_unanchored.cfg
 ChatTimelineU7.tla` from `spec/formal/ux/chat-timeline/`; they must exit 12 naming
 `NoCardBeforeCausalTurn` and `NoUnanchoredCardFlash`. The safe legacy-hub fallback
-(`hub.causal_fields = false`) is verified by the shared fixtures. Gate 4 runs ten single-line
+(`hub.causal_fields = false`) is verified by the shared fixtures. Gate 4 runs eleven single-line
 mutants, each killing exactly its directed invariant:
 
 | Mutant | Perturbation | Killed invariant |
@@ -202,6 +206,7 @@ mutants, each killing exactly its directed invariant:
 | `M8_drop_older_history_feed_coord` | `BranchRewind` drops `f1` when feed `causal_seq` 50 exceeds transcript `to_turn` 1 | `IndependentRewriteCoordinates` |
 | `M9_resurrect_retracted_tail` | `BranchRewind` leaves retracted `f2` in received state | `NoRetractedResurrection` |
 | `M10_truncated_fallback_keeps_unproven` | `ReplayFallback` defaults truncated unproven replay to `keep` (`recv \cup {"f2"}`) instead of dropping it | `NoRetractedResurrection` |
+| `M11_chained_proof_carried_forward` | `ChainedBranchRewind` keeps `survivingProof` instead of rebuilding it fresh (`survivingProof' = survivingProof`) | `NoChainedStaleProofResurrection` |
 
 ## NeedsYouU8
 

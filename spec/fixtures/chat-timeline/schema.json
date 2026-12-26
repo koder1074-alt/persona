@@ -10,7 +10,7 @@
     "version": { "const": 1 },
     "cases": {
       "type": "array",
-      "minItems": 19,
+      "minItems": 20,
       "items": { "$ref": "#/$defs/Case" }
     }
   },

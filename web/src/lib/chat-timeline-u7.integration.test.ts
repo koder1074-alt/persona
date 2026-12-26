@@ -26,6 +26,7 @@ import {
   loadEarlierFeed,
   loadFeed,
   receiveFeedItems,
+  reconcileFeedBranchRewind,
   setFeedClearBoundary,
   setFeedClearFloor,
   setFeedClearFloorSeq,
@@ -1818,5 +1819,161 @@ describe("U7 branch rewind retraction overflow and incremental fast path", () =>
     const fullPrefix = extendFeedBranchRewindTranscript(reference, prepended, true);
     expect(windowView(incrementalPrefix)).toEqual(windowView(fullPrefix));
     expect(incrementalPrefix?.visibleItemIds?.size).toBe(FEED_BRANCH_REWIND_ANCHOR_LIMIT);
+  });
+});
+
+describe("U7 chained rewind invalidates stale surviving-turn proof", () => {
+  const ts = (ms: number) => new Date(Date.UTC(2026, 11, 20, 10, 0, 0) + ms * 1000).toISOString();
+  const noticeItem = (
+    id: string,
+    conversation: string,
+    at: string,
+    text: string,
+    causal: Partial<Pick<FeedItem, "after_item_id" | "turn_id" | "causal_seq" | "causal_epoch">> = {},
+  ): FeedItem => ({
+    id,
+    conversation,
+    at,
+    kind: "notice",
+    body: { text },
+    ...causal,
+  });
+
+  afterEach(() => {
+    disconnect();
+    reset();
+  });
+
+  it("rebuilds surviving proof across a chained rewrite and re-proves older surviving turns through reconciliation", () => {
+    const conversation = "u7-rewind-chained-stale-proof";
+    const staleTurn = "turn-t";
+    const staleItem = "u-t";
+    const first = applyFeedBranchRewind(conversation, {
+      toTurn: 10,
+      anchorCausalSeqs: new Map([["u-t", 10]]),
+      visibleItemIds: new Set(["u-t"]),
+      survivingTurnIds: new Set(["u-t", staleTurn]),
+      removedItemIds: new Set(["u-tail"]),
+      removedTurnIds: new Set(["u-tail", "turn-tail"]),
+      earlierHistoryPending: true,
+      rewriteEpoch: 1,
+    });
+    expect(first.survivingTurnIds?.has(staleTurn)).toBe(true);
+    expect(first.survivingTurnIds?.has(staleItem)).toBe(true);
+
+    // Chained rewrite 2 retracts the previously proven turn plus >512 accumulated removals, evicting it from both
+    // bounded retraction sets. The new rewrite must neither carry the previous proof nor keep retracted identities
+    // that the caller also supplied in its post-rewrite proof.
+    const removedItemIds = new Set<string>([staleItem]);
+    const removedTurnIds = new Set<string>([staleTurn]);
+    for (let index = 0; index < FEED_BRANCH_REWIND_ANCHOR_LIMIT + 40; index++) {
+      const id = `rm-${String(index).padStart(3, "0")}`;
+      removedItemIds.add(id);
+      removedTurnIds.add(`turn-${id}`);
+    }
+    const second = applyFeedBranchRewind(conversation, {
+      toTurn: 2,
+      anchorCausalSeqs: new Map([["u-surv", 2]]),
+      visibleItemIds: new Set(["u-surv"]),
+      survivingTurnIds: new Set(["u-surv", "turn-surv", staleItem, staleTurn]),
+      removedItemIds,
+      removedTurnIds,
+      earlierHistoryPending: true,
+      rewriteEpoch: 2,
+    });
+    expect(second.removedItemIds?.size).toBe(FEED_BRANCH_REWIND_ANCHOR_LIMIT);
+    expect(second.removedTurnIds?.size).toBe(FEED_BRANCH_REWIND_ANCHOR_LIMIT);
+    expect(second.removedItemIdsTruncated).toBe(true);
+    expect(second.removedTurnIdsTruncated).toBe(true);
+    expect(second.removedItemIds?.has(staleItem)).toBe(false);
+    expect(second.removedTurnIds?.has(staleTurn)).toBe(false);
+    expect(second.survivingTurnIds?.has(staleTurn)).toBe(false);
+    expect(second.survivingTurnIds?.has(staleItem)).toBe(false);
+    expect(second.survivingTurnIds?.has("turn-surv")).toBe(true);
+    expect(second.survivingTurnIds?.has("u-surv")).toBe(true);
+
+    const staleCard = noticeItem("c-stale", conversation, ts(1), "Delayed pre-rewrite turn card", {
+      turn_id: staleTurn, causal_seq: 1, causal_epoch: 1,
+    });
+    const survivorCard = noticeItem("c-survivor", conversation, ts(2), "Surviving post-rewrite turn card", {
+      turn_id: "turn-surv", causal_seq: 2, causal_epoch: 1,
+    });
+    const olderCard = noticeItem("c-older", conversation, ts(3), "Older surviving turn card", {
+      turn_id: "turn-older", causal_seq: 3, causal_epoch: 1,
+    });
+    expect(feedCardBranchRewindVerdict(staleCard, second)).toBe("defer");
+    expect(feedCardBranchRewindVerdict(survivorCard, second)).toBe("keep");
+    expect(feedCardBranchRewindVerdict(olderCard, second)).toBe("defer");
+
+    receiveFeedItems([staleCard, survivorCard, olderCard]);
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["c-survivor"]);
+
+    const keptRemovedItemId = [...(second.removedItemIds ?? [])].sort().at(-1)!;
+    const keptRemovedTurnId = [...(second.removedTurnIds ?? [])].sort().at(-1)!;
+    const olderPage = [
+      causalItem({ id: "u-old", seq: 1, text: "Older page question", ts: ts(1), causal_seq: 1, turn_id: "turn-older" }),
+      causalItem({ id: "u-surv", seq: 2, text: "Surviving question", ts: ts(2), causal_seq: 2, turn_id: "turn-surv" }),
+      causalItem({
+        id: keptRemovedItemId, seq: 3, text: "Retracted id replay", ts: ts(3), causal_seq: 3, turn_id: keptRemovedTurnId,
+      }),
+    ];
+    const reconciled = reconcileFeedBranchRewind(conversation, olderPage, false);
+    expect(reconciled).toBeDefined();
+    expect(reconciled!.earlierHistoryPending).toBe(false);
+    expect(reconciled!.survivingTurnIds?.has("turn-older")).toBe(true);
+    expect(reconciled!.survivingTurnIds?.has("u-old")).toBe(true);
+    expect(reconciled!.survivingTurnIds?.has(staleTurn)).toBe(false);
+    expect(reconciled!.survivingTurnIds?.has(keptRemovedItemId)).toBe(false);
+    expect(reconciled!.survivingTurnIds?.has(keptRemovedTurnId)).toBe(false);
+    expect(reconciled!.survivingTurnIds?.size ?? 0).toBeLessThanOrEqual(FEED_BRANCH_REWIND_ANCHOR_LIMIT);
+    expect(feedCardBranchRewindVerdict(staleCard, reconciled!)).toBe("retire");
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["c-survivor", "c-older"]);
+    receiveFeedItems([staleCard]);
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["c-survivor", "c-older"]);
+    expect(reconcileFeedBranchRewind(conversation, olderPage, false)).toBe(reconciled);
+    clearFeedBranchRewind(conversation);
+
+    // A chained rewrite whose incoming removal evidence is already evicted beyond the bound still must not carry a
+    // previously proven turn forward when the post-rewrite proof omits it.
+    const evictedConversation = "u7-rewind-chained-evicted-proof";
+    const evictedTurn = "turn-e";
+    const evictedItem = "u-e";
+    const evictedFirst = applyFeedBranchRewind(evictedConversation, {
+      toTurn: 10,
+      anchorCausalSeqs: new Map([["u-e", 10]]),
+      visibleItemIds: new Set(["u-e"]),
+      survivingTurnIds: new Set(["u-e", evictedTurn]),
+      earlierHistoryPending: true,
+      rewriteEpoch: 1,
+    });
+    expect(evictedFirst.survivingTurnIds?.has(evictedTurn)).toBe(true);
+    const evictedRemovedItems = new Set<string>();
+    const evictedRemovedTurns = new Set<string>();
+    for (let index = 0; index < FEED_BRANCH_REWIND_ANCHOR_LIMIT + 40; index++) {
+      const id = `evicted-rm-${String(index).padStart(3, "0")}`;
+      evictedRemovedItems.add(id);
+      evictedRemovedTurns.add(`turn-${id}`);
+    }
+    const evictedSecond = applyFeedBranchRewind(evictedConversation, {
+      toTurn: 2,
+      anchorCausalSeqs: new Map([["u-e-surv", 2]]),
+      visibleItemIds: new Set(["u-e-surv"]),
+      survivingTurnIds: new Set(["u-e-surv", "turn-e-surv"]),
+      removedItemIds: evictedRemovedItems,
+      removedTurnIds: evictedRemovedTurns,
+      earlierHistoryPending: true,
+      rewriteEpoch: 2,
+    });
+    expect(evictedSecond.removedItemIdsTruncated).toBe(true);
+    expect(evictedSecond.removedTurnIdsTruncated).toBe(true);
+    expect(evictedSecond.survivingTurnIds?.has(evictedTurn)).toBe(false);
+    expect(evictedSecond.survivingTurnIds?.has(evictedItem)).toBe(false);
+    const evictedCard = noticeItem("c-evicted-stale", evictedConversation, ts(1), "Stale turn card", {
+      turn_id: evictedTurn, causal_seq: 1, causal_epoch: 1,
+    });
+    expect(feedCardBranchRewindVerdict(evictedCard, evictedSecond)).toBe("defer");
+    receiveFeedItems([evictedCard]);
+    expect(getFeedState().feeds[evictedConversation]?.some((item) => item.id === "c-evicted-stale") ?? false).toBe(false);
+    clearFeedBranchRewind(evictedConversation);
   });
 });

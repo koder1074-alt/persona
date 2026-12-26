@@ -8,8 +8,8 @@ held checkpoints, the single ordering key (effective causal sequence -> role ran
 time is Unknown, never Epoch/0), clear floor, deterministic settled fallback, branch rewind with three-state
 keep/defer/retire classification, deferred promotion, scope/before-clear reconciliation, fail-closed bounded
 retraction truncation, non-resurrection, the bounded anchor and retraction windows, optimistic echo reconciliation,
-legacy hub fallback and out-of-band surface separation. Every one of the 13 original required scenarios and the 6
-additional branch-rewind scenarios (19 total) must be present.
+legacy hub fallback and out-of-band surface separation. Every one of the 13 original required scenarios and the 7
+additional branch-rewind scenarios (20 total) must be present.
 
 Effective causal sequence (U7-PRECISION, one key per sort or clip): an item or optimistic bubble uses its positive
 integer causal_seq when present, otherwise its turn. A resolved card uses its visible anchor item's effective causal
@@ -58,6 +58,7 @@ ADDITIONAL_REQUIRED_CASES = (
     "branch_rewind_leave_before_clear_reconciles_deferred",
     "branch_rewind_leading_slice_trim_bounded_anchor_window",
     "branch_rewind_truncated_retraction_turns_fail_closed",
+    "branch_rewind_chained_stale_surviving_proof_fails_closed",
 )
 ALL_REQUIRED_CASES = ORIGINAL_REQUIRED_CASES + ADDITIONAL_REQUIRED_CASES
 SKEW_CASES = {"hub_behind_node_clock_skew", "node_behind_hub_clock_skew"}
@@ -252,6 +253,8 @@ class State:
 
     def _bound_rewind(self, context, proof_priority=None):
         limit = self.anchor_limit
+        original_removed_item_ids = set(context.get("removed_item_ids", ()))
+        original_removed_turn_ids = set(context.get("removed_turn_ids", ()))
         visible = list(context["visible_item_ids"])
         if len(visible) > limit:
             visible = visible[-limit:]
@@ -277,7 +280,10 @@ class State:
                 truncated = True
             context[key] = values
             context[key + "_truncated"] = truncated
-        proof = set(context.get("surviving_turn_ids", ()))
+        proof = {
+            turn_id for turn_id in context.get("surviving_turn_ids", ())
+            if turn_id not in original_removed_item_ids and turn_id not in original_removed_turn_ids
+        }
         if len(proof) > limit:
             if proof_priority is not None:
                 priority = {turn_id for turn_id in proof_priority if isinstance(turn_id, str) and turn_id}
@@ -357,11 +363,18 @@ class State:
         else:
             ordered = next_order
         pending = context["earlier_history_pending"] if earlier_history_pending is None else bool(earlier_history_pending)
-        proof = set(context.get("surviving_turn_ids", ()))
+        proof = {
+            turn_id for turn_id in context.get("surviving_turn_ids", ())
+            if turn_id not in context["removed_item_ids"] and turn_id not in context["removed_turn_ids"]
+        }
         for item in snapshot:
-            proof.add(item["id"])
+            item_id = item["id"]
+            if item_id not in context["removed_item_ids"] and item_id not in context["removed_turn_ids"]:
+                proof.add(item_id)
             turn_id = item.get("turn_id")
-            if isinstance(turn_id, str) and turn_id:
+            if (isinstance(turn_id, str) and turn_id
+                    and turn_id not in context["removed_item_ids"]
+                    and turn_id not in context["removed_turn_ids"]):
                 proof.add(turn_id)
         next_context = dict(context)
         next_context.update({
@@ -569,6 +582,12 @@ def check_state_invariants(state, rendered_ids, placed_after, errors, where):
             values = rewind.get(key, ())
             if len(values) > limit:
                 errors.append(f"{where}: rewind {key} {len(values)} exceeds bound {limit}")
+        stale_proof = sorted(
+            set(rewind.get("surviving_turn_ids", ()))
+            & (set(rewind["removed_item_ids"]) | set(rewind["removed_turn_ids"]))
+        )
+        if stale_proof:
+            errors.append(f"{where}: rewind surviving_turn_ids contains removed ids: {stale_proof}")
         retired = rewind["retired_card_ids"]
         resurrected = sorted(retired & (set(state.received) | set(state.deferred)))
         if resurrected:
@@ -847,11 +866,15 @@ def apply_event(state, event, errors, where):
         visible_min = min(min_seqs) if min_seqs else (
             previous_context.get("visible_transcript_min_seq") if previous_context else None
         )
-        surviving_turn_ids = set(previous_context.get("surviving_turn_ids", ())) if previous_context else set()
+        surviving_turn_ids = set()
         for item in post_snapshot:
-            surviving_turn_ids.add(item["id"])
+            item_id = item["id"]
+            if item_id not in removed_item_ids and item_id not in removed_turn_ids_all:
+                surviving_turn_ids.add(item_id)
             turn_id = item.get("turn_id")
-            if isinstance(turn_id, str) and turn_id:
+            if (isinstance(turn_id, str) and turn_id
+                    and turn_id not in removed_item_ids
+                    and turn_id not in removed_turn_ids_all):
                 surviving_turn_ids.add(turn_id)
         context = {
             "to_turn": to_turn,
@@ -911,7 +934,8 @@ def apply_event(state, event, errors, where):
         if state.retraction_evidence_incomplete(full_context):
             proof = set(full_context.get("surviving_turn_ids", ()))
             for item_id in full_context["visible_item_ids"]:
-                proof.add(item_id)
+                if item_id not in full_context["removed_item_ids"] and item_id not in full_context["removed_turn_ids"]:
+                    proof.add(item_id)
             full_context["surviving_turn_ids"] = proof
         context = dict(full_context)
         proof_priority = set()
@@ -1197,6 +1221,13 @@ class ChatTimelineFixtureTests(unittest.TestCase):
         tampered_stale = json.loads(json.dumps(truncated_case))
         tampered_stale["expected"]["held_after_after_stale_pending"] = ["c-alive"]
         self.assertTrue(self.collect_case_mismatches(tampered_stale))
+        chained_case = self.cases["branch_rewind_chained_stale_surviving_proof_fails_closed"]
+        tampered_chained_deferred = json.loads(json.dumps(chained_case))
+        tampered_chained_deferred["expected"]["deferred_after_after_stale_pending"] = []
+        self.assertTrue(self.collect_case_mismatches(tampered_chained_deferred))
+        tampered_chained_held = json.loads(json.dumps(chained_case))
+        tampered_chained_held["expected"]["held_after_after_older_page"] = ["c-older", "c-stale-turn", "c-survivor"]
+        self.assertTrue(self.collect_case_mismatches(tampered_chained_held))
         # The reference verdict never compares a card's independent feed causal_seq with transcript to_turn: a high
         # feed counter on an unknown older-history anchor defers instead of retiring.
         older_card = _card("c-feed-high", 999, "u1", 2000, 2)
