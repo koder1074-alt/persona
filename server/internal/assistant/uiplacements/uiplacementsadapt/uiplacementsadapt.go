@@ -30,6 +30,9 @@ type Record struct {
 	// legacy profile fold field. TimelineFold is an optional first-adoption input; nil keeps the historical default.
 	TimelineOnly bool
 	TimelineFold *bool
+	// BotsListed reports whether any computer currently lists a bot's chat, activating Android's
+	// non-stored default visibility for core/agents.directory-bots when the user has not chosen Show or Hide.
+	BotsListed bool
 }
 
 // Initialize takes the initial baseline supplied by the owner when the row is absent. Call from the owner's

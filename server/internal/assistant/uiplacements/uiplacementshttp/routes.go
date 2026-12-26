@@ -49,9 +49,10 @@ type handler struct {
 	backgroundActivity *BackgroundActivityBridge
 	// released supplies the frozen released behavior for ?resolved=<host> reads (provided by catalog task C).
 	// When nil, ?resolved=<host> stays rejected and ui_placements_resolved_v1 is not active.
-	released  uiplacementsadapt.ReleasedSource
-	bots      BotsListed // the default of Android's Bots section (bots_default.go)
-	usagePool func(context.Context) context.Context
+	released    uiplacementsadapt.ReleasedSource
+	planCatalog PlanCatalogSource
+	bots        BotsListed // the default of Android's Bots section (bots_default.go)
+	usagePool   func(context.Context) context.Context
 }
 
 // RouteOption configures optional handler seams.
@@ -68,7 +69,8 @@ func WithReleasedCatalog(catalog uiplacementsadapt.ReleasedSource) RouteOption {
 }
 
 // WithCapabilities appends the Manager's live UI placement capabilities to caps.
-// ui_placements_resolved_v1 is included only when a non-nil released catalog is injected.
+// ui_placements_resolved_v1 is included only when a non-nil released catalog is injected,
+// and ui_placements_plan_v1 only when that catalog also satisfies PlanCatalogSource.
 func WithCapabilities(caps []string, store Store, released uiplacementsadapt.ReleasedSource) []string {
 	if store == nil {
 		return caps
@@ -81,6 +83,9 @@ func WithCapabilities(caps []string, store Store, released uiplacementsadapt.Rel
 	)
 	if released != nil {
 		caps = append(caps, assistantwire.CapabilityUIPlacementsResolvedV1)
+		if _, ok := released.(PlanCatalogSource); ok {
+			caps = append(caps, assistantwire.CapabilityUIPlacementsPlanV1)
+		}
 	}
 	if _, ok := store.(usage.Database); ok {
 		caps = append(caps, assistantwire.CapabilityUIPlacementsUsageV1)
@@ -100,6 +105,7 @@ func Routes(bind func(string, http.HandlerFunc), manager string, store func() St
 	}
 	bind(assistantwire.RouteUIPlacementsGet, h.serve)
 	bind(assistantwire.RouteUIPlacementsPatch, h.serve)
+	bind(assistantwire.RouteUIPlacementsPlanGet, h.servePlan)
 	bind(assistantwire.RoutePrivatePlacementsGet, h.serve)
 	bind(assistantwire.RoutePrivatePlacementsPatch, h.serve)
 	for _, pattern := range assistantwire.UIPlacementUsageRoutes() {
@@ -413,6 +419,10 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 	var req assistantwire.UIPlacementPatch
 	if err := jsonv2.Unmarshal(body, &req); err != nil {
 		reject(w, assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeInvalidOperation})
+		return
+	}
+	if hasApplyPlanOp(req.Operations) {
+		h.patchApplyPlan(w, r, st, owner, view, req)
 		return
 	}
 	if !validateBackgroundActivityOps(req.Operations) {

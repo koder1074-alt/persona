@@ -122,6 +122,34 @@ func stripProtectedUndo(previous json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(row)
 }
 
+// recordPlanProtectedUndo binds the single-slot protected undo marker for an apply_plan commit using only the scopes
+// actually written. A no-op plan (no actual layout change or empty written scopes) does not occupy the undo slot.
+func recordPlanProtectedUndo(
+	stored *storedLayout,
+	previous json.RawMessage,
+	actualScopes []assistantwire.UIPlacementScope,
+	presetID assistantwire.UIPlacementPresetID,
+	timelineOnly bool,
+	layoutChanged bool,
+	next assistantwire.UIPlacementRevision,
+) error {
+	if !layoutChanged || len(actualScopes) == 0 {
+		return nil
+	}
+	image, err := stripProtectedUndo(previous)
+	if err != nil {
+		return err
+	}
+	stored.ProtectedUndo = &storedProtectedUndo{
+		CommittedRevision: next,
+		PresetID:          presetID,
+		Scopes:            slices.Clone(actualScopes),
+		Previous:          image,
+		TimelineOnly:      timelineOnly,
+	}
+	return nil
+}
+
 // patchProtectedUndo validates the revision-bound restore inside the caller's locked transaction. Every mismatch is a
 // reread conflict that changes nothing; only the exact matching commit restores the pre-image and consumes the record.
 func patchProtectedUndo(current Record, row settingshape.Preserving[storedLayout], request assistantwire.UIPlacementPatch, op assistantwire.UIPlacementOp, next assistantwire.UIPlacementRevision) (Record, error) {

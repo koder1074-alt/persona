@@ -515,6 +515,17 @@ approval. Older nodes keep their ordinary per-command confirmations. No approval
     the owner cannot serve the negotiation, while an invalid query or a private-route request is an invalid
     operation. Revision and invalidations are shared with the entry-presentation view, and adoption uses the
     composer-slots recommendation's own digest.
+  - `ui_placements_resolved_v1` only beside `ui_placements_entry_presentation_v1` and `ui_placements_v1`, while the
+    same live connection of the public layout owner names it in its `manager.hello` capabilities; the default
+    Manager's list and extension reports cannot add it (#42204). Clients request `?view=ui_placements_entry_presentation_v1&resolved=<host>`
+    on public GET of `/api/v1/navigation/placements` to read server-resolved effective buckets for every form factor of
+    `host`. The Hub answers 503 `ui_placements_unavailable` when the owner cannot serve it.
+  - `ui_placements_plan_v1` only beside `ui_placements_v1`, while the same live connection of the public layout owner
+    names it in its `manager.hello` capabilities; the default Manager's list and extension reports cannot add it
+    (#42204). Clients read stateless diff plans via `GET /api/v1/navigation/placements/plan?scope=<host:form>&source=recommendation|preset[&preset=<id>]`
+    (with the same negotiated view parameters as public GET) and submit selected keys atomically in one
+    batch-exclusive `apply_plan` operation on `PATCH /api/v1/navigation/placements`. Stale digests or keys return 409
+    `plan_conflict` with `reread: true`; the Hub answers 503 `ui_placements_unavailable` when the owner cannot serve it.
   - `health_intake` only while the default manager is connected and names it in its `manager.hello` capabilities (an extension's report cannot add it): built-in water and protein records, daily totals, undo markers and the changes feed (see "Health intake"). Clients check this feature before offering intake controls; an older hub may refuse a watch request with 403 rather than 404.
   - `health_strength` only while the default manager names it in its `manager.hello`: strength exercises, sets, drafts, managed cards and pages under the reserved `-health-intake` id (see "Strength training"). Extension reports cannot enable it. It follows the Health module, independently of whether the owner added strength training.
   - `message_reactions` advertises the assistant message reaction routes. Clients keep reactions hidden on older hubs or a 404 from an older manager. The separate `module.message-reactions` flag announces the assistant's reaction tool.

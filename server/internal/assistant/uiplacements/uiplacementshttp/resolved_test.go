@@ -152,18 +152,18 @@ func TestResolvedReadHTTPValidationAndLiveEdits(t *testing.T) {
 		t.Fatalf("expected adopted tasks entry at index 2, got %+v", afterReg.Entries[2])
 	}
 
-	// ui_placements_resolved_v1 is advertised when present in Manager capabilities; plan_v1 and timeline_v2 stay off.
+	// ui_placements_resolved_v1 and ui_placements_plan_v1 are advertised when present; timeline_v2 stays off.
 	caps := assistantwire.UIPlacementCapabilities([]string{
 		assistantwire.CapabilityUIPlacementsEntryPresentationV1,
 		assistantwire.CapabilityUIPlacementsResolvedV1,
 		assistantwire.CapabilityUIPlacementsPlanV1,
 		assistantwire.CapabilityUIPlacementsTimelineV2,
 	})
-	if !slices.Contains(caps, assistantwire.CapabilityUIPlacementsResolvedV1) {
-		t.Fatalf("ui_placements_resolved_v1 missing from %v", caps)
+	if !slices.Contains(caps, assistantwire.CapabilityUIPlacementsResolvedV1) || !slices.Contains(caps, assistantwire.CapabilityUIPlacementsPlanV1) {
+		t.Fatalf("expected resolved_v1 and plan_v1 in %v", caps)
 	}
-	if slices.Contains(caps, assistantwire.CapabilityUIPlacementsPlanV1) || slices.Contains(caps, assistantwire.CapabilityUIPlacementsTimelineV2) {
-		t.Fatalf("unimplemented convergence capabilities advertised in %v", caps)
+	if slices.Contains(caps, assistantwire.CapabilityUIPlacementsTimelineV2) {
+		t.Fatalf("unimplemented convergence capability advertised in %v", caps)
 	}
 	// WithCapabilities advertises ui_placements_resolved_v1 only when store and a non-nil released catalog are wired.
 	if got := WithCapabilities(nil, nil, uiplacementscatalog.DefaultReleasedSource()); len(got) != 0 {

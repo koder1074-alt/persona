@@ -68,9 +68,8 @@ func (h *Hub) forwardUIPlacements(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeInvalidOperation})
 		return
 	}
-	query := r.URL.Query()
 	c, capabilities := h.placementManager(id)
-	if c == nil || (assistantwire.IsUIPlacementUsageRoute(r.Pattern) && !slices.Contains(capabilities, assistantwire.CapabilityUIPlacementsUsageV1)) || !assistantwire.UIPlacementQueriesSupported(query, capabilities) {
+	if c == nil || !assistantwire.UIPlacementCapabilitiesMet(r.Pattern, r.URL.Query(), capabilities) {
 		if h.busConnOf(id) == nil {
 			writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
 		} else {
@@ -83,8 +82,7 @@ func (h *Hub) forwardUIPlacements(w http.ResponseWriter, r *http.Request) {
 }
 
 func isUIPlacementsRoute(pattern string) bool {
-	return assistantwire.IsUIPlacementUsageRoute(pattern) || pattern == assistantwire.RouteUIPlacementsGet || pattern == assistantwire.RouteUIPlacementsPatch ||
-		pattern == assistantwire.RoutePrivatePlacementsGet || pattern == assistantwire.RoutePrivatePlacementsPatch
+	return assistantwire.IsUIPlacementRoute(pattern)
 }
 
 // A public invalidation is only ever accepted from the same Manager that serves the public routes.

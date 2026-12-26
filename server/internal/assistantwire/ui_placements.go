@@ -38,7 +38,7 @@ const (
 	UIPlacementResolvedQuery         = "resolved"
 
 	// CapabilityUIPlacementsPlanV1 advertises stateless server diff plans (GET /api/v1/navigation/placements/plan)
-	// and the batch-exclusive apply_plan PATCH operation. Defined in the wire contract ahead of server activation.
+	// and the batch-exclusive apply_plan PATCH operation. Published only by the public layout owner when its catalog is wired.
 	CapabilityUIPlacementsPlanV1 = "ui_placements_plan_v1"
 	UIPlacementsPlanPath         = "/api/v1/navigation/placements/plan"
 	RouteUIPlacementsPlanGet     = "GET " + UIPlacementsPlanPath
@@ -59,12 +59,49 @@ const (
 // UIPlacementCapabilities returns the public capability list supported by a live Manager connection.
 func UIPlacementCapabilities(present []string) []string {
 	capabilities := []string{CapabilityUIPlacementsV1}
-	for _, capability := range []string{CapabilityUIPlacementsEntryPresentationV1, CapabilityUIPlacementsTimelineV1, CapabilityUIPlacementsComposerSlotsV1, CapabilityUIPlacementsResolvedV1, CapabilityUIPlacementsUsageV1} {
+	for _, capability := range []string{CapabilityUIPlacementsEntryPresentationV1, CapabilityUIPlacementsTimelineV1, CapabilityUIPlacementsComposerSlotsV1, CapabilityUIPlacementsResolvedV1, CapabilityUIPlacementsPlanV1, CapabilityUIPlacementsUsageV1} {
 		if slices.Contains(present, capability) {
 			capabilities = append(capabilities, capability)
 		}
 	}
 	return capabilities
+}
+
+// IsUIPlacementCapability reports whether a feature flag is reserved for Hub negotiation of the public placement owner.
+func IsUIPlacementCapability(feature string) bool {
+	switch feature {
+	case CapabilityUIPlacementsV1,
+		CapabilityUIPlacementsEntryPresentationV1,
+		CapabilityUIPlacementsTimelineV1,
+		CapabilityUIPlacementsComposerSlotsV1,
+		CapabilityUIPlacementsResolvedV1,
+		CapabilityUIPlacementsPlanV1,
+		CapabilityUIPlacementsUsageV1:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsUIPlacementRoute reports whether an HTTP route pattern belongs to the UI placements resource family.
+func IsUIPlacementRoute(pattern string) bool {
+	return IsUIPlacementUsageRoute(pattern) ||
+		pattern == RouteUIPlacementsGet ||
+		pattern == RouteUIPlacementsPatch ||
+		pattern == RouteUIPlacementsPlanGet ||
+		pattern == RoutePrivatePlacementsGet ||
+		pattern == RoutePrivatePlacementsPatch
+}
+
+// UIPlacementCapabilitiesMet reports whether a placement Manager's advertised capabilities satisfy the route and query.
+func UIPlacementCapabilitiesMet(pattern string, query url.Values, capabilities []string) bool {
+	if IsUIPlacementUsageRoute(pattern) && !slices.Contains(capabilities, CapabilityUIPlacementsUsageV1) {
+		return false
+	}
+	if pattern == RouteUIPlacementsPlanGet && !slices.Contains(capabilities, CapabilityUIPlacementsPlanV1) {
+		return false
+	}
+	return UIPlacementQueriesSupported(query, capabilities)
 }
 
 // ValidUIPlacementTimelineQuery accepts omission or exactly ?timeline=1.
@@ -102,7 +139,7 @@ func validOptionalOneQuery(query url.Values, key string) bool {
 }
 
 func init() {
-	Routes = append(Routes, RouteUIPlacementsGet, RouteUIPlacementsPatch, RoutePrivatePlacementsGet, RoutePrivatePlacementsPatch)
+	Routes = append(Routes, RouteUIPlacementsGet, RouteUIPlacementsPatch, RouteUIPlacementsPlanGet, RoutePrivatePlacementsGet, RoutePrivatePlacementsPatch)
 }
 
 // UIPlacementChangedEvent invalidates one owner's state. Clients reread the owner named in the event.
