@@ -205,7 +205,7 @@ function QueuePanelBody({
   sessionGen,
 }: QueuePanelProps & { sessionGen: RefObject<number> }) {
   const queued = useMemo(() => session.queued ?? [], [session.queued]);
-  const { rows: confirmed, accepted, planEdit, preview } = useQueueEntries(session, pending, memory, onAccepted);
+  const { rows: confirmed, accepted, planEdit, preview, staleShape } = useQueueEntries(session, pending, memory, onAccepted);
   const optimistic = local.filter((p) => !accepted.includes(p.id));
   // the user's own come first; the rest came from other conversations and are only shown (#4342)
   const own = confirmed.length;
@@ -267,7 +267,8 @@ function QueuePanelBody({
     });
   }, [queued, own, confirmed, session.queued_unconfirmed]);
   const queueKey = `${session.queued_unconfirmed ?? ""}:${own}\u0000${queued.join("\u0000")}`;
-  const holdOrder = held && held.queue === queueKey ? held.order : null;
+  // A delayed pre-edit snapshot reuses the held queue key; show it briefly instead of applying the old keep order.
+  const holdOrder = held && held.queue === queueKey && !staleShape ? held.order : null;
   const locked = busy !== null || withdraw !== null || holdOrder !== null || drag !== null;
 
   const identity = Array.from({ length: own }, (_, i) => i);
