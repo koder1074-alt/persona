@@ -170,10 +170,11 @@ func (s *Service) handleAudioWS(w http.ResponseWriter, r *http.Request) {
 			// The append and sync succeeded, so this exact range is durable.
 			// Publish the new offset only after both calls succeed and ack the
 			// confirmed end, never an optimistic pre-write position.
+			from := pos
 			pos += int64(len(raw) / 2)
 			at = float64(pos) / audioRate
 			s.bumpAudioPos(id, pos)
-			s.writeLiveAudio(ctx, id, raw)
+			s.writeLiveAudio(ctx, id, from, raw)
 			writeMu.Unlock()
 			_ = peer.writeJSON(audioAckWire{At: at, Type: "ack"})
 			continue
@@ -213,9 +214,7 @@ func (s *Service) handleAudioWS(w http.ResponseWriter, r *http.Request) {
 				s.audioWriteFailed(peer, err)
 				return
 			}
-			closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_ = s.CloseLiveTranscription(closeCtx, id)
-			closeCancel()
+			_ = s.CloseLiveTranscription(context.WithoutCancel(ctx), id)
 			if err := peer.writeJSON(audioAckWire{At: at, Type: "ack"}); err != nil {
 				_ = conn.CloseNow()
 				return

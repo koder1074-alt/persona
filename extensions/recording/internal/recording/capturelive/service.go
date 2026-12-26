@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"sync"
+	"time"
 )
 
 // Limits mirror the Core CaptureBridge client's bounds and the Wave C1a frame
@@ -42,8 +43,13 @@ type Service struct {
 	ownerAsked OwnerAskedHandler
 	eventSink  LiveEventSink
 	hubRefs    HubSegmentsLoader
+	liveHints  LiveHints
 
 	maxRequestBytes int64
+
+	// now and liveEndWait are fixed in production; tests set them.
+	now         func() time.Time
+	liveEndWait time.Duration
 
 	// activeMu guards admission, the quiesce gate and the active set together.
 	// Checking quiesce and registering an activity under the same lock closes
@@ -70,6 +76,10 @@ type Service struct {
 	// the phone WS and Lark feed and reused across reconnects.
 	liveMu   sync.Mutex
 	liveRuns map[string]*LiveTranscriber
+
+	// markMu is taken last, also under liveMu or a run's own lock.
+	markMu    sync.Mutex
+	liveMarks map[string]liveMark
 
 	// streams tracks open feed connections for deterministic drain.
 	feedMu sync.Mutex
@@ -123,11 +133,15 @@ func New(opts ...Option) (*Service, error) {
 		ownerAsked:      cfg.ownerAsked,
 		eventSink:       cfg.eventSink,
 		hubRefs:         cfg.hubSegments,
+		liveHints:       cfg.liveHints,
+		now:             time.Now,
+		liveEndWait:     liveEndWait,
 		maxRequestBytes: cfg.maxRequestBytes,
 		active:          map[*activity]struct{}{},
 		idLocks:         map[string]*idLock{},
 		recs:            map[string]*recordingState{},
 		liveRuns:        map[string]*LiveTranscriber{},
+		liveMarks:       map[string]liveMark{},
 		feeds:           map[*feedConn]struct{}{},
 		subs:            map[string]map[*feedSubscription]struct{}{},
 		interims:        map[string]*LiveInterim{},

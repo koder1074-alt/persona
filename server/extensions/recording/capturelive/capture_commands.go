@@ -107,9 +107,9 @@ func (s *Service) handleStop(w http.ResponseWriter, r *http.Request, id string) 
 	st.updatedAt = now
 	s.recMu.Unlock()
 
-	closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
-	_ = s.CloseLiveTranscription(closeCtx, id)
-	closeCancel()
+	// The answer does not wait for the last sentences, which need the document
+	// lock held here. A drain finds the run and closes it.
+	go func() { _ = s.CloseLiveTranscription(context.WithoutCancel(r.Context()), id) }()
 
 	state := "ended"
 	if !already && s.hasActiveFeed(id) {

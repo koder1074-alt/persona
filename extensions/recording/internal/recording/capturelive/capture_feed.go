@@ -217,9 +217,7 @@ func (f *feedConn) handleEnd(frame feedFrame) bool {
 			return false
 		}
 	}
-	closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(f.ctx), 5*time.Second)
-	_ = f.s.CloseLiveTranscription(closeCtx, f.id)
-	closeCancel()
+	_ = f.s.CloseLiveTranscription(context.WithoutCancel(f.ctx), f.id)
 	// Terminal end ack carries the end timestamp (Wave C1a ordering).
 	if err := f.writeEvent(feedEvent{Type: "ack", At: at}); err != nil {
 		return false
@@ -267,7 +265,7 @@ func (s *Service) acceptFeedAudio(f *feedConn, pcm []byte) bool {
 	pos := f.pos
 	f.mu.Unlock()
 	s.bumpAudioPos(f.id, pos)
-	s.writeLiveAudio(f.ctx, f.id, pcm)
+	s.writeLiveAudio(f.ctx, f.id, from, pcm)
 	_ = f.writeEvent(feedEvent{Type: "ack", At: float64(pos) / audioRate})
 	return true
 }

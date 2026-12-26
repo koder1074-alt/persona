@@ -694,9 +694,7 @@ func (app *runtimeApp) stopPhoneAudio(id, code string) {
 	if app.capture != nil {
 		app.capture.EndFeeds(id, code)
 		go func() {
-			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = app.capture.CloseLiveTranscription(closeCtx, id)
+			_ = app.capture.CloseLiveTranscription(context.Background(), id)
 		}()
 	}
 	if p != nil {
@@ -938,6 +936,7 @@ func (a *recordingAPI) handleAudioSocket(w http.ResponseWriter, r *http.Request)
 				p.fail(audioSocketWriteErrorCode(err))
 				return
 			}
+			from := pos
 			pos += int64(len(raw) / 2)
 			// Ack the durably confirmed end: the end of the held span that
 			// contains the written sample, else the confirmed high-water.
@@ -958,7 +957,7 @@ func (a *recordingAPI) handleAudioSocket(w http.ResponseWriter, r *http.Request)
 				_ = writer.SetTranscriptionGaps(ctx, id, transcriptionGaps(synced.Spans(), end))
 			}
 			if a.app.capture != nil {
-				a.app.capture.IngestPhoneAudio(ctx, id, raw)
+				a.app.capture.IngestPhoneAudio(ctx, id, from, raw)
 			}
 			unlock()
 			if err := p.writeJSON(map[string]any{"type": "ack", "at": sampleToSeconds(ackSamples)}); err != nil {
@@ -1030,9 +1029,7 @@ func (a *recordingAPI) handleAudioSocket(w http.ResponseWriter, r *http.Request)
 			}
 			_ = p.writeJSON(map[string]any{"type": "ack", "at": at})
 			if a.app.capture != nil {
-				closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				_ = a.app.capture.CloseLiveTranscription(closeCtx, id)
-				closeCancel()
+				_ = a.app.capture.CloseLiveTranscription(context.WithoutCancel(ctx), id)
 			}
 			a.detachPhone(id, p) // nothing more comes: the final pass need not wait for the close
 			a.app.kickFinal(ctx, id)

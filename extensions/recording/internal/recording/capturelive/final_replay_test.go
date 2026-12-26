@@ -105,7 +105,7 @@ func TestIngestPhoneAudioBroadcastsLineAndInterim(t *testing.T) {
 		}
 	})
 	defer unsub()
-	s.IngestPhoneAudio(context.Background(), "rec-phone", make([]byte, 3200))
+	s.IngestPhoneAudio(context.Background(), "rec-phone", 0, make([]byte, 3200))
 	deadline := time.After(5 * time.Second)
 	sawLine, sawInterim := false, false
 	for !sawLine || !sawInterim {
