@@ -484,7 +484,12 @@ func TestCodexWaitingRowTakesTheThreadItsTitleNames(t *testing.T) {
 	if n.codexWaitByID(w.id) == nil {
 		t.Fatal("attached a name cut short")
 	}
-	list("Fix the scheduler | proj")
+	list("[ ! ] Action Required | proj") // bare Action Required prefix names no thread
+	n.lookForCodexThreadsOnce(context.Background(), []*codexWait{w}, false)
+	if n.codexWaitByID(w.id) == nil {
+		t.Fatal("attached a bare Action Required title")
+	}
+	list("[ ! ] Action Required |   Fix the scheduler | proj")
 	n.lookForCodexThreadsOnce(context.Background(), []*codexWait{w}, false)
 	if got := n.codexAttachedThread(w.id); got != old {
 		t.Fatalf("attached %q", got)
