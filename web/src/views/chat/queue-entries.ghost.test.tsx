@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useRef } from "react";
+import { act, useRef, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { useQueueEntries, type QueueCandidate, type QueueSnapshot } from "./queue-entries";
@@ -9,7 +9,7 @@ import type { Session } from "../../lib/types";
 
 type P = { s: Session; p: QueueCandidate[] };
 
-function renderHook(use: (p: P, memory: { current?: QueueSnapshot }) => ReturnType<typeof useQueueEntries>) {
+function renderHook(use: (p: P, memory: RefObject<QueueSnapshot | undefined>) => ReturnType<typeof useQueueEntries>) {
   const result = {} as { current: ReturnType<typeof useQueueEntries> };
   const C = (p: P) => {
     const memory = useRef<QueueSnapshot>(undefined);
@@ -27,7 +27,7 @@ const twoSends: QueueCandidate[] = [
   { id: "two", raw: "SS", before: ["SS"] },
 ];
 const none: QueueCandidate[] = [];
-const useHook = (p: P, memory: { current?: QueueSnapshot }) => useQueueEntries(p.s, p.p, memory);
+const useHook = (p: P, memory: RefObject<QueueSnapshot | undefined>) => useQueueEntries(p.s, p.p, memory);
 
 /** One delete of the second identical row (keep [0]); an old length-2 snapshot arrives after the edit push. */
 function deleteSecondThenLateCopy(stale: boolean) {
