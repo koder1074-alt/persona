@@ -540,9 +540,12 @@ platform compiles cannot hide a violation (`TestModuleGuardsSeeEveryBuild` prove
 - **`TestExtensionGlueOnlyShrinks`**: remove retired `modapi.Host` methods and `builtinext` package exports from the
   corresponding lists in `server/internal/archguard/testdata` in the same change. Only the generic `Program` API and
   `StandardExtension`, `RegisterStandard` and `StandardExtensions` are exempt. Use these instead of a module-specific port.
-- **`TestRootPackageSizeOnlyShrinks`**: the hub and node root packages each have separate limits for source files,
+  `extmgr_business_files.txt` lists the `extmgr` files that serve one extension. The guard recognizes them by file name
+  (`extmgrBusinessFile`), so it does not see a single-extension bridge under a neutral name. A row may be added only for
+  a file that already exists at the merge base, when the guard learns to recognize it.
+- **`TestRootPackageSizeOnlyShrinks`**: the hub, node and extmgr root packages each have separate limits for source files,
   test files, source lines and test lines. Subpackages do not count. Move code into its component and run
-  `python3 scripts/ci/lower_baselines.py --only hub-root,node-root` to lower the limits.
+  `python3 scripts/ci/lower_baselines.py --only hub-root,node-root,extmgr-root` to lower the limits.
 - **`TestCoreImportsNoModule`**: no package outside `internal/modules` imports `internal/modules/…`, except the composition
   roots listed in `testdata/module_roots.txt`, which import only a list: `internal/modules/all` (the manager's) or
   `internal/modules/all/node` (the node's, imported by `internal/nodecmd`). A core package's tests may

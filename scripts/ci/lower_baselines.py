@@ -205,7 +205,7 @@ RATCHETS = (
               [f"server/internal/archguard/testdata/{pkg}_root.txt"],
               ["go", "test", "-count=1", "-run", f"^TestRootPackageSizeOnlyShrinks$/^{pkg}$", "./internal/archguard/"],
               cwd="server", env={"ROOT_SIZE_UPDATE": "1"}, needs=("go",), parse=key_counts, partial=True)
-      for pkg in ("hub", "node")),
+      for pkg in ("hub", "node", "extmgr")),
     Ratchet("assistant-hub-globals", "Hub struct fields, assistant/hub mutable package globals and assistant "
             "helper-only testkit lines",
             ["server/internal/archguard/testdata/assistant_hub_globals.txt"],
