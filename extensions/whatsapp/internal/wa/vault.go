@@ -272,6 +272,14 @@ func (v *DeviceVault) RunFlusher(ctx context.Context, debounce time.Duration) {
 	}
 	var timer *time.Timer
 	var timerC <-chan time.Time
+	// Stop the debounce timer on every return path. The closure reads the
+	// loop-carried timer at exit, so it also covers a timer created on a
+	// later iteration than the shutdown select case.
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
