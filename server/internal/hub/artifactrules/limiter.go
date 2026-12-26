@@ -94,7 +94,7 @@ func (a *Ingress) Enter(remoteAddr, tokenHash string, isHTML bool, limits Ingres
 		if !ok {
 			b = bucket{credit: burst, at: now}
 		}
-		if elapsed := now.Sub(b.at); elapsed > 0 {
+		if elapsed := now.Sub(b.at); elapsed > 0 && ratePerSec > 0 {
 			b.credit = min(burst, b.credit+elapsed.Seconds()*ratePerSec)
 		}
 		b.at, b.timeSeen = now, now
@@ -280,10 +280,26 @@ func (l *StateLimiter) Take(now time.Time, keys ...RateKey) (time.Duration, bool
 		b.credit--
 		pending[k.key] = b
 	}
-	if len(l.buckets)+len(pending) > stateBucketsLimit {
-		for k := range l.buckets { // still full of live buckets: start over rather than grow without bound
+	newKeys := 0
+	for k := range pending {
+		if _, existed := l.buckets[k]; !existed {
+			newKeys++
+		}
+	}
+	if len(l.buckets)+newKeys > stateBucketsLimit {
+		for k, b := range l.buckets {
+			if _, inPending := pending[k]; !inPending && now.Sub(b.timeSeen) > 5*time.Minute {
+				delete(l.buckets, k)
+			}
+		}
+	}
+	if len(l.buckets)+newKeys > stateBucketsLimit {
+		for k := range l.buckets { // still full of live buckets: evict non-pending buckets rather than grow without bound
+			if _, inPending := pending[k]; inPending {
+				continue
+			}
 			delete(l.buckets, k)
-			if len(l.buckets)+len(pending) <= stateBucketsLimit {
+			if len(l.buckets)+newKeys <= stateBucketsLimit {
 				break
 			}
 		}
