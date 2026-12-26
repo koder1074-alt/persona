@@ -283,6 +283,18 @@ func joinUpstreamPath(base *url.URL, apiPath string) *url.URL {
 	return &target
 }
 
+// newUpstreamTransport builds the transport for streaming reverse proxies.
+// Only the TLS handshake is bounded: a whole-client timeout would cut off
+// long-lived SSE streams, while ResponseHeaderTimeout still bounds headers.
+func newUpstreamTransport(responseHeaderTimeout time.Duration) *http.Transport {
+	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		ResponseHeaderTimeout: responseHeaderTimeout,
+		DisableCompression:    true,
+		TLSHandshakeTimeout:   10 * time.Second,
+	}
+}
+
 // proxy builds the ReverseProxy bound to the validated snapshot.
 func (rl *relay) proxy(w http.ResponseWriter, r *http.Request, snap *snapshot, apiPath string) {
 	target := joinUpstreamPath(snap.base, apiPath)
@@ -292,11 +304,7 @@ func (rl *relay) proxy(w http.ResponseWriter, r *http.Request, snap *snapshot, a
 	if transport == nil {
 		transport = &upstreamRoundTripper{
 			snap: snap,
-			base: &http.Transport{
-				Proxy:                 http.ProxyFromEnvironment,
-				ResponseHeaderTimeout: timeout,
-				DisableCompression:    true,
-			},
+			base: newUpstreamTransport(timeout),
 		}
 	}
 
