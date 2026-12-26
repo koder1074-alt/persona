@@ -27,11 +27,17 @@ type RecordID string
 // at.
 type MeetingRefID string
 
-// MachineID identifies a machine in an attendance session reference.
-type MachineID string
+// AttendanceMachineID identifies a machine in an attendance session reference.
+type AttendanceMachineID string
 
-// SessionID identifies a chat session in an attendance reference.
-type SessionID string
+// MachineID preserves the attendance reference's existing name.
+type MachineID = AttendanceMachineID
+
+// AttendanceSessionID identifies a chat session in an attendance reference.
+type AttendanceSessionID string
+
+// SessionID preserves the attendance reference's existing name.
+type SessionID = AttendanceSessionID
 
 // SpeakerID is the canonical speaker handle ("s1", "s2", ...).
 type SpeakerID string

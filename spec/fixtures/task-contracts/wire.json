@@ -278,6 +278,16 @@
       }
     },
     {
+      "name": "an outstanding outside decision blocks completion",
+      "schema": "todo-view",
+      "expected": {
+        "definition": "TodoCloseGuard",
+        "value": {
+          "code": "outside_decision_pending"
+        }
+      }
+    },
+    {
       "name": "every kind the Agent still runs, in order, with its scheduled wake (#25811)",
       "schema": "todo-view",
       "expected": {
