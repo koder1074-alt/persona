@@ -441,6 +441,7 @@ Check the corresponding guide and source to see which phases have shipped. The [
 - [`docs/plans/plan-inbox-vertical-slice.md`](plans/plan-inbox-vertical-slice.md) Inbox domain
 - [`docs/plans/plan-derived-counts.md`](plans/plan-derived-counts.md) Manager-owned counts
 - [`docs/plans/plan-extensions.md`](plans/plan-extensions.md) Extension architecture
+- [`docs/plans/plan-feature-placement.md`](plans/plan-feature-placement.md) Which features become extensions, modules or stay in Core
 - [`docs/plans/plan-connectors.md`](plans/plan-connectors.md) Connector architecture
 - [`docs/plans/plan-lark-cli.md`](plans/plan-lark-cli.md) Lark CLI
 - [`docs/plans/plan-discord.md`](plans/plan-discord.md) Discord
