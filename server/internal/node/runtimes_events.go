@@ -159,7 +159,7 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 		n.runtimeLiveEvent(h, params)
 	case "interaction.cancel":
 		if n.peer != nil {
-			_ = n.peer.Notify("interaction.cancel", params)
+			_ = n.peer.Notify("interaction.cancel", n.activeAskTable().CancelNotice(params))
 		}
 	}
 }

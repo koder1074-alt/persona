@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -700,5 +701,80 @@ func TestCardTimesDamagedCancelsFileAndExpiry(t *testing.T) {
 	raw, err := os.ReadFile(cancelPath)
 	if err != nil || json.Unmarshal(raw, &kept) != nil || len(kept) != 0 {
 		t.Fatalf("after expiry compaction, runtime-card-cancels.json = %q (%v), want empty map", raw, err)
+	}
+}
+
+// A request can need two cards (hooks.SecondCard). When the second waits and a retry through the next node settles
+// without asking for it again, that card is withdrawn, under the id the hub has for it, and no other is.
+func TestCardTimesWithdrawsTheSecondCard(t *testing.T) {
+	t1 := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	first := proto.Interaction{ID: "ix-two", SessionID: "s1", Kind: proto.IxPermission, ToolName: "Bash",
+		ToolInput: json.RawMessage(`{"command":"make"}`), Resumable: true, ExpiresAt: time.Now().Add(time.Hour)}
+	secondID := hooks.SecondCard(first).ID
+	for _, tc := range []struct {
+		name string
+		asks []string // the cards the runtime's retry asks the hub for
+		want []string
+	}{
+		{"settled with no card", nil, []string{secondID}},
+		{"only the first asked again", []string{"ix-two"}, []string{secondID}},
+		{"both asked again", []string{"ix-two", secondID}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			hubEnd, linkEnd := net.Pipe()
+			hub, link := rpc.New("h", hubEnd), rpc.New("l", linkEnd)
+			var mu sync.Mutex
+			var cancels []string
+			hub.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
+				return proto.Resolution{Allow: proto.Bool(true)}, nil
+			}
+			hub.OnEvent = func(_ string, params json.RawMessage) {
+				var ix proto.Interaction
+				_ = json.Unmarshal(params, &ix)
+				mu.Lock()
+				defer mu.Unlock()
+				if ix.ID == secondID && !ix.CreatedAt.Equal(t1) {
+					t.Errorf("the second card was withdrawn as of %s, want %s", ix.CreatedAt, t1)
+				}
+				cancels = append(cancels, ix.ID)
+			}
+			var served sync.WaitGroup
+			served.Go(func() { _ = hub.Serve(context.Background(), hubEnd) })
+			served.Go(func() { _ = link.Serve(context.Background(), linkEnd) })
+			defer func() { _ = hubEnd.Close(); _ = linkEnd.Close(); served.Wait() }()
+
+			request := func(times *CardTimes, at time.Time, cutOff bool, ids ...string) {
+				ix := first
+				ctx, done := times.Ask(context.Background(), link, "example", &ix, at, nil)
+				defer done()
+				if !ix.CreatedAt.Equal(t1) {
+					t.Errorf("asked as of %s, want %s", ix.CreatedAt, t1)
+				}
+				for i, id := range ids {
+					card := ix
+					card.ID = id
+					peer := link
+					if cutOff && i == len(ids)-1 { // it went up, and then its hub went away
+						peer = rpc.New("gone", nil)
+						peer.Close(rpc.ErrClosed)
+					}
+					if _, _, err := (&hooks.Authorizer{}).Authorize(ctx, peer, card, ""); (err != nil) != (peer != link) {
+						t.Errorf("ask %s: %v", id, err)
+					}
+				}
+			}
+			request(NewCardTimes(dir), t1, true, "ix-two", secondID)
+			request(NewCardTimes(dir), t1.Add(time.Second), false, tc.asks...) // through the next node
+			_ = link.Call(context.Background(), "ping", nil, nil)              // every notice sent before it has arrived
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(cancels, tc.want) {
+				t.Fatalf("withdrew %v, want %v", cancels, tc.want)
+			}
+			if kept := NewCardTimes(dir).first.snapshot(); len(kept) != 0 {
+				t.Fatalf("%d times are kept after the request ended", len(kept))
+			}
+		})
 	}
 }

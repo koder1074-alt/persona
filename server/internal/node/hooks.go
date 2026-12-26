@@ -320,7 +320,7 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 				return preToolDecision("deny", reason), nil
 			}
 			if req.WriteBoundary {
-				if out, handled, err := n.hookWriteBoundary(ctx, in, ix, toolInput); handled || err != nil {
+				if out, handled, err := n.hookWriteBoundary(ctx, in, hooks.SecondCard(ix), toolInput); handled || err != nil {
 					return out, err
 				}
 			}

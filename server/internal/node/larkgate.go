@@ -14,6 +14,7 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/larkgate"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/node/secgate/cmdrules"
@@ -80,7 +81,7 @@ func (n *Node) larkCheckOutcomeWithMode(ctx context.Context, session, cwd, comma
 		return out, err
 	}
 	mode, _ := n.modesOf(session)
-	if tout, handled, terr := n.taintPivotOutcome(ctx, session, cwd, command, mode, ix); handled || terr != nil {
+	if tout, handled, terr := n.taintPivotOutcome(ctx, session, cwd, command, mode, hooks.SecondCard(ix)); handled || terr != nil {
 		return tout, terr
 	}
 	return out, nil
@@ -595,7 +596,6 @@ func (n *Node) observeCLIWrites(session string, gates []proto.CommandGate, calls
 // grantGateCalls lets calls larkCheck let through for session go once through the gate proxy: those of gates with
 // Auth (lark-cli and the others carry their own credentials). through is how they were let through, which the proxy
 // tells the manager once the API has taken one (the sent-as-user ledger).
-
 func (n *Node) grantGateCalls(snapshot execpolicy.Snapshot, cfg proto.AssistantLark, session string, calls []larkCall, through proto.LarkLetThrough) {
 	for _, c := range calls {
 		if c.QueryUnknown {
