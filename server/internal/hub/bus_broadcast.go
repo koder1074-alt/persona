@@ -764,6 +764,9 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 			w.Header().Del("Content-Length")
 		}
 	}
+	if op, ok := w.(*clientOpWriter); ok {
+		op.managerAnswered = true
+	}
 	w.WriteHeader(res.Status)
 	_, _ = w.Write(res.Body)
 }

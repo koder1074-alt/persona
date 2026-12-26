@@ -361,6 +361,13 @@ func (a *Attempt) EncodeResult(lang i18n.Lang, value any, explicitStatus int, er
 		fields["retryable"] = json.RawMessage("false")
 		body, _ = json.Marshal(fields)
 	}
+	// Each of these was decided before anything was sent (NotSent): say that nothing was started, so a definite
+	// refusal is not read as a doubt (#42570). A retained start site, and a cause that already speaks of delivery,
+	// keep what they say.
+	if _, said := fields["delivered"]; !said && (result == retry || result == correct || result == wait || result == stop) {
+		fields["delivered"] = json.RawMessage(`"none"`)
+		body, _ = json.Marshal(fields)
+	}
 	return Failed(status, body)
 }
 
