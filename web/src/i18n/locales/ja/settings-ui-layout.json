@@ -18,7 +18,6 @@
   "adopt_group_safe": "そのまま適用可能（カスタム設定を保持）· {count}",
   "adopt_order_pos": "{pos} 番目",
   "adopt_reassurance": "チェックした変更のみをまとめて適用します。適用後もこのまとめて更新を取り消せます。",
-  "adopt_review_btn": "更新を確認",
   "adopt_selected_count": "{total} 件中 {selected} 件を選択中",
   "adopt_title": "おすすめ更新 · {area}",
   "adopt_value_unadopted": "未追加",

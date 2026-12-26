@@ -21,7 +21,6 @@
   "adopt_group_safe": "Ready to apply (keeps your customizations) · {count}",
   "adopt_order_pos": "Position {pos}",
   "adopt_reassurance": "Only checked changes will be applied together. You can undo this grouped update afterward.",
-  "adopt_review_btn": "Review updates",
   "adopt_selected_count": "{selected} of {total} selected",
   "adopt_title": "Recommended updates · {area}",
   "adopt_value_unadopted": "Not added",

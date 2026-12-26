@@ -18,7 +18,6 @@
   "adopt_group_safe": "可安全应用（不影响个人自定义）· {count}",
   "adopt_order_pos": "第 {pos} 位",
   "adopt_reassurance": "仅会一次性应用勾选的变更；应用后可随时撤销本次成组更新。",
-  "adopt_review_btn": "预览更新",
   "adopt_selected_count": "已选 {selected} / {total} 项",
   "adopt_title": "推荐更新 · {area}",
   "adopt_value_unadopted": "未启用",
