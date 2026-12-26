@@ -24,6 +24,7 @@ import contextlib
 import datetime
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -36,7 +37,7 @@ import time
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import NamedTuple
-from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 DEFAULT_CONFIG = "~/.config/persona-backup/config.json"
 MIN_RESTIC = (0, 17)  # --stdin-from-command
@@ -467,7 +468,7 @@ def with_database(url: str, name: str) -> str:
     if parts.scheme not in ("postgres", "postgresql") or not name:
         raise BackupError("the hub database URL is not a postgres:// URL")
     query = urlencode([(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in ("dbname", "database")])
-    return urlunsplit((parts.scheme, parts.netloc, "/" + name, query, parts.fragment))
+    return urlunsplit((parts.scheme, parts.netloc, "/" + quote(name, safe=""), query, parts.fragment))
 
 
 def database_name(url: str) -> str:
@@ -477,6 +478,50 @@ def database_name(url: str) -> str:
         if query.get(key):
             return query[key][0]
     return unquote(parts.path.lstrip("/"))
+
+
+def _authority_host(parts) -> str:
+    hostport = parts.netloc.rpartition("@")[2]
+    if hostport.startswith("["):
+        return parts.hostname or ""
+    raw_host = hostport.partition(":")[0]
+    if "%" in raw_host:
+        return unquote(raw_host)
+    return parts.hostname or ""
+
+
+def _postgres_endpoint(url: str) -> tuple[str, str, str]:
+    parts = urlsplit(url)
+    if parts.scheme not in ("postgres", "postgresql"):
+        raise BackupError("a database URL is not a postgres:// URL")
+    hostport = parts.netloc.rpartition("@")[2]
+    if "," in hostport:
+        raise BackupError("a database URL with several hosts is not supported; set PERSONA_DATABASE_URL to one host")
+    query = parse_qs(parts.query)
+    host = query.get("host", [_authority_host(parts)])[0] or "localhost"
+    try:
+        authority_port = parts.port
+    except ValueError:
+        raise BackupError("a database URL has an invalid port") from None
+    raw_port = query.get("port", [str(authority_port) if authority_port is not None else "5432"])[0]
+    if "," in host or "," in raw_port:
+        raise BackupError("a database URL with several hosts is not supported; set PERSONA_DATABASE_URL to one host")
+    if not raw_port.isdigit() or not (1 <= int(raw_port) <= 65535):
+        raise BackupError("a database URL has an invalid port")
+    db = database_name(url)
+    if not db:
+        raise BackupError("a database URL has no database name")
+    return host, str(int(raw_port)), db
+
+
+def _same_database(a_url: str, b_url: str) -> bool:
+    a_host, a_port, a_db = _postgres_endpoint(a_url)
+    b_host, b_port, b_db = _postgres_endpoint(b_url)
+    if a_db != b_db or a_port != b_port:
+        return False
+    a_key = a_host if a_host.startswith("/") else a_host.lower()
+    b_key = b_host if b_host.startswith("/") else b_host.lower()
+    return a_key == b_key
 
 
 def database_targets(home: Path) -> list[tuple[str, str]]:
@@ -492,12 +537,13 @@ def database_targets(home: Path) -> list[tuple[str, str]]:
     hub_url = os.environ.get("PERSONA_DATABASE_URL") or hub.get("database_url") or ""
     if not hub_url:
         raise BackupError("hub.json has no database_url")
+    _, _, hub_db = _postgres_endpoint(hub_url)
     own = manager_config(home)
     manager_url = own.get("database_url") or ""
     if not manager_url:
-        name = own.get("database_name") or database_name(hub_url) + "_manager"
+        name = own.get("database_name") or hub_db + "_manager"
         manager_url = with_database(hub_url, name)
-    if database_name(manager_url) == database_name(hub_url) and urlsplit(manager_url).netloc == urlsplit(hub_url).netloc:
+    if _same_database(hub_url, manager_url):
         raise BackupError("the hub and the built-in manager share one database; finish the manager's move first")
     return [("hub", hub_url), ("manager", manager_url)]
 
@@ -521,25 +567,19 @@ def postgres_env(url: str, private_dir: Path) -> dict[str, str]:
     """libpq settings for one database. The password goes into a 0600 password file inside private_dir, never into
     an argument or an environment variable."""
     parts = urlsplit(url)
-    if parts.scheme not in ("postgres", "postgresql"):
-        raise BackupError("a database URL is not a postgres:// URL")
-    if "," in (parts.netloc.rpartition("@")[2]):
-        raise BackupError("a database URL with several hosts is not supported; set PERSONA_DATABASE_URL to one host")
+    host, port, db = _postgres_endpoint(url)
     query = parse_qs(parts.query)
-    host = query.get("host", [parts.hostname or ""])[0]
-    try:
-        port = str(parts.port or query.get("port", ["5432"])[0])
-    except ValueError:
-        raise BackupError("a database URL has an invalid port") from None
-    user = unquote(parts.username or query.get("user", [""])[0])
-    password = unquote(parts.password or query.get("password", [""])[0])
-    env = {"PGHOST": host or "localhost", "PGPORT": port, "PGDATABASE": database_name(url)}
+    user = unquote(parts.username) if parts.username else query.get("user", [""])[0]
+    password = unquote(parts.password) if parts.password else query.get("password", [""])[0]
+    env = {"PGHOST": host, "PGPORT": port, "PGDATABASE": db}
     if user:
         env["PGUSER"] = user
     for key, name in PG_QUERY_ENV.items():
         if query.get(key):
             env[name] = query[key][0]
-    passfile = private_dir / f"pgpass-{env['PGDATABASE']}"
+    safe_db = re.sub(r"[^A-Za-z0-9._-]+", "_", db).strip("._-") or "db"
+    digest = hashlib.sha256(f"{host}\0{port}\0{db}".encode("utf-8")).hexdigest()[:12]
+    passfile = private_dir / f"pgpass-{safe_db[:40]}-{digest}"
     fd = os.open(passfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as handle:
         if password:

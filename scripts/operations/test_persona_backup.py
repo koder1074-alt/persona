@@ -252,6 +252,67 @@ class DatabaseTargetTests(TempTest):
     def test_multi_host_urls_are_refused(self):
         with self.assertRaisesRegex(pb.BackupError, "several hosts"):
             pb.postgres_env("postgres://u:p@a:5432,b:5432/db", self.root)
+        with self.assertRaisesRegex(pb.BackupError, "several hosts"):
+            pb.postgres_env("postgres://u:p@/db?host=a,b", self.root)
+
+    def test_query_credentials_are_not_double_unquoted(self):
+        env = pb.postgres_env(
+            "postgres://127.0.0.1:5432/persona?user=ops%2520u&password=sec%2520ret%253A1",
+            self.root,
+        )
+        self.assertEqual(env["PGUSER"], "ops%20u")
+        self.assertEqual(Path(env["PGPASSFILE"]).read_text(), "*:*:*:ops%20u:sec%20ret%3A1\n")
+
+    def test_unix_socket_authority_host_is_decoded_with_case_preserved(self):
+        env = pb.postgres_env("postgres://persona:pw@%2FVar%2FRun%2Fpostgresql:5433/persona", self.root)
+        self.assertEqual((env["PGHOST"], env["PGPORT"], env["PGDATABASE"]), ("/Var/Run/postgresql", "5433", "persona"))
+        ipv6_env = pb.postgres_env("postgres://persona:pw@[::1]:5434/persona", self.root)
+        self.assertEqual((ipv6_env["PGHOST"], ipv6_env["PGPORT"]), ("::1", "5434"))
+        inst = Install(self.root, hub_json={"database_url": "postgres://u:p@%2FVar%2FRun%2Fpg/persona"},
+                       manager_json={"database_url": "postgres://u:p@%2Fvar%2Frun%2Fpg/persona"})
+        self.assertEqual(len(pb.database_targets(inst.home)), 2)
+
+    def test_with_database_and_pgpass_handle_special_database_names(self):
+        derived = pb.with_database(
+            "postgres://persona:pw@127.0.0.1:5432/persona?sslmode=disable&dbname=ignored",
+            "team/mgr 100%#1?x",
+        )
+        self.assertEqual(pb.database_name(derived), "team/mgr 100%#1?x")
+        self.assertIn("sslmode=disable", derived)
+        env = pb.postgres_env(derived, self.root)
+        self.assertEqual(env["PGDATABASE"], "team/mgr 100%#1?x")
+        passfile = Path(env["PGPASSFILE"])
+        self.assertEqual(passfile.parent, self.root)
+        self.assertTrue(passfile.is_file())
+        self.assertEqual(stat.S_IMODE(passfile.stat().st_mode), 0o600)
+        self.assertEqual(passfile.read_text(), "*:*:*:persona:pw\n")
+        other = pb.postgres_env("postgres://persona:pw@127.0.0.1:5432/a_b", self.root)
+        slashed = pb.postgres_env("postgres://persona:pw@127.0.0.1:5432/a%2Fb", self.root)
+        self.assertNotEqual(other["PGPASSFILE"], slashed["PGPASSFILE"])
+
+    def test_empty_database_name_and_normalized_shared_database_are_refused(self):
+        inst = Install(self.root, hub_json={"database_url": "postgres://persona:pw@127.0.0.1:5432/"})
+        with self.assertRaisesRegex(pb.BackupError, "no database name"):
+            pb.database_targets(inst.home)
+        with self.assertRaisesRegex(pb.BackupError, "no database name"):
+            pb.postgres_env("postgres://persona:pw@127.0.0.1:5432/", self.root)
+        for bad_port_url in (
+            "postgres://persona:pw@127.0.0.1:0/persona",
+            "postgres://persona:pw@127.0.0.1/persona?port=abc",
+            "postgres://persona:pw@127.0.0.1/persona?port=70000",
+        ):
+            with self.assertRaisesRegex(pb.BackupError, "invalid port"):
+                pb.postgres_env(bad_port_url, self.root)
+        (inst.home / "hub.json").write_text(
+            json.dumps({"database_url": "postgres://hubuser:pw@DB.Example:5432/persona"}))
+        (inst.home / "managers" / "assistant" / "manager.json").write_text(
+            json.dumps({"database_url": "postgres://mgruser:other@db.example/persona"}))
+        with self.assertRaisesRegex(pb.BackupError, "share one database"):
+            pb.database_targets(inst.home)
+        (inst.home / "managers" / "assistant" / "manager.json").write_text(
+            json.dumps({"database_url": "postgres://mgruser:other@/persona?host=db.example&port=5432"}))
+        with self.assertRaisesRegex(pb.BackupError, "share one database"):
+            pb.database_targets(inst.home)
 
     def test_knowledge_base_follows_kb_dir(self):
         inst = Install(self.root, manager_json={"kb_dir": "kb"})
