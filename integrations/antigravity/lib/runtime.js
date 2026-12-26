@@ -1907,6 +1907,7 @@ function backgroundTasks(rawId,steps,now=Date.now()){let tasks=backgroundCache.g
     const pid = toPersonaId(rawId), { seq } = turn;
     // agy can take the message as long as its turn runs, or a request of it is still open after a hand-over.
     const running = () => promptTurns.get(pid)?.seq === seq || !!activeTurns.get(pid)?.nativePrompt?.open;
+    if (!turn.sent?.includes(entry)) (turn.sent ??= []).push(entry);
     if (!entry.input) {
       queuedInputs.sentDirectly(rawId, entry.params?.text ?? turn.userText, entry.images ?? [], running, entry);
       return;
@@ -1964,6 +1965,37 @@ function backgroundTasks(rawId,steps,now=Date.now()){let tasks=backgroundCache.g
       rt.sessionsChanged(0);
     }
     return entry;
+  }
+  // The messages of a turn that Antigravity's export does not show, the last ones written. A /compact is no message.
+  function notExported(rawId, turn) {
+    if (turn.compaction || !turn.sent) return [];
+    const steps = readTurnExport(rawId).exported.steps;
+    return turn.sent.slice(steps.filter(step => step.step_index > turn.exportedBaseMax && explicitInput(step)).length);
+  }
+  // A message that is cut within some 20 ms never gets into Antigravity's export, although the model reads it.
+  // One from the queue that is still being prepared is also let out first, so that messages go in the order of the presses.
+  // One second for a turn, before and after its cut together. Reading a huge export takes a while: look less often then.
+  async function awaitExported(rawId, turn) {
+    const pid = toPersonaId(rawId), by = turn.exportedBy ?? workClock() + 1_000;
+    for (let at; at = workClock(), !stopped && !turn.discardPending && at < by &&
+        (turn.written ? promptTurns.get(pid) === turn && notExported(rawId, turn).length : turn.fromQueue && activeTurns.get(pid)?.turn === turn);)
+      await waitBounded(new Promise(() => {}), 10 + 4 * (workClock() - at));
+    return by;
+  }
+  // Behind the message that Send now was pressed for, before the rest.
+  function putBack(pid, turn, back) {
+    const asked = entry => entry === turn.cutFor, queue = (queuedTurns.get(pid) ?? []).filter(entry => !back.includes(entry));
+    const next = [...queue.filter(asked), ...back, ...queue.filter(entry => !asked(entry))];
+    const fresh = back.filter(entry => !entry.input);
+    for (const entry of fresh) entry.input = acceptedInput(toAgyId(pid), entry);
+    try {
+      const inputs = next.map(entry => entry.input).filter(Boolean);
+      if (inputs.length) queuedInputs.replace(toAgyId(pid), inputs, inputs); // saved in this order
+    } catch { // the saved queue cannot be written: they wait here all the same
+      for (const entry of fresh) entry.input = undefined;
+    }
+    queuedTurns.set(pid, next);
+    rt.sessionsChanged(0);
   }
   function steerQueuedIntoTurn(rawId, pid, turn) {
     const runner = activeTurns.get(pid), head = queueHead(pid);
@@ -5773,7 +5805,20 @@ function startQueue(rawId, pid, entry, detach = false) {
 function markEntry(entry,key){entry.timing&&(entry.timing[key]=Date.now()-entry.at)}
 function sendTiming(entry){return markEntry(entry,"ready"),entry.timing&&{timing:{...entry.timing}}}
 function promiseForEntry(entry) {
-  return new Promise((resolve, reject) => Object.assign(entry, { resolve, reject }));
+  // A message belongs to the one who waits for this answer, or to the queue. Once answered it has no resolve and reject any
+  // more. refused: its sender heard that it was not sent, so it never goes out later. One with an input was in the queue
+  // before, and only Send now hears this answer.
+  return new Promise((resolve, reject) => {
+    let open = true;
+    const answer = (settle, refused) => value => {
+      if (!open) return;
+      open = false;
+      entry.resolve = entry.reject = undefined;
+      entry.refused = refused && !entry.input;
+      settle(value);
+    };
+    Object.assign(entry, { resolve: answer(resolve, false), reject: answer(reject, true) });
+  });
 }
 function queuedPromptBusy(reason = "background_tasks") { // #32474: background work holds the request open, no room
   return new RpcError("Antigravity session is busy", "busy", { delivered: "none", reason, retryable: true });
@@ -5789,7 +5834,7 @@ function hasActiveBackgroundWork(rawId, acp) {
 function markUndeliveredHead(pid, entry) { // Not a failed turn. The hub keeps a refused Persona message (as for Claude)
   if (entry.isAsst && entry.reject) shiftQueue(pid, entry);
   entry.reject?.(queuedPromptBusy());
-  entry.resolve = entry.reject = undefined;
+  entry.refused = false; // if it stays, the queue has it
   rt.sessionsChanged(0);
 }
 // Compaction invalidation is deferred while the native PromptSession stays open so a live continuation can still
@@ -5815,7 +5860,6 @@ function refuseQueued(rawId, pid, head, error) {
   replaceQueue(pid, queue.filter(entry => !refused.includes(entry)));
   for (const entry of refused) {
     entry.reject?.(error);
-    entry.resolve = entry.reject = undefined;
   }
   if (!stopped) promptFailures.set(rawId, { input: inputKey(rawId), fields: { turn_error: error.message, turn_error_after_work: false } });
   log(`agy queue refused for good (${pid}): ${refused.length + (held ? 1 : 0)} input(s)`);
@@ -5837,6 +5881,10 @@ async function runQueue(rawId, pid, runner, entry) {
       }
       if (refusal && !runner.turn?.written && !stopped && !archived.has(rawId)) {
         refuseQueued(rawId, pid, entry, refusal);
+      } else if (runner.turn?.cutFor && !runner.turn.written && !runner.turn.discardPending && !stopped && !archived.has(rawId) && sendable(entry) &&
+          !entry.refused && !entry.pin && (entry.input ? queuedInputs.contains(rawId, entry.input) : !entry.params.silent_compaction) && (entry.queueText || entry.images.length)) {
+        // Send now cut the turn before anything was written. Not one whose sender heard that it failed, and nothing of the runtime's own.
+        putBack(pid, runner.turn, [entry]);
       } else if (entry.input && !entry.continuation && !runner.turn?.written && !stopped &&
           !archived.has(rawId) && queuedInputs.contains(rawId, entry.input)) {
         // A synthetic echo can precede setup. Park an unacknowledged head ahead of
@@ -5940,7 +5988,7 @@ const { pin } = entry;
 // Direct sends resolve at prepare(), before nativePrompt.run. A pinned
 // send resolves on write instead, and a queued input already has an owner.
 const directSetup = !entry.fromQueue && !entry.input && !continuation && !pin;
-const turn={pin,seq:nextTurnSeq++,historySeq:void 0,userText,compaction,clientMsgId:typeof params.client_msg_id=="string"&&params.client_msg_id?params.client_msg_id:void 0,streamingText:"",liveSteps:[],activeThoughtStep:null,pendingThought:"",liveToolsById:new Map,nextToolNum:0,thoughtTimer:void 0,priorPending:[],exportedBaseMax:void 0,baseMaxIndex:void 0,nextStepIndex:void 0,startedIso:"",failed:!1,newMessage:!1,startedAt:Date.now(),bgSettledIndex:void 0,pollTimer:void 0,cancelled:!1};runner.turn=turn,runner.exportPoll=void 0,runner.setupPending=!0,runner.pendingSteers=[];
+const turn={pin,seq:nextTurnSeq++,historySeq:void 0,userText,compaction,clientMsgId:typeof params.client_msg_id=="string"&&params.client_msg_id?params.client_msg_id:void 0,streamingText:"",liveSteps:[],activeThoughtStep:null,pendingThought:"",liveToolsById:new Map,nextToolNum:0,thoughtTimer:void 0,priorPending:[],exportedBaseMax:void 0,baseMaxIndex:void 0,nextStepIndex:void 0,startedIso:"",failed:!1,newMessage:!1,startedAt:Date.now(),bgSettledIndex:void 0,pollTimer:void 0,cancelled:!1,fromQueue:entry.fromQueue};runner.turn=turn,runner.exportPoll=void 0,runner.setupPending=!0,runner.pendingSteers=[];
 if (!continuation) {
 const cur=isAsst?assistantAcps.get(rawId):void 0;runner.acp=void 0,runner.nativePrompt=void 0,runner.activeIsAsst=isAsst,runner.activePolicy=nextPolicy,runner.activeEnvKey=isAsst?envKey(desiredEnv(cur,cleanEnv(params.env),entry.envSeq)??cur?.assistantEnv):"",runner.activeChannelKey=params.channel?normalizeChannel(params.channel,providerEnv,agyDir).key:(isAsst?cur?.channelSpec?.key:acpPool.sessionPools.has(rawId)?acpOf(rawId)?.channelSpec?.key:void 0)||(personaSessions.get(rawId)?.channel?savedChannelKey(rawId):defaultChannel.key),runner.activeGuest=!1,runner.activeInbox=!1,runner.activeGuestPolicyKey="",runner.activeInboxPolicyKey="",runner.heldSince=void 0,runner.activeModel=params.model||sessionModels.get(rawId)||readStoredModel(rawId)||configuredModel()||"",runner.activeMode=params.mode||effectiveModeOf(rawId),runner.activeEffort=params.effort||readStoredMode(rawId)?.effort||"";try{const g=wantGuestOf(rawId,params.guest_policy,params.origin),i=!g&&(params.origin!==void 0?params.origin===INBOX_ORIGIN:isInboxSession(rawId));runner.activeGuest=g,runner.activeInbox=i,g&&(runner.activeGuestPolicyKey=JSON.stringify(normalizeGuestPolicy(params.guest_policy??guestSessions.get(rawId)?.rawPolicy??personaSessions.get(rawId)?.guest_policy))),i&&(runner.activeInboxPolicyKey=JSON.stringify(normalizeInboxPolicy(params.inbox_policy??inboxSessions.get(rawId)?.rawPolicy??personaSessions.get(rawId)?.inbox_policy,agyDir,home)))}catch{}try{runner.activeOrchestrator=validateOrchestratorParam(params.orchestrator)}catch{runner.activeOrchestrator={planner:"",executor:""}}
 }
@@ -6160,7 +6208,8 @@ const { result: nativeResult, failure, semantic } = await nativePrompt.run(block
         const images = steerBlocks.filter(block => block.type === "image");
         const text = cleanUserText(steerEntry.params.text || "");
         const clientMsgId = typeof steerEntry.params.client_msg_id === "string" && steerEntry.params.client_msg_id || undefined;
-        send(steerBlocks, { ...delivery, beforeSend: () => recordDispatch(rawId, steerEntry, turn, turn.inputCount + 1), onSent: () => {
+        if (!delivery) (turn.joining ??= new Set()).add(steerEntry); // its sender heard ok, but it is not written yet
+        send(steerBlocks, { ...delivery, beforeSend: () => (recordDispatch(rawId, steerEntry, turn, turn.inputCount + 1), turn.joining?.delete(steerEntry)), onSent: () => {
           delivery?.onSent();
           if (turn.compaction && params.silent_compaction === true) settleCompactionTurn(pid, turn);
           steered = true;
@@ -6200,6 +6249,15 @@ const { result: nativeResult, failure, semantic } = await nativePrompt.run(block
       }
     },
   });
+  // Cut before the export had it: it may have been read, so it stays in the queue as unconfirmed, for the user.
+  if (nativeResult?.stopReason === "cancelled" && turn.cutFor && !turn.discardPending) {
+    await awaitExported(rawId, turn);
+    const hidden = notExported(rawId, turn).filter(each => each.input && queuedInputs.contains(rawId, each.input));
+    if (hidden.length && !turn.discardPending) {
+      log(`agy does not show ${hidden.length} cut input(s) (${pid})`);
+      putBack(pid, turn, hidden);
+    }
+  }
   if (semantic || turn.compactStopping && (nativeResult?.stopReason === "cancelled" || isInterruptedErrorText(failure?.message)) ||
       silentFinishTailNoiseSuppressed(rawId, turn, failure)) return;
   if (entry.input?.dispatch && !turn.written) throw queueRejected(pid, "send", "pending_dispatch", unconfirmedQueue());
@@ -6275,7 +6333,7 @@ const { result: nativeResult, failure, semantic } = await nativePrompt.run(block
 }
 }finally{
   if (pin && !turn.written) readyReject?.(idleSendFailure());
-  runner.setupPending=!1;if(runner.pendingSteers?.length){const undelivered=runner.pendingSteers.splice(0);!stopped&&!archived.has(rawId)&&!turn.discardPending&&(queuedTurns.set(pid,[...undelivered,...queuedTurns.get(pid)||[]]),rt.sessionsChanged(0))}(promptTurns.get(pid)===turn||activeTurns.get(pid)?.turn===turn)&&cancelling.delete(rawId)}}
+  runner.setupPending=!1;const undelivered=[...turn.cutFor&&turn.joining||[],...runner.pendingSteers?.splice(0)??[]];undelivered.length&&!stopped&&!archived.has(rawId)&&!turn.discardPending&&putBack(pid,turn,undelivered);(promptTurns.get(pid)===turn||activeTurns.get(pid)?.turn===turn)&&cancelling.delete(rawId)}}
 function getQueue(pid) {
   checkQueue(toAgyId(pid));
   const queue = queuedTurns.get(pid);
@@ -6403,7 +6461,16 @@ async function sendNow(params) {
       return;
     }
   }
-  if (runner?.turn) await cancelPrompt(rawId, runner.turn);
+  const { turn } = runner;
+  if (turn) {
+    const by = await awaitExported(rawId, turn);
+    // Not when it ended or was stopped meanwhile, nor when the message was withdrawn.
+    if (activeTurns.get(pid) === runner && runner.turn === turn && !turn.cancelled && queuedTurns.get(pid)?.includes(head)) {
+      turn.cutFor = head;
+      turn.exportedBy = by; // one second in all, before and after the cut
+      await cancelPrompt(rawId, turn);
+    }
+  }
   rt.sessionsChanged(0);
 }
 async function cancelPrompt(rawId,running){selfCancels.set(rawId,Date.now()),running&&(cancelling.add(rawId),running.cancelled=!0,running.cancelDeadline??=workClock()+interruptSettleMs,running.retry?.abort()),withdrawPermissionAsks(rawId,"interrupted"),await acpOf(rawId)?.cancel(rawId,"cancel_turn")}async function cancelTurn(rawId) {

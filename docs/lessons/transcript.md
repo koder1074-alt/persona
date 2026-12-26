@@ -575,6 +575,16 @@ after the input. The CLI shows `⚠ <message>` and `Error ID: <conversation>-<st
 proof that the model returned nothing: read the screen's `Error ID` block before calling it empty, and accept it only for
 the pane's own conversation and an index after the input.
 
+## A message missing from Antigravity's export can still be in the conversation (#42471)
+
+A message that is cut within some 20 ms of being sent never gets into `transcript.jsonl` or `transcript_full.jsonl`, and its
+request is answered `cancelled`. It looks as if Antigravity never took it. It did: `conversations/<id>.db` has it as a step
+(`step_type` 14), the export skips that step number, and the next request to the model carries it. Sending it again makes the
+model read it twice. So never conclude from the export alone that a message was not read, and check such a rule against the
+real program: a fake that writes only what the test tells it to agrees with any theory. The CLI runs without a sign-in and
+without a network: an empty `HOME` with `{"modelProvider":"gemini"}` in `.gemini/antigravity-cli/settings.json`, any
+`GEMINI_API_KEY`, `GOOGLE_GEMINI_BASE_URL` at a small local stand-in for the model, all under `sandbox-exec`.
+
 ## Antigravity's live steps and its export do not line up step for step (#35542)
 
 While a turn runs, the companion builds its live steps from ACP updates: a tool call gets a synthetic
