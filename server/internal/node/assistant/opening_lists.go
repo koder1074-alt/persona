@@ -45,6 +45,15 @@ func (r *OpeningRecord) WithToolList(list, digest string) *OpeningRecord {
 	return next
 }
 
+// KeepTools returns r, the refresh of stored, for a process that goes on with stored's tool list. Unless the catalog was
+// checked, that list may be outdated: nil then leaves the refresh to the next idle send.
+func (r *OpeningRecord) KeepTools(stored *OpeningRecord, checked bool) *OpeningRecord {
+	if !checked {
+		return nil
+	}
+	return r.WithToolList(stored.ToolList(), stored.ListDigest(""))
+}
+
 // WithSkillList is WithToolList for the skill section.
 func (r *OpeningRecord) WithSkillList(list string) *OpeningRecord {
 	if r == nil || r.skillList != "" || list == "" {

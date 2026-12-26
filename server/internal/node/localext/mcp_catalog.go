@@ -126,20 +126,22 @@ func Clone(res assistantwire.MCPToolsReply) assistantwire.MCPToolsReply {
 const probeTimeout = 2 * time.Second
 
 // Probe bypasses the directory cache. A failed probe or an older hub provides
-// no evidence of a change, so leave the resident process alone.
-func Probe(ctx context.Context, discover func(context.Context, assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error), session, cwd, set string, guest bool) string {
+// no evidence of a change, so leave the resident process alone. answered tells
+// the two apart: an older hub answers without a digest.
+func Probe(ctx context.Context, discover func(context.Context, assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error), session, cwd, set string, guest bool) (digest string, answered bool) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	q := assistantwire.MCPToolsQuery{SessionID: wireids.SessionID(session), Assistant: true, Guest: guest, CallerCwd: cwd, ToolSet: set, WithVisibility: true, CatalogOnly: true}
 	res, err := discover(ctx, q)
 	if err != nil || res.Error != "" {
-		return ""
+		return "", false
 	}
-	return res.CatalogDigest
+	return res.CatalogDigest, true
 }
 
-// Stale reports whether the catalog is no longer the one a process started with, whose digest startup returns.
-func Stale(ctx context.Context, discover func(context.Context, assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error), session, cwd, set string, guest bool, startup func() string) bool {
-	digest := Probe(ctx, discover, session, cwd, set, guest)
-	return digest != "" && digest != startup()
+// Stale reports whether the catalog is no longer the one a process started with, whose digest startup returns, and
+// whether the hub answered at all.
+func Stale(ctx context.Context, discover func(context.Context, assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error), session, cwd, set string, guest bool, startup func() string) (stale, answered bool) {
+	digest, answered := Probe(ctx, discover, session, cwd, set, guest)
+	return digest != "" && digest != startup(), answered
 }

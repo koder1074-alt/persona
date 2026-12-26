@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -46,9 +47,9 @@ func (h *hubStore) setTools(tools ...proto.Tool) {
 }
 
 // discoveryLocked is the manager's mcp.tools answer.
-func (h *hubStore) discoveryLocked(params json.RawMessage) map[string]any {
+func (h *hubStore) discoveryLocked(params json.RawMessage) (map[string]any, error) {
 	if h.tools == nil {
-		return map[string]any{"catalog_digest": "stable-catalog", "tools": []proto.Tool{}}
+		return map[string]any{"catalog_digest": "stable-catalog", "tools": []proto.Tool{}}, nil
 	}
 	raw, _ := json.Marshal(h.tools)
 	sum := sha256.Sum256(raw)
@@ -59,11 +60,15 @@ func (h *hubStore) discoveryLocked(params json.RawMessage) map[string]any {
 		Revision    string `json:"revision"`
 	}
 	_ = json.Unmarshal(params, &query)
+	if query.CatalogOnly && h.probesFail {
+		h.failed++
+		return nil, errors.New("the catalog check failed")
+	}
 	if query.CatalogOnly || query.Revision == digest {
 		delete(reply, "tools")
 		reply["unchanged"] = !query.CatalogOnly
 	}
-	return reply
+	return reply, nil
 }
 
 // listToolsOverMCP is a CLI's MCP client and the personad mcp it starts, in one process below the CLI: it writes the
@@ -273,6 +278,119 @@ func TestClaudeToolListFrozenUntilCompaction(t *testing.T) {
 		tools:    func(session string) string { return filepath.Join(home, "trace", session+".tools") },
 		prepare:  func(string) {},
 	}, noRuntime)
+}
+
+// A failed catalog check after a compaction is no proof that the old list is current: the message goes in on the process
+// that is there, and the record waits for a send whose check is answered. A changed prompt replaces the process whatever
+// the check says, so the record advances with the text that was sent.
+func TestToolListRefreshWaitsForACatalogCheck(t *testing.T) {
+	for _, changed := range []string{"tools", "prompt"} {
+		t.Run(changed, func(t *testing.T) {
+			home, bin := listFixture(t, "ot-check-")
+			fakeexe.Write(t, filepath.Join(bin, "claude"), fakeClaude)
+			cwd, store := identity.AssistantDir(home), newHubStore()
+			h := startNodeHarness(t, store, true, map[string]any{"codex": map[string]any{"discovery": false, "homes": []string{home}}})
+			prepare := func(prompt string) {
+				t.Helper()
+				h.mustCall("assistant.prepare", map[string]any{"dir": ".persona/assistant", "claude_md": prompt}, nil)
+			}
+			var session string
+			trace := func(suffix string) []string { return listsOf(t, filepath.Join(home, "trace", session+suffix)) }
+			// send delivers one message exactly once.
+			send := func(text string) {
+				t.Helper()
+				params := map[string]any{"cwd": cwd, "launcher": "claude", "text": text}
+				if session != "" {
+					params["session_id"] = session
+				}
+				var reply struct {
+					SessionID string `json:"session_id"`
+				}
+				said := len(trace(".said"))
+				h.mustSendSettled(params, &reply)
+				if session == "" {
+					session = reply.SessionID
+				}
+				h.waitIdle(session)
+				if got := trace(".said"); len(got) != said+1 || !strings.Contains(got[said], text) {
+					t.Fatalf("%q reached the model as %q", text, got[said:])
+				}
+			}
+			type record struct {
+				Revision     int64  `json:"revision"`
+				Fixed        string `json:"fixed_instructions"`
+				Tools        string `json:"tool_list"`
+				NeedsRefresh bool   `json:"needs_refresh"`
+			}
+			stored := func(what string, ok func(record) bool) (r record) {
+				t.Helper()
+				waitUntil(t, 10*time.Second, what, func() bool {
+					var state struct {
+						Opening record `json:"opening_freeze"`
+					}
+					_ = json.Unmarshal(store.getState(session), &state)
+					r = state.Opening
+					return ok(r)
+				})
+				return r
+			}
+			checksFail := func(fail bool) (failed int) {
+				store.mu.Lock()
+				defer store.mu.Unlock()
+				failed, store.failed, store.probesFail = store.failed, 0, fail
+				return failed
+			}
+
+			store.setTools(toolsV1...)
+			prepare("# Prompt one\n")
+			send("hello")
+			want := trace(".tools")
+			stored("the first record", func(r record) bool { return strings.Contains(r.Tools, "kb_search") })
+			h.mustSendSettled(map[string]any{"cwd": cwd, "launcher": "claude", "session_id": session, "text": "TRIGGER_COMPACT"}, nil)
+			compacted := stored("needs_refresh", func(r record) bool { return r.NeedsRefresh })
+			h.waitIdle(session)
+
+			tools := "kb_search"
+			if changed == "tools" {
+				tools = "brand_new"
+				store.setTools(toolsV2...)
+			} else {
+				prepare("# Prompt two\n")
+			}
+			checksFail(true)
+			failed := 0
+			for i := 0; i < 4 && failed == 0; i++ { // one that finds the compaction still settling checks nothing
+				send(fmt.Sprintf("while the check fails %d", i))
+				failed = checksFail(true)
+			}
+			if failed == 0 {
+				t.Fatal("no catalog check failed")
+			}
+			if changed == "tools" {
+				if got := trace(".tools"); len(got) != len(want) {
+					t.Fatalf("a failed check started another process: %d lists after %d", len(got), len(want))
+				}
+				if r := stored("the record", func(record) bool { return true }); r != compacted {
+					t.Fatalf("the record moved from\n%+v\nto\n%+v", compacted, r)
+				}
+				checksFail(false)
+				afterCompaction(t, store, session, want[len(want)-1], func() string {
+					send("once the check is answered")
+					got := trace(".tools")
+					return got[len(got)-1]
+				})
+			}
+			next := stored("the refreshed record", func(r record) bool { return !r.NeedsRefresh && strings.Contains(r.Tools, tools) })
+			sent := capturesForSession(readClaudeCaptures(t, filepath.Join(home, "trace")), session)
+			if system := sent[len(sent)-1].System; next.Revision != compacted.Revision+1 || next.Fixed == "" || !strings.Contains(system, strings.TrimSpace(next.Fixed)) ||
+				strings.Contains(system, "# Prompt two") != (changed == "prompt") {
+				t.Fatalf("after revision %d the record is %+v and the model runs on\n%s", compacted.Revision, next, system)
+			}
+			if got := trace(".tools"); !strings.Contains(got[len(got)-1], tools) {
+				t.Fatalf("the conversation advertises\n%s", got[len(got)-1])
+			}
+		})
+	}
 }
 
 func TestCodexToolListFrozenUntilCompaction(t *testing.T) {

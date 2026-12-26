@@ -20,8 +20,8 @@ func (p *assistantProc) startupCatalog() string {
 
 // staleCatalog is asked where a conversation may take a new tool list: when a warm spare becomes one, before the first
 // message and on the first idle send after a compaction. Any other send keeps the process and the list it has.
-// opening is the record whose list the process advertises, nil when it has none.
-func (n *Node) staleCatalog(ctx context.Context, p *assistantProc, opening *nodeassistant.OpeningRecord) bool {
+// opening is the record whose list the process advertises, nil when it has none. checked is false when the hub did not answer.
+func (n *Node) staleCatalog(ctx context.Context, p *assistantProc, opening *nodeassistant.OpeningRecord) (stale, checked bool) {
 	return localext.Stale(ctx, n.discoverMCP, n.guestMCPSessionID(p.id), p.cwd, p.toolSet, p.guest, func() string {
 		return opening.ListDigest(p.startupCatalog())
 	})

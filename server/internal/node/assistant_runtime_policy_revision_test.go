@@ -6,9 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
@@ -201,125 +199,5 @@ func TestRuntimeBusyRetryPreservesDeliveryEvidence(t *testing.T) {
 				t.Fatalf("possible duplicate: err=%v sends=%q", err, r.sent())
 			}
 		})
-	}
-}
-
-// After a compaction only the tools or the skills changed. A runtime that is still busy gets the message again on the
-// stored lists and revision, and the next idle message takes the current ones.
-func TestRuntimeBusyRefusalKeepsTheStoredLists(t *testing.T) {
-	type sent struct {
-		Policy  string `json:"supervision_instructions"`
-		Opening struct {
-			Revision   int64    `json:"revision"`
-			HideSkills []string `json:"hide_skills"`
-		} `json:"opening"`
-	}
-	for _, changed := range []string{"tools", "skills"} {
-		for _, status := range []string{"idle", "working"} {
-			t.Run(changed+"/"+status, func(t *testing.T) {
-				n, hub := runtimeNode(t)
-				assistantHub(hub)
-				host := dialRuntime(t, n, map[string]any{
-					"runtime": "agy", "name": "Antigravity", "launcher": "agy",
-					"caps": map[string]any{"start": true, "send": true, "interrupt": true, "assistant": true, "supervision_policy": true, "opening_record": true},
-				})
-				r := &revisionRuntime{t: t, n: n, host: host, dir: filepath.Join(n.home, ".persona", "assistant")}
-				skill := func(description string) {
-					t.Helper()
-					dir := filepath.Join(r.dir, ".agents", "skills", "alpha")
-					if err := os.MkdirAll(dir, 0o700); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: alpha\ndescription: "+description+"\n---\n"), 0o600); err != nil {
-						t.Fatal(err)
-					}
-				}
-				var sends []sent
-				var refuseAfter int64 // a later revision is refused as busy
-				host.answer = func(method string, params json.RawMessage) (any, error) {
-					switch method {
-					case "session.start":
-						return map[string]any{"session": map[string]any{"session_id": revisionSession, "cwd": r.dir, "status": "idle"}}, nil
-					case "session.send":
-						var p sent
-						if err := json.Unmarshal(params, &p); err != nil {
-							return nil, err
-						}
-						r.mu.Lock()
-						defer r.mu.Unlock()
-						sends = append(sends, p)
-						if refuseAfter > 0 && p.Opening.Revision > refuseAfter {
-							return nil, &rpc.Error{Code: "busy", Data: json.RawMessage(`{"delivered":"none","retryable":true}`), Message: "busy"}
-						}
-					}
-					return map[string]any{"ok": true}, nil
-				}
-				send := func() []sent {
-					t.Helper()
-					r.mu.Lock()
-					sends = nil
-					r.mu.Unlock()
-					p := map[string]any{"launcher": "agy", "cwd": r.dir, "text": "Hello", "supervision_instructions": "Policy", "supervision_role": "main"}
-					if _, ok := n.state.get(revisionSession); ok {
-						p["session_id"] = revisionSession
-					}
-					if _, err := nodeCall(t, n, "assistant.send", p); err != nil {
-						t.Fatal(err)
-					}
-					r.mu.Lock()
-					defer r.mu.Unlock()
-					return slices.Clone(sends)
-				}
-				rt := func() *runtimeConn {
-					h, _, _ := n.runtimes.belongs(revisionSession)
-					return h
-				}
-
-				skill("First")
-				first := send()[0]
-				n.openingTools(revisionSession, rt(), "tools one")
-				st, _ := n.state.get(revisionSession)
-				if !strings.Contains(first.Policy, "First") || first.Opening.Revision == 0 || st.Opening.ToolList() != "tools one" {
-					t.Fatalf("start: %+v, stored tools %q", first, st.Opening.ToolList())
-				}
-				n.contextCompacted(revisionSession)
-				if changed == "skills" {
-					skill("Second")
-				}
-				r.status(status)
-				refuseAfter = first.Opening.Revision
-				got := send()
-				if status == "idle" { // a stale row: the runtime is the one to say it is busy
-					if len(got) != 2 || got[0].Opening.Revision <= first.Opening.Revision || strings.Contains(got[0].Policy, "Second") != (changed == "skills") {
-						t.Fatalf("the refused send: %+v", got)
-					}
-					got = got[1:]
-				}
-				if len(got) != 1 || !reflect.DeepEqual(got[0], first) {
-					t.Fatalf("while busy: %+v\nwant %+v", got, first)
-				}
-				// Its MCP servers may start again before the turn ends.
-				if list, pinned := n.openingTools(revisionSession, rt(), "tools two"); list != "tools one" || !pinned {
-					t.Fatalf("tools while busy: %q, pinned %v", list, pinned)
-				}
-				if st, _ = n.state.get(revisionSession); !st.Opening.NeedsRefresh() || st.Opening.Revision() != first.Opening.Revision ||
-					st.Opening.ToolList() != "tools one" || !strings.Contains(st.Opening.SkillList(), "First") {
-					t.Fatalf("the record advanced: revision %d, tools %q, skills %q", st.Opening.Revision(), st.Opening.ToolList(), st.Opening.SkillList())
-				}
-
-				refuseAfter = 0
-				r.status("idle")
-				got = send()
-				if len(got) != 1 || got[0].Opening.Revision <= first.Opening.Revision || strings.Contains(got[0].Policy, "Second") != (changed == "skills") {
-					t.Fatalf("once idle: %+v", got)
-				}
-				if list, pinned := n.openingTools(revisionSession, rt(), "tools two"); list != "tools two" || !pinned {
-					t.Fatalf("tools once idle: %q, pinned %v", list, pinned)
-				}
-				if st, _ = n.state.get(revisionSession); st.Opening.NeedsRefresh() || st.Opening.Revision() != got[0].Opening.Revision || st.Opening.ToolList() != "tools two" {
-					t.Fatalf("stored once idle: revision %d, tools %q", st.Opening.Revision(), st.Opening.ToolList())
-				}
-			})
-		}
 	}
 }

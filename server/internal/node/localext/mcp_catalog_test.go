@@ -94,8 +94,8 @@ func TestStaleCatalog(t *testing.T) {
 				probes++
 				return assistantwire.MCPToolsReply{CatalogDigest: tc.now}, tc.err
 			}
-			if stale := Stale(t.Context(), discover, "session", "workspace", "", false, func() string { return tc.startup }); stale != tc.stale || probes != 1 {
-				t.Fatalf("stale %t after %d probes, want %t after 1", stale, probes, tc.stale)
+			if stale, answered := Stale(t.Context(), discover, "session", "workspace", "", false, func() string { return tc.startup }); stale != tc.stale || answered != (tc.err == nil) || probes != 1 {
+				t.Fatalf("stale %t, answered %t after %d probes, want %t, %t after 1", stale, answered, probes, tc.stale, tc.err == nil)
 			}
 		})
 	}
@@ -117,8 +117,8 @@ func TestCatalogProbe(t *testing.T) {
 				}
 				return assistantwire.MCPToolsReply{CatalogDigest: tc.digest}, tc.err
 			}
-			if got := Probe(t.Context(), discover, "session", "workspace", "restricted", true); got != tc.want {
-				t.Fatalf("got %q", got)
+			if got, answered := Probe(t.Context(), discover, "session", "workspace", "restricted", true); got != tc.want || answered != (tc.err == nil) {
+				t.Fatalf("got %q, answered %t", got, answered)
 			}
 		})
 	}
