@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/tdewolff/parse/v2"
@@ -13,8 +14,8 @@ import (
 // Comments and layout in a runtime's JavaScript are for the people reading integrations/, not for the runtime: every
 // personad embeds the packages and every update sends them (TestDistBudget bounds them), so Generate packs a runtime
 // package's .js and .mjs files without them (#28442). Only what stands between two tokens goes, so token for token the
-// packed file is the one in integrations/, and SourcePosition leads a stack trace back. Assets, such as the Claude Code
-// plugin, are packed as they are.
+// packed file is the one in integrations/, and SourcePosition leads a stack trace back. The Claude Code plugin's TypeScript
+// loses its comments only (packedTS).
 func packedJS(rel string, data []byte) []byte {
 	if ext := path.Ext(rel); ext != ".js" && ext != ".mjs" {
 		return data
@@ -122,10 +123,11 @@ func scanJS(src []byte, each func(tt js.TokenType, text []byte)) bool {
 }
 
 // stripJSComments returns src without its `//` and `/* */` comments. Every line break stays; the spaces before a removed
-// comment on its line go with it. A leading `#!` line stays, and so do `/*!` comments, comments naming @license or
-// @preserve, and HTML-like comments (`<!--`, `-->`), which are code in a module. ok is false, and src comes back as it
-// is, when src does not lex or parse, or when the stripped text does not parse to the same syntax tree as src. trimIndent
-// also removes the spaces and tabs outside literals that no two tokens need to stay apart (keepsApart).
+// comment on its line go with it. A leading `#!` line stays, and so do `/*!`, `///`, `//#` and `//@` comments, comments
+// naming @license, @preserve, @ts-…, @jsx… or __PURE__, and HTML-like comments (`<!--`, `-->`), which are code in a
+// module. ok is false, and src comes back as it is, when src does not lex or parse, or when the stripped text does not
+// parse to the same syntax tree as src. trimIndent also removes the spaces and tabs outside literals that no two tokens
+// need to stay apart (keepsApart).
 func stripJSComments(src []byte, trimIndent bool) (out []byte, ok bool) {
 	head, body := splitHashbang(src)
 	stripped, changed, ok := withoutComments(body, trimIndent)
@@ -154,7 +156,8 @@ func splitHashbang(src []byte) (head, body []byte) {
 }
 
 // withoutComments drops the comments of src, telling the lexer where a `/` starts a regular expression the way a
-// parser would (regexAfter). A guess that is wrong comes out in sameSyntax, which the caller runs on the result.
+// parser would (regexAfter). A guess that is wrong comes out in sameSyntax, which the caller runs on the result; for
+// TypeScript, stripTSComments takes no guess.
 func withoutComments(src []byte, trimIndent bool) (out []byte, changed, ok bool) {
 	l := js.NewLexer(parse.NewInputBytes(src))
 	var b bytes.Buffer
@@ -212,7 +215,7 @@ func withoutComments(src []byte, trimIndent bool) (out []byte, changed, ok bool)
 		case js.WhitespaceToken:
 			data := b.Bytes()
 			// These delimiters already separate tokens. Keep line terminators for ASI and the
-			// original stack trace locations. sameSyntax still validates every packed file.
+			// original stack trace locations. sameSyntax still validates every packed script.
 			if trimIndent && (len(data) == 0 || bytes.IndexByte([]byte("\r\n,;:([{"), data[len(data)-1]) >= 0) {
 				trimmed := bytes.TrimLeft(text, " \t")
 				changed = changed || len(trimmed) != len(text)
@@ -301,12 +304,13 @@ var regexKeywords = map[string]bool{
 	"void": true, "throw": true, "case": true, "do": true, "else": true, "yield": true, "await": true,
 }
 
-// keptComment: a comment packed as it is (stripJSComments says which).
+// keptComment: a comment packed as it is, since a licence asks for it or a program reads it (stripJSComments says which).
 func keptComment(text []byte) bool {
 	if !bytes.HasPrefix(text, []byte("//")) && !bytes.HasPrefix(text, []byte("/*")) {
 		return true // HTML-like
 	}
-	return bytes.HasPrefix(text, []byte("/*!")) || bytes.Contains(text, []byte("@license")) || bytes.Contains(text, []byte("@preserve"))
+	return slices.ContainsFunc([]string{"/*!", "///", "//#", "//@"}, func(start string) bool { return bytes.HasPrefix(text, []byte(start)) }) ||
+		slices.ContainsFunc([]string{"@license", "@preserve", "@ts-", "@jsx", "__PURE__"}, func(mark string) bool { return bytes.Contains(text, []byte(mark)) })
 }
 
 // lineBreaks is the line terminators in a block comment, in order: what keeps line numbers, and automatic semicolon

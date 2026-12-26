@@ -510,10 +510,14 @@ To avoid going to the computer and clicking every time, the plugin is split into
   it looks for such a name inside it (`update.CheckRuntimePackages`) and refuses a program that has none.
 - **Packed without comments and layout** (#28442, #42431): `Generate` packs the `.js` and `.mjs` files of the runtime packages (`Packages`, not `Assets`) without their `//` and `/* */` comments,
   the spaces that no two tokens need, and the line breaks that cannot end a statement (`server/internal/runtimepkg/jscomments.go`). A leading `#!` line stays, and so do
-  `/*!` comments, comments naming `@license` or `@preserve`, and HTML-like comments (`<!--`, `-->`, which are code in a module). Each file is parsed before and after with
+  `/*!`, `///`, `//#` and `//@` comments, comments naming `@license`, `@preserve`, `@ts-…`, `@jsx…` or `__PURE__`, and HTML-like comments (`<!--`, `-->`, which are code in a module). Each file is parsed before and after with
   `github.com/tdewolff/parse/v2/js`. If either does not parse, or the two syntax trees differ, the file keeps its lines; `TestRuntimePackagesStripCleanly` fails when a file in
   `integrations/` would fall back that way. The package hash is computed over the packed files, which is what a loader hashes after unpacking. A runtime started straight from an
   `integrations/` checkout hashes its own files, so node offers it its own package once ("Which wins" below).
+  The TypeScript of the Claude Code plugin (`Assets`) loses only its comments (#43046, `server/internal/runtimepkg/tscomments.go`): nothing there parses types, so its spaces and
+  line breaks stay and every other token stays on its line. A file is packed as it is when it does not lex, or when it has a `/` that only a parser could read (a division or the start of a
+  regular expression, as in `a! / b`); `TestAssetsStripCleanly` fails then. The plugin's `version` does not change for
+  this: node writes the files of the same version over the old ones.
 - **A stack trace of a packed script** names lines that `integrations/` does not have. Token for token the two files are the same, so the place can be found again. From `server/`, with the
   package's hash (it is in the path of the file, `runtime-packages/<package>/<hash>/`, and in hello) and one or more places:
 

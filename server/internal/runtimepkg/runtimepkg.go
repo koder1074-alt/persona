@@ -445,6 +445,8 @@ func PackedFiles(src string) (map[string][]File, error) {
 				}
 				if _, runtime := Packages[name]; runtime {
 					data = packedJS(rel, data) // without comments (jscomments.go)
+				} else {
+					data = packedTS(rel, data) // too (tscomments.go)
 				}
 				files = append(files, File{Path: rel, Data: data})
 				n++
