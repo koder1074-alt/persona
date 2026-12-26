@@ -322,6 +322,7 @@ func (c *Component) managedLaunchersView(ctx context.Context) (managedLaunchersV
 
 func (c *Component) processManagedLaunchersView(ctx context.Context, st platform.Store) (managedLaunchersView, bool) {
 	chanGen, chanFresh := c.execChannels.freshGen()
+	listGen := c.execChannels.mutationGen()
 	mc := &c.models.managedCache
 	mc.mu.Lock()
 	now := mc.nowLocked()
@@ -340,13 +341,17 @@ func (c *Component) processManagedLaunchersView(ctx context.Context, st platform
 	if !ok {
 		return managedLaunchersView{list: owned}, false
 	}
-	caps := c.RuntimeCaps(ctx)
+	caps, capsOK := c.runtimeCapsKnown(ctx)
 	merged := WithChannelAliases(owned, catalog, caps)
+	if !capsOK {
+		return managedLaunchersView{list: merged, channels: catalog}, false
+	}
 	snap := buildManagedLaunchersSnapshot(merged, catalog)
 	afterChanGen, afterChanFresh := c.execChannels.freshGen()
 
-	// A channel update during assembly must not let an older snapshot claim the newer generation.
-	if afterChanFresh && chanGen == afterChanGen {
+	// A channel update during assembly must not let an older snapshot claim the newer generation. The book's own
+	// catalog fill and runtime-capabilities refresh change gen too; only an explicit channel mutation blocks caching.
+	if afterChanFresh && listGen == c.execChannels.mutationGen() {
 		mc.mu.Lock()
 		if mc.gen == startGen && mc.ownedLoaded && mc.storeMatchesLocked(st) {
 			mc.snap = snap
@@ -377,7 +382,11 @@ func (c *Component) requestManagedLaunchersView(ctx context.Context, memo *setti
 		if !ok {
 			return managedLaunchersView{list: list}, false
 		}
-		merged := WithChannelAliases(list, catalog, c.RuntimeCaps(ctx))
+		caps, ok := c.runtimeCapsKnown(ctx)
+		merged := WithChannelAliases(list, catalog, caps)
+		if !ok {
+			return managedLaunchersView{list: merged, channels: catalog}, false
+		}
 		assembled = buildManagedLaunchersSnapshot(merged, catalog)
 	} else {
 		view, known := c.processManagedLaunchersView(ctx, st)
