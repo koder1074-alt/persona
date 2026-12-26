@@ -315,3 +315,21 @@ func SendOutcome(err error) string {
 	// No answer (the connection closed, the deadline passed): the node had the request and may have typed it.
 	return db.SendStateUnknown
 }
+
+// RPCCodeOf returns the JSON-RPC error code carried by err, or "" when err is not an *rpc.Error.
+func RPCCodeOf(err error) string {
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		return re.Code
+	}
+	return ""
+}
+
+// ErrorCodeOf returns the JSON "code" field of an error response body, or "" when absent.
+func ErrorCodeOf(body []byte) string {
+	var e struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(body, &e)
+	return e.Code
+}

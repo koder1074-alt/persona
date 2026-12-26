@@ -798,6 +798,7 @@ go server/internal/hub/artifactrules core
 go server/internal/hub/artifacts/app core
 go server/internal/hub/clientop core
 go server/internal/hub/clientop/clientoptest core
+go server/internal/hub/clientop/integration core
 go server/internal/hub/extterminal core
 go server/internal/hub/extterminal/extsocket core
 go server/internal/hub/extterminal/extsocket/extsockettest core

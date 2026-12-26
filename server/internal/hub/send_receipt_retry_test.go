@@ -85,10 +85,10 @@ func TestMessageReceiptDoesNotReopenUnknownOrDelivered(t *testing.T) {
 	store := newReceiptSentStore()
 	h := &Hub{store: store}
 	store.ops.ops["x"] = db.ClientOp{ID: "x", Kind: "message", State: "unknown"}
-	if h.reopenMessageOp(&db.ClientOp{ID: "x", Kind: "message", State: "unknown"}) {
+	if _, ok := h.reopenMessageOp(&db.ClientOp{ID: "x", Kind: "message", State: "unknown"}); ok {
 		t.Fatal("reopened a receipt with no recorded answer")
 	}
-	if h.reopenMessageOp(&db.ClientOp{ID: "x", Kind: "message", State: "done", Result: json.RawMessage(`{"status":200,"body":"e30="}`)}) {
+	if _, ok := h.reopenMessageOp(&db.ClientOp{ID: "x", Kind: "message", State: "done", Result: json.RawMessage(`{"status":200,"body":"e30="}`)}); ok {
 		t.Fatal("reopened a delivered message")
 	}
 }
