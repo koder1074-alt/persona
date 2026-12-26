@@ -343,10 +343,10 @@ struct ReplyTextTests {
         #expect(shown(text) != text) // as a reply it would lose marks
     }
 
-    /// Sizes in em are whole points, as MarkdownUI draws them (`round(size × scale)`, #3188): inline code at 17 is 16
-    /// (#9477), the first heading 22, an agent's quiet words 15.
+    /// Sizes in em are whole points, as MarkdownUI draws them (`round(size × scale)`, #3188): inline code at 17 is 15
+    /// (0.88 em, Issue #41211), the first heading 22, an agent's quiet words 15.
     @Test func emSizesAreWholePointsAsTheChatDraws() {
-        #expect(ReplyMetrics.points(ReplyMetrics.inlineCode, of: 17) == 16)
+        #expect(ReplyMetrics.points(ReplyMetrics.inlineCode, of: 17) == 15)
         #expect(ReplyMetrics.points(ReplyMetrics.heading1.size, of: 17) == 22)
         let s = reply("以 `cb3b` 开头\n\n# 标题")
         let code = (s.string as NSString).range(of: "cb3b").location, title = (s.string as NSString).range(of: "标题").location

@@ -25,10 +25,11 @@ nonisolated enum ReplyMetrics {
     static let lineSpacing: CGFloat = 0.26
     /// Under a paragraph.
     static let paragraphBottom: CGFloat = 10
-    /// The first heading level: its size (em) and the space above and below it.
-    static let heading1 = (size: CGFloat(1.3), top: CGFloat(16), bottom: CGFloat(8))
+    /// The first heading level: its size (em) and the space above and below it. The top gap is at least 2.5× the bottom
+    /// so the heading sits clearly under the block above it (Issue #41211).
+    static let heading1 = (size: CGFloat(1.3), top: CGFloat(20), bottom: CGFloat(8))
     /// The second level, at the text's size.
-    static let heading2 = (top: CGFloat(14), bottom: CGFloat(6))
+    static let heading2 = (top: CGFloat(15), bottom: CGFloat(6))
     /// The third level.
     static let heading3 = (top: CGFloat(12), bottom: CGFloat(4))
     /// The fourth to sixth (#3863): a step smaller (the secondary level's size, em), semibold in the quieter ink
@@ -43,9 +44,10 @@ nonisolated enum ReplyMetrics {
     static let codeLineSpacing: CGFloat = 0.2
     /// A code block's title bar over its code (`ReplyCodeBlock`): Copy's touch height, drawn past the bar's edges.
     static let codeBar: CGFloat = Theme.Size.tapTarget - 2 * Theme.Space.sm
-    /// Inline code (0.94, #9477: SF Mono's x-height is the body's, its wider letters made it look larger), and an
-    /// agent's words between its steps (`QuietMarkdown`), em.
-    static let inlineCode: CGFloat = 0.94
+    /// Inline code's optical size (0.88 em, Issue #41211, matching the table and quiet levels and the Web/Android
+    /// calibration): the monospaced face's visual mass then matches the body words around it. Also an agent's words
+    /// between its steps (`QuietMarkdown`), em.
+    static let inlineCode: CGFloat = 0.88
     static let quiet: CGFloat = 0.88
     /// A table's words (`FittedTable`), em.
     static let table: CGFloat = 0.88
