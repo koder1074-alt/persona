@@ -11,6 +11,7 @@ import (
 // explicit /compact commands so native compactions arm context recovery once
 // without double-firing on explicit /compact checkpoints.
 type CompactionCursor struct {
+	mu              sync.Mutex
 	seen            map[string]struct{}
 	lastInput       string
 	explicitPending int // accepted commands whose checkpoints have not been observed yet
@@ -47,7 +48,11 @@ func ResolveCompactionRoot(dir, conversation string, knownRoot func(string) stri
 // ObserveCompaction initializes or advances the compaction cursor for id under
 // mu and reports whether an unanticipated native compaction requires recovery.
 func ObserveCompaction(mu *sync.Mutex, cursors *map[string]*CompactionCursor, id string, startedNew, readable bool, checkpoints []agytranscript.AgyCheckpoint, lastInput string) (*CompactionCursor, bool) {
+	if mu == nil || cursors == nil {
+		return nil, false
+	}
 	mu.Lock()
+	defer mu.Unlock()
 	cursor := (*cursors)[id]
 	known := cursor != nil
 	if !known && (readable || startedNew) {
@@ -57,7 +62,6 @@ func ObserveCompaction(mu *sync.Mutex, cursors *map[string]*CompactionCursor, id
 		}
 		(*cursors)[id] = cursor
 	}
-	mu.Unlock()
 	if !readable {
 		return cursor, false
 	}
@@ -99,6 +103,8 @@ func (c *CompactionCursor) Observe(checkpoints []agytranscript.AgyCheckpoint, la
 	if c == nil {
 		return false
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.seen == nil {
 		c.seen = make(map[string]struct{}, len(checkpoints))
 	}
@@ -132,7 +138,10 @@ func (c *CompactionCursor) Observe(checkpoints []agytranscript.AgyCheckpoint, la
 // MarkExplicitPending records an accepted explicit /compact command whose
 // transcript checkpoint has not yet been observed.
 func (c *CompactionCursor) MarkExplicitPending() {
-	if c != nil {
-		c.explicitPending++
+	if c == nil {
+		return
 	}
+	c.mu.Lock()
+	c.explicitPending++
+	c.mu.Unlock()
 }

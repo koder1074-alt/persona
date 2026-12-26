@@ -37,7 +37,7 @@ func (m StopMark) At() time.Time { return m.at }
 // NoteStopMark records a user-stop mark for conversation and evicts the oldest
 // entries once marks exceeds StopMarksMax.
 func NoteStopMark(marks *map[string]StopMark, conversation, row string, now time.Time) {
-	if conversation == "" {
+	if marks == nil || conversation == "" {
 		return
 	}
 	if *marks == nil {
@@ -119,6 +119,11 @@ func ClearStopMark(marks map[string]StopMark, id string, at time.Time) bool {
 	return true
 }
 
+func stopMarkExpired(at, now time.Time) bool {
+	elapsed := now.Sub(at)
+	return elapsed < 0 || elapsed > StopGrace
+}
+
 // ApplyStopMarks projects user-stopped AGY conversations as StatusOffline with
 // StopUser onto companion rows in list, and forgets marks once the conversation
 // runs again in a pane or after StopGrace.
@@ -132,7 +137,7 @@ func ApplyStopMarks(marks map[string]StopMark, list []proto.Session, live map[st
 		if !ok {
 			conversation = strings.TrimPrefix(own, "agy-")
 		}
-		if st, ok := marks[conversation]; ok && (row != st.row || now.Sub(st.at) > StopGrace) {
+		if st, ok := marks[conversation]; ok && (row != st.row || stopMarkExpired(st.at, now)) {
 			delete(marks, conversation)
 		}
 	}
@@ -150,7 +155,7 @@ func ApplyStopMarks(marks map[string]StopMark, list []proto.Session, live map[st
 			continue
 		}
 		busy := s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked
-		if busy && now.Sub(st.at) > StopGrace || s.UpdatedAt.After(st.at.Add(StopGrace)) {
+		if busy && stopMarkExpired(st.at, now) || s.UpdatedAt.After(st.at.Add(StopGrace)) {
 			delete(marks, conversation) // it runs again
 			continue
 		}

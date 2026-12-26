@@ -1,6 +1,9 @@
 package agy_test
 
 import (
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
@@ -110,4 +113,48 @@ func TestCompactionEligibilityAndConversationID(t *testing.T) {
 		agy.IsLocalCompactionRuntime("agy", "agy-work", "daemon-1", false) {
 		t.Fatal("non-local agy runtime accepted")
 	}
+}
+
+func TestObserveCompactionConcurrentBaselineAndMarkExplicit(t *testing.T) {
+	var mu sync.Mutex
+	var cursors map[string]*agy.CompactionCursor
+	baseline := []agytranscript.AgyCheckpoint{makeCheckpoint("cp-0", "", false)}
+
+	// Concurrent initial baseline observations must never race or falsely arm recovery.
+	var armed atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, compacted := agy.ObserveCompaction(&mu, &cursors, "agy-11111111-2222-4333-8444-555555555555", false, true, baseline, "input-1")
+			if compacted {
+				armed.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if got := armed.Load(); got != 0 {
+		t.Fatalf("concurrent baseline armed recovery %d times, want 0", got)
+	}
+
+	// Concurrent ObserveCompaction and MarkExplicitPending must be race-free.
+	cursor, _ := agy.ObserveCompaction(&mu, &cursors, "agy-11111111-2222-4333-8444-555555555555", false, true, baseline, "input-1")
+	for i := range 8 {
+		wg.Add(2)
+		go func(i int) {
+			defer wg.Done()
+			cps := append([]agytranscript.AgyCheckpoint{}, baseline...)
+			cps = append(cps, makeCheckpoint(fmt.Sprintf("cp-exp-%d", i), "input-1", true))
+			agy.ObserveCompaction(&mu, &cursors, "agy-11111111-2222-4333-8444-555555555555", false, true, cps, "input-1")
+		}(i)
+		go func() {
+			defer wg.Done()
+			cursor.MarkExplicitPending()
+		}()
+	}
+	wg.Wait()
 }
