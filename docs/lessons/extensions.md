@@ -34,6 +34,10 @@
   field names before decoding into a struct. A typo or a null value can otherwise look like omission.
   Test the saved limits after a rejected call and a corrected retry in the same session.
 
+- A rolling ranking can name the wrong leader this month (#43020). Put a large usage record just
+  before the first day in the reporting time zone and a different model on the first day.
+  Check both rankings and keep the requested dates separate from what actually synced.
+
 - A saved trip can make an old preview's proposed date equal to the current departure
   (#42281). Show the stale-preview message before treating it as a new request for
   the same day. Test a redraw and a second save from the same old page state, and
