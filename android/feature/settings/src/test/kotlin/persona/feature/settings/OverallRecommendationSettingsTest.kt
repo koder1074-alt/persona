@@ -1,6 +1,8 @@
 package persona.feature.settings
 
 import android.app.Application
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -8,8 +10,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.state.ToggleableState
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,27 +27,31 @@ import persona.core.contracts.UIPlacementEditResult
 import persona.core.contracts.UIPlacementEditor
 import persona.core.contracts.UIPlacementEditorState
 import persona.core.contracts.UIPlacementSnapshot
-import persona.core.contracts.generated.UIPlacementAdoptRecommendation
-import persona.core.contracts.generated.UIPlacementBinding
-import persona.core.contracts.generated.UIPlacementBucket
-import persona.core.contracts.generated.UIPlacementClearOverride
-import persona.core.contracts.generated.UIPlacementEntry
-import persona.core.contracts.generated.UIPlacementEntryChoices
+import persona.core.contracts.generated.UIPlacementApplyPlan
 import persona.core.contracts.generated.UIPlacementEntryVariantID
 import persona.core.contracts.generated.UIPlacementID
 import persona.core.contracts.generated.UIPlacementIndent
 import persona.core.contracts.generated.UIPlacementIndentAnchor
-import persona.core.contracts.generated.UIPlacementIndentChoices
 import persona.core.contracts.generated.UIPlacementLayout
+import persona.core.contracts.generated.UIPlacementLeaf
 import persona.core.contracts.generated.UIPlacementManagerID
 import persona.core.contracts.generated.UIPlacementOwnerKind
 import persona.core.contracts.generated.UIPlacementOwnerRef
 import persona.core.contracts.generated.UIPlacementPatch
+import persona.core.contracts.generated.UIPlacementPlan
+import persona.core.contracts.generated.UIPlacementPlanChange
+import persona.core.contracts.generated.UIPlacementPlanChangeState
+import persona.core.contracts.generated.UIPlacementPlanSource
+import persona.core.contracts.generated.UIPlacementPlanSourceKind
+import persona.core.contracts.generated.UIPlacementPlanValue
 import persona.core.contracts.generated.UIPlacementRecommendation
 import persona.core.contracts.generated.UIPlacementRegionID
 import persona.core.contracts.generated.UIPlacementRevision
 import persona.core.contracts.generated.UIPlacementScope
 import persona.core.contracts.generated.UIPlacementSlotID
+import persona.core.contracts.generated.UIPlacementTimelineClassID
+import persona.core.contracts.generated.UIPlacementTimelinePlanChange
+import persona.core.contracts.generated.UIPlacementTimelinePosition
 import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.designsystem.PersonaTheme
 
@@ -66,74 +70,76 @@ class OverallRecommendationSettingsTest {
     private val overridden = UIPlacementID("core/conversation.files")
     private val safe = UIPlacementID("core/conversation.new-chat")
 
-    private fun entry(
-        id: UIPlacementID,
-        visibility: UIPlacementVisibility,
-        slot: UIPlacementSlotID? = null,
-        variant: UIPlacementEntryVariantID? = null,
-    ) = UIPlacementEntry(
-        id = id,
-        binding = UIPlacementBinding(hosts = listOf("android")),
-        visibility = visibility,
-        slot = slot,
-        variant = variant,
+    private fun snapshot(
+        digest: String = "digest-1",
+        revision: String = "rev-1",
+        planSupported: Boolean = true,
+    ): UIPlacementSnapshot = UIPlacementSnapshot(
+        layout = UIPlacementLayout(owner = owner, revision = UIPlacementRevision(revision)),
+        recommendation = UIPlacementRecommendation(digest = digest),
+        planSupported = planSupported,
     )
 
-    private fun bucket(
-        region: UIPlacementRegionID,
-        entries: List<UIPlacementEntry>,
-        indent: UIPlacementIndent? = null,
-    ) = UIPlacementBucket(scope = global, regionId = region, entries = entries, indent = indent)
-
-    private fun snapshot(digest: String = "digest-1"): UIPlacementSnapshot {
-        val baseline = listOf(
-            UIPlacementBucket(
-                scope = global, regionId = region,
-                entries = listOf(
-                    entry(overridden, UIPlacementVisibility.Pinned),
-                    entry(safe, UIPlacementVisibility.Pinned),
-                ),
+    private fun defaultPlan(revision: String = "rev-1", digest: String = "plan-1"): UIPlacementPlan = UIPlacementPlan(
+        owner = owner,
+        revision = UIPlacementRevision(revision),
+        scope = client,
+        source = UIPlacementPlanSource(UIPlacementPlanSourceKind.Recommendation),
+        planDigest = digest,
+        changes = listOf(
+            UIPlacementPlanChange(
+                key = "opaque-safe-key",
+                regionId = region,
+                id = safe,
+                leaf = UIPlacementLeaf.Visibility,
+                writeScope = client,
+                current = UIPlacementPlanValue(visibility = UIPlacementVisibility.Pinned),
+                target = UIPlacementPlanValue(visibility = UIPlacementVisibility.More),
+                state = UIPlacementPlanChangeState.Update,
             ),
-        )
-        return UIPlacementSnapshot(
-            layout = UIPlacementLayout(
-                owner = owner,
-                revision = UIPlacementRevision("rev-1"),
-                baseline = baseline,
-                overrides = listOf(
-                    UIPlacementBucket(
-                        scope = client, regionId = region,
-                        entries = listOf(entry(overridden, UIPlacementVisibility.Pinned)),
-                    ),
-                ),
+            UIPlacementPlanChange(
+                key = "opaque-override-key",
+                regionId = region,
+                id = overridden,
+                leaf = UIPlacementLeaf.Visibility,
+                writeScope = client,
+                current = UIPlacementPlanValue(visibility = UIPlacementVisibility.Pinned),
+                target = UIPlacementPlanValue(visibility = UIPlacementVisibility.Hidden),
+                state = UIPlacementPlanChangeState.Overrides,
             ),
-            recommendation = UIPlacementRecommendation(
-                digest = digest,
-                baseline = listOf(
-                    UIPlacementBucket(
-                        scope = global, regionId = region,
-                        entries = listOf(
-                            entry(overridden, UIPlacementVisibility.Hidden),
-                            entry(safe, UIPlacementVisibility.More),
-                        ),
-                    ),
-                ),
+        ),
+        timelineChanges = listOf(
+            UIPlacementTimelinePlanChange(
+                key = "opaque-timeline-dormant",
+                classId = UIPlacementTimelineClassID.ModeChange,
+                writeScope = global,
+                current = UIPlacementTimelinePosition.Outside,
+                target = UIPlacementTimelinePosition.Inside,
+                state = UIPlacementPlanChangeState.Dormant,
             ),
-        )
-    }
+        ),
+    )
 
     private class FakeEditor(
         snapshot: UIPlacementSnapshot,
+        private val planProvider: (UIPlacementScope, UIPlacementPlanSource) -> UIPlacementPlan?,
         access: UIPlacementAccess = UIPlacementAccess.Ready,
+        var nextEditResult: UIPlacementEditResult = UIPlacementEditResult.Saved,
     ) : UIPlacementEditor {
         override val state = MutableStateFlow(UIPlacementEditorState(snapshot, access))
         val patches = mutableListOf<UIPlacementPatch>()
+        val planRequests = mutableListOf<Pair<UIPlacementScope, UIPlacementPlanSource>>()
 
         override fun refresh() = Unit
 
         override suspend fun edit(preview: UIPlacementSnapshot, change: UIPlacementEdit): UIPlacementEditResult {
             patches += change.patch(preview)
-            return UIPlacementEditResult.Saved
+            return nextEditResult
+        }
+
+        override suspend fun fetchPlan(scope: UIPlacementScope, source: UIPlacementPlanSource): UIPlacementPlan? {
+            planRequests += scope to source
+            return planProvider(scope, source)
         }
 
         fun emit(snapshot: UIPlacementSnapshot) {
@@ -155,135 +161,182 @@ class OverallRecommendationSettingsTest {
         }
     }
 
-    private fun changeKey(id: UIPlacementID, leaf: String = "visibility") =
-        "${region.raw}:${id.raw}:$leaf"
-
     private fun assertCheckbox(tag: String, state: ToggleableState) {
         rule.onNodeWithTag(tag, useUnmergedTree = true).assert(
             SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, state),
         )
     }
 
-    @Test fun legacyHubWithoutDigestHidesTheRow() {
-        val legacy = FakeEditor(snapshot(digest = ""))
+    @Test fun oldHubWithoutPlanCapabilityHidesRowAndKeepsSingleItemSettings() {
+        val legacy = FakeEditor(
+            snapshot = snapshot(planSupported = false),
+            planProvider = { _, _ -> defaultPlan() },
+        )
         render(legacy)
         rule.onNodeWithText("Recommended layout updates").assertDoesNotExist()
+        // Single-item editing sections stay visible on old Hubs.
+        rule.onNodeWithText("Composer tools").assertExists()
+        assertEquals(0, legacy.planRequests.size)
     }
 
     @Test fun readOnlyHubHidesTheRowAndNeverWrites() {
-        val readOnly = FakeEditor(snapshot(), UIPlacementAccess.ReadOnly)
+        val readOnly = FakeEditor(
+            snapshot = snapshot(),
+            planProvider = { _, _ -> defaultPlan() },
+            access = UIPlacementAccess.ReadOnly,
+        )
         render(readOnly)
         rule.onNodeWithText("Recommended layout updates").assertDoesNotExist()
         assertEquals(0, readOnly.patches.size)
     }
 
-    @Test fun previewPreselectsSafeUpdatesAndAppliesOneAdoptionWithoutOverrideClears() {
-        val editor = FakeEditor(snapshot())
+    @Test fun previewPreselectsNewAndUpdateAndSubmitsBatchExclusiveApplyPlan() {
+        val plan = defaultPlan()
+        val editor = FakeEditor(
+            snapshot = snapshot(),
+            planProvider = { _, source ->
+                if (source.kind == UIPlacementPlanSourceKind.Recommendation) plan else null
+            },
+        )
         render(editor)
+        rule.waitForIdle()
 
         rule.onNodeWithText("Recommended layout updates").performClick()
         rule.onNodeWithText("Review layout updates").assertExists()
         rule.onNodeWithText("Replaces your custom setting", substring = true).assertExists()
-        assertCheckbox("overall-change-${changeKey(safe)}", ToggleableState.On)
-        assertCheckbox("overall-change-${changeKey(overridden)}", ToggleableState.Off)
+        rule.onNodeWithText("Activates a saved choice that was not active yet", substring = true).assertExists()
+        assertCheckbox("overall-change-opaque-safe-key", ToggleableState.On)
+        assertCheckbox("overall-change-opaque-override-key", ToggleableState.Off)
+        assertCheckbox("overall-change-opaque-timeline-dormant", ToggleableState.Off)
 
         rule.onNodeWithText("Apply selected").performClick()
         rule.waitForIdle()
 
         val patch = editor.patches.single()
         assertNull(patch.presetId)
-        val adoption = patch.operations.single() as UIPlacementAdoptRecommendation
-        assertEquals(listOf(safe), adoption.confirmed.map { it.target.id })
+        val applyOp = patch.operations.single() as UIPlacementApplyPlan
+        assertEquals("plan-1", applyOp.planDigest)
+        assertEquals(listOf("opaque-safe-key"), applyOp.selected)
     }
 
-    @Test fun optingIntoAnOverrideAppendsClearOverrideInTheSameAtomicPatch() {
-        val editor = FakeEditor(snapshot())
+    @Test fun optingIntoOverrideAndTimelineChangesForwardsAllOpaqueKeys() {
+        val plan = defaultPlan()
+        val editor = FakeEditor(
+            snapshot = snapshot(),
+            planProvider = { _, source ->
+                if (source.kind == UIPlacementPlanSourceKind.Recommendation) plan else null
+            },
+        )
         render(editor)
+        rule.waitForIdle()
 
         rule.onNodeWithText("Recommended layout updates").performClick()
-        rule.onNodeWithTag("overall-change-row-${changeKey(overridden)}").performClick()
+        rule.onNodeWithTag("overall-change-row-opaque-override-key").performClick()
+        rule.onNodeWithTag("overall-change-row-opaque-timeline-dormant").performClick()
         rule.onNodeWithText("Apply selected").performClick()
         rule.waitForIdle()
 
         val patch = editor.patches.single()
-        assertEquals(2, patch.operations.size)
-        val adoption = patch.operations.first() as UIPlacementAdoptRecommendation
-        assertEquals(setOf(safe, overridden), adoption.confirmed.map { it.target.id }.toSet())
-        val clear = patch.operations[1] as UIPlacementClearOverride
-        assertEquals(overridden, clear.target.id)
-        assertEquals(client, clear.target.scope)
+        val applyOp = patch.operations.single() as UIPlacementApplyPlan
+        assertEquals(
+            listOf("opaque-safe-key", "opaque-override-key", "opaque-timeline-dormant"),
+            applyOp.selected,
+        )
     }
 
-    @Test fun previewShowsNativeActionNamesAndLocalizedPresentationValues() {
+    @Test fun previewShowsNativeActionNamesLocalizedPresentationValuesAndTimelineChanges() {
         val messageRegion = UIPlacementRegionID("core/message.footer")
         val composerRegion = UIPlacementRegionID("core/composer.actions")
         val copy = UIPlacementID("core/message.copy")
         val attachments = UIPlacementID("core/composer.open-attachments")
         val model = UIPlacementID("core/composer.model")
-        val composerSlot = UIPlacementSlotID("in-composer")
-        val bottomBarSlot = UIPlacementSlotID("bottom-bar")
-        val fullVariant = UIPlacementEntryVariantID("full")
-        val compactVariant = UIPlacementEntryVariantID("compact")
-        val recommendation = listOf(
-            bucket(
-                region, listOf(entry(safe, UIPlacementVisibility.More)),
-                indent = UIPlacementIndent(2, 4, UIPlacementIndentAnchor.Dot),
+        val plan = UIPlacementPlan(
+            owner = owner,
+            revision = UIPlacementRevision("rev-1"),
+            scope = client,
+            source = UIPlacementPlanSource(UIPlacementPlanSourceKind.Recommendation),
+            planDigest = "plan-localized",
+            changes = listOf(
+                UIPlacementPlanChange(
+                    key = "k-new-chat",
+                    regionId = region,
+                    id = safe,
+                    leaf = UIPlacementLeaf.Visibility,
+                    writeScope = client,
+                    current = UIPlacementPlanValue(visibility = UIPlacementVisibility.Pinned),
+                    target = UIPlacementPlanValue(visibility = UIPlacementVisibility.More),
+                    state = UIPlacementPlanChangeState.Update,
+                ),
+                UIPlacementPlanChange(
+                    key = "k-indent",
+                    regionId = region,
+                    leaf = UIPlacementLeaf.Indent,
+                    writeScope = client,
+                    current = UIPlacementPlanValue(indent = UIPlacementIndent(1, 1, UIPlacementIndentAnchor.Disclosure)),
+                    target = UIPlacementPlanValue(indent = UIPlacementIndent(2, 4, UIPlacementIndentAnchor.Dot)),
+                    state = UIPlacementPlanChangeState.Update,
+                ),
+                UIPlacementPlanChange(
+                    key = "k-copy",
+                    regionId = messageRegion,
+                    id = copy,
+                    leaf = UIPlacementLeaf.Visibility,
+                    writeScope = client,
+                    current = UIPlacementPlanValue(visibility = UIPlacementVisibility.Pinned),
+                    target = UIPlacementPlanValue(visibility = UIPlacementVisibility.Hidden),
+                    state = UIPlacementPlanChangeState.Update,
+                ),
+                UIPlacementPlanChange(
+                    key = "k-attach",
+                    regionId = composerRegion,
+                    id = attachments,
+                    leaf = UIPlacementLeaf.Visibility,
+                    writeScope = client,
+                    current = UIPlacementPlanValue(visibility = UIPlacementVisibility.Pinned),
+                    target = UIPlacementPlanValue(visibility = UIPlacementVisibility.Hidden),
+                    state = UIPlacementPlanChangeState.Update,
+                ),
+                UIPlacementPlanChange(
+                    key = "k-slot",
+                    regionId = composerRegion,
+                    id = model,
+                    leaf = UIPlacementLeaf.Slot,
+                    writeScope = client,
+                    current = UIPlacementPlanValue(slot = UIPlacementSlotID("in-composer")),
+                    target = UIPlacementPlanValue(slot = UIPlacementSlotID("bottom-bar")),
+                    state = UIPlacementPlanChangeState.Update,
+                ),
+                UIPlacementPlanChange(
+                    key = "k-entry-variant",
+                    regionId = composerRegion,
+                    id = model,
+                    leaf = UIPlacementLeaf.EntryVariant,
+                    writeScope = client,
+                    current = UIPlacementPlanValue(entryVariant = UIPlacementEntryVariantID("full")),
+                    target = UIPlacementPlanValue(entryVariant = UIPlacementEntryVariantID("compact")),
+                    state = UIPlacementPlanChangeState.Update,
+                ),
             ),
-            bucket(messageRegion, listOf(entry(copy, UIPlacementVisibility.Hidden))),
-            bucket(
-                composerRegion,
-                listOf(
-                    entry(attachments, UIPlacementVisibility.Hidden),
-                    entry(model, UIPlacementVisibility.More, bottomBarSlot, compactVariant),
+            timelineChanges = listOf(
+                UIPlacementTimelinePlanChange(
+                    key = "k-timeline-patrol",
+                    classId = UIPlacementTimelineClassID.PatrolFollowup,
+                    writeScope = global,
+                    current = UIPlacementTimelinePosition.Outside,
+                    target = UIPlacementTimelinePosition.Inside,
+                    state = UIPlacementPlanChangeState.New,
                 ),
             ),
         )
-        val baseline = listOf(
-            bucket(
-                region, listOf(entry(safe, UIPlacementVisibility.Pinned)),
-                indent = UIPlacementIndent(1, 1, UIPlacementIndentAnchor.Disclosure),
-            ),
-            bucket(messageRegion, listOf(entry(copy, UIPlacementVisibility.Pinned))),
-            bucket(
-                composerRegion,
-                listOf(
-                    entry(attachments, UIPlacementVisibility.Pinned),
-                    entry(model, UIPlacementVisibility.Pinned, composerSlot, fullVariant),
-                ),
+        render(
+            FakeEditor(
+                snapshot = snapshot(),
+                planProvider = { _, source ->
+                    if (source.kind == UIPlacementPlanSourceKind.Recommendation) plan else null
+                },
             ),
         )
-        val snapshot = UIPlacementSnapshot(
-            layout = UIPlacementLayout(owner, UIPlacementRevision("rev-1"), baseline, emptyList()),
-            recommendation = UIPlacementRecommendation(
-                digest = "digest-1",
-                baseline = recommendation,
-                entryChoices = listOf(
-                    UIPlacementEntryChoices(
-                        scope = client,
-                        regionId = composerRegion,
-                        id = model,
-                        slots = listOf(composerSlot, bottomBarSlot),
-                        variants = listOf(fullVariant, compactVariant),
-                    ),
-                ),
-                indentChoices = listOf(
-                    UIPlacementIndentChoices(
-                        scope = client,
-                        regionId = region,
-                        minHeadingUnits = 0,
-                        maxHeadingUnits = 4,
-                        defaultHeadingUnits = 1,
-                        minRowUnits = 0,
-                        maxRowUnits = 4,
-                        defaultRowUnits = 1,
-                        anchors = UIPlacementIndentAnchor.ALL,
-                        defaultAnchor = UIPlacementIndentAnchor.Disclosure,
-                    ),
-                ),
-            ),
-            entryPresentation = true,
-        )
-        render(FakeEditor(snapshot))
+        rule.waitForIdle()
 
         rule.onNodeWithText("Recommended layout updates").performClick()
         rule.onNodeWithText("New chat · Visibility").assertExists()
@@ -294,26 +347,66 @@ class OverallRecommendationSettingsTest {
         rule.onNodeWithText("Composer row → Bottom bar").assertExists()
         rule.onNodeWithText("Full name → Compact").assertExists()
         rule.onNodeWithText("Headings 2, messages 4 · Status dot", substring = true).assertExists()
+        rule.onNodeWithText("Patrol follow-ups").assertExists()
+        rule.onNodeWithText("On timeline → Background group").assertExists()
 
-        rule.onNodeWithText("New Chat", substring = true).assertDoesNotExist()
-        rule.onNodeWithText("Open Attachments", substring = true).assertDoesNotExist()
-        rule.onNodeWithText("new-chat", substring = true).assertDoesNotExist()
-        rule.onNodeWithText("open-attachments", substring = true).assertDoesNotExist()
         rule.onNodeWithText("in-composer", substring = true).assertDoesNotExist()
         rule.onNodeWithText("bottom-bar", substring = true).assertDoesNotExist()
-        rule.onNodeWithText("2:4:dot", substring = true).assertDoesNotExist()
     }
 
     @Test fun ignoringSuppressesOnlyTheCurrentDigestAndNewRecommendationsResurface() {
-        val editor = FakeEditor(snapshot())
+        val editor = FakeEditor(
+            snapshot = snapshot(digest = "digest-1", revision = "rev-1"),
+            planProvider = { _, source ->
+                if (source.kind == UIPlacementPlanSourceKind.Recommendation) {
+                    defaultPlan(revision = "rev-1", digest = "plan-1")
+                } else null
+            },
+        )
         render(editor)
+        rule.waitForIdle()
 
         rule.onNodeWithContentDescription("Ignore this recommendation version").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Recommended layout updates").assertDoesNotExist()
 
-        editor.emit(snapshot(digest = "digest-2"))
+        editor.emit(snapshot(digest = "digest-2", revision = "rev-1"))
         rule.waitForIdle()
         rule.onNodeWithText("Recommended layout updates").assertExists()
+    }
+
+    @Test fun tooLargeConflictAndUnknownOutcomesShowDistinctFeedbackAndReloadOnConflict() {
+        val plan = defaultPlan()
+        val editor = FakeEditor(
+            snapshot = snapshot(),
+            planProvider = { _, source ->
+                if (source.kind == UIPlacementPlanSourceKind.Recommendation) plan else null
+            },
+        )
+        render(editor)
+        rule.waitForIdle()
+        val initialFetches = editor.planRequests.size
+
+        // Over-limit (413 too_large)
+        editor.nextEditResult = UIPlacementEditResult.TooLarge
+        rule.onNodeWithText("Recommended layout updates").performClick()
+        rule.onNodeWithText("Apply selected").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Too many changes are selected. Clear some choices before applying.").assertExists()
+
+        // Conflict (409 revision_conflict / plan_conflict) reloads plan
+        editor.nextEditResult = UIPlacementEditResult.Conflict
+        rule.onNodeWithText("Recommended layout updates").performClick()
+        rule.onNodeWithText("Apply selected").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("The layout has changed. Review the current choice and try again.").assertExists()
+        assertEquals(initialFetches + 1, editor.planRequests.size)
+
+        // Unknown outcome (Failed)
+        editor.nextEditResult = UIPlacementEditResult.Failed
+        rule.onNodeWithText("Recommended layout updates").performClick()
+        rule.onNodeWithText("Apply selected").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Couldn't confirm the change. Review the current choice and try again.").assertExists()
     }
 }

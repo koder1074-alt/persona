@@ -538,6 +538,7 @@
     <string name="settings_layout_recommendation_update_dialog_title">レイアウト更新を確認</string>
     <string name="settings_layout_recommendation_update_dialog_body">安全な更新はすでに選択されています。手動で設定した内容を置き換える変更は、明示的に選択しない限り適用されません。</string>
     <string name="settings_layout_recommendation_update_override">カスタム設定を置き換えます</string>
+    <string name="settings_layout_recommendation_update_dormant">未適用だった保存済みの選択を有効にします</string>
     <string name="settings_layout_recommendation_update_apply">選択した変更を適用</string>
     <string name="settings_layout_recommendation_update_none">変更を1件以上選択してください。</string>
     <string name="settings_layout_recommendation_update_too_many">選択した変更が多すぎます。一部の選択を解除してから適用してください。</string>

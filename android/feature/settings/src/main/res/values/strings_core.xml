@@ -547,6 +547,7 @@
     <string name="settings_layout_recommendation_update_dialog_title">Review layout updates</string>
     <string name="settings_layout_recommendation_update_dialog_body">Safe updates are selected. Changes that replace a setting you made stay unselected unless you choose them.</string>
     <string name="settings_layout_recommendation_update_override">Replaces your custom setting</string>
+    <string name="settings_layout_recommendation_update_dormant">Activates a saved choice that was not active yet</string>
     <string name="settings_layout_recommendation_update_apply">Apply selected</string>
     <string name="settings_layout_recommendation_update_none">Select at least one change.</string>
     <string name="settings_layout_recommendation_update_too_many">Too many changes are selected. Clear some choices before applying.</string>

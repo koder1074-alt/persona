@@ -538,6 +538,7 @@
     <string name="settings_layout_recommendation_update_dialog_title">查看布局更新</string>
     <string name="settings_layout_recommendation_update_dialog_body">已默认选择安全更新。会替换你手动设置的项目默认不勾选，只有明确选择后才会应用。</string>
     <string name="settings_layout_recommendation_update_override">将替换你的自定义设置</string>
+    <string name="settings_layout_recommendation_update_dormant">将启用尚未生效的历史选择</string>
     <string name="settings_layout_recommendation_update_apply">应用所选更改</string>
     <string name="settings_layout_recommendation_update_none">请至少选择一项更改。</string>
     <string name="settings_layout_recommendation_update_too_many">所选更改过多，请取消部分选择后再应用。</string>
