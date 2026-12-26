@@ -453,7 +453,23 @@ func parseYqFilter(args []string) ([]string, bool) {
 		}
 		break
 	}
-	if i >= len(args) || !strings.HasPrefix(args[i], ".") || isGuardedYqDotfile(args[i]) || !isSafeYqFilterExpr(args[i]) {
+	if i >= len(args) {
+		return nil, false
+	}
+	expr := strings.TrimSpace(args[i])
+	if expr == "" {
+		return nil, false
+	}
+	switch expr[0] {
+	case '.':
+		if isGuardedYqDotfile(expr) {
+			return nil, false
+		}
+	case '[', '{', '(':
+	default:
+		return nil, false
+	}
+	if !isSafeYqFilterExpr(expr) {
 		return nil, false
 	}
 	return args[i+1:], true

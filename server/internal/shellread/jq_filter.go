@@ -55,48 +55,74 @@ func isSafeYqFilterExpr(expr string) bool {
 	if !isSafeJqFilterExpr(expr) {
 		return false
 	}
-	inStr := false
-	for i := 0; i < len(expr); i++ {
-		b := expr[i]
-		if inStr {
-			if b == '\\' && i+1 < len(expr) {
-				i++
-				continue
-			}
-			if b == '"' {
-				inStr = false
-			}
-			continue
-		}
+	return scanYqNoAssignment(expr, 0, len(expr), 0)
+}
+
+func scanYqNoAssignment(s string, start, end, depth int) bool {
+	if depth > maxJqFilterDepth {
+		return false
+	}
+	for i := start; i < end; {
+		b := s[i]
 		if b == '"' {
-			inStr = true
+			i++
+			for i < end {
+				c := s[i]
+				if c == '\\' {
+					if i+1 >= end {
+						return false
+					}
+					if s[i+1] == '(' {
+						innerStart := i + 2
+						innerEnd, ok := findMatchingJqParen(s, innerStart, end)
+						if !ok || !scanYqNoAssignment(s, innerStart, innerEnd, depth+1) {
+							return false
+						}
+						i = innerEnd + 1
+						continue
+					}
+					i += 2
+					continue
+				}
+				if c == '"' {
+					i++
+					break
+				}
+				i++
+			}
 			continue
 		}
 		if b == '#' {
-			for i < len(expr) && expr[i] != '\n' {
+			for i < end && s[i] != '\n' {
 				i++
 			}
 			continue
 		}
 		if b == '=' {
 			prev := byte(0)
-			if i > 0 {
-				prev = expr[i-1]
+			if i > start {
+				prev = s[i-1]
 			}
 			next := byte(0)
-			if i+1 < len(expr) {
-				next = expr[i+1]
+			if i+1 < end {
+				next = s[i+1]
 			}
-			// Allow ==, !=, <=, >=; reject =, |=, //=, +=, -=, *=, /=, %=.
+			// Allow ==, !=, <=, >=; reject =, |=, //=, +=, -=, *=, /=, %=, ===, |==.
 			if next == '=' {
-				i++
+				switch prev {
+				case '=', '|', '+', '-', '*', '/', '%':
+					return false
+				}
+				i += 2
 				continue
 			}
 			if prev == '!' || prev == '<' || prev == '>' {
+				i++
 				continue
 			}
 			return false
 		}
+		i++
 	}
 	return true
 }
