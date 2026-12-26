@@ -993,6 +993,22 @@ func formatVirtualDisplayBackend(backend string) string {
 	}
 }
 
+// screenshotSaveDir returns the private directory used for captured
+// screenshots. The hub data directory is used in production; standalone
+// runs fall back to a per-user cache directory instead of a fixed path in
+// the world-writable shared temp root, which is exposed to symlink attacks
+// and multi-instance collisions.
+func screenshotSaveDir(dataDir string) (string, error) {
+	if strings.TrimSpace(dataDir) != "" {
+		return filepath.Join(dataDir, "screenshots"), nil
+	}
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(cacheDir, "persona-phone", "screenshots"), nil
+}
+
 func formatScreenshotCapture(dev deviceEntry, obs screenObserveResponse, dataDir string) (string, error) {
 	var b strings.Builder
 	b.WriteString(formatDeviceHeader(dev))
@@ -1007,9 +1023,9 @@ func formatScreenshotCapture(dev deviceEntry, obs screenObserveResponse, dataDir
 	if err != nil {
 		return "", fmt.Errorf("failed to decode screenshot base64: %w", err)
 	}
-	saveDir := filepath.Join(os.TempDir(), "persona-phone-screenshots")
-	if strings.TrimSpace(dataDir) != "" {
-		saveDir = filepath.Join(dataDir, "screenshots")
+	saveDir, err := screenshotSaveDir(dataDir)
+	if err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(saveDir, 0700); err != nil {
 		return "", err
