@@ -73,8 +73,8 @@ func TestCodexStartKeepsRolloutHome(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := codexSourceID(home, rawID, n.codexInventory().LegacyHome)
-			if s.SessionID != want || n.panes["w1:p2"] != want {
-				t.Fatalf("start returned %q, bound %q, want %q", s.SessionID, n.panes["w1:p2"], want)
+			if s.SessionID != want || n.panes.Session("w1:p2") != want {
+				t.Fatalf("start returned %q, bound %q, want %q", s.SessionID, n.panes.Session("w1:p2"), want)
 			}
 			gotHome, thread, ok := n.codexThread(s.SessionID)
 			if !ok || gotHome != home || thread != rawID {
@@ -258,7 +258,7 @@ func TestCodexSamePromptStartsClaimDistinctThreads(t *testing.T) {
 	}
 	n.mu.Lock()
 	bound := map[string]bool{}
-	for _, id := range n.panes {
+	for _, id := range n.panes.All() {
 		bound[id] = true
 	}
 	n.mu.Unlock()

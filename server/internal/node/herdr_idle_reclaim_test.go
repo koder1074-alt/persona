@@ -169,7 +169,7 @@ func TestFinishedTerminalHerdrTabMarkFallback(t *testing.T) {
 		f.reply("session.snapshot", snapshot(nil, nil, nil, []any{shellPane("w1:p1", "w1:t1", "w1", cwd, "")}))
 		f.setScreen("w1:p1", "% ")
 		n.mu.Lock()
-		n.panes = map[string]string{}
+		n.panes = boundPanes(nil)
 		n.herdrTabMarks = map[string]herdrTabMark{"w1:p1": {server: "1", id: sidA}}
 		n.mu.Unlock()
 		for _, got := range rounds(t, n, time.Now(), 0, testGrace, 3*testGrace) {
@@ -193,7 +193,7 @@ func TestFinishedTerminalUnmarkedShellStays(t *testing.T) {
 	f.reply("session.snapshot", snapshot(nil, nil, nil, []any{shellPane("w1:p1", "w1:t1", "w1", cwd, "")}))
 	f.setScreen("w1:p1", "% ")
 	n.mu.Lock()
-	n.panes = map[string]string{}
+	n.panes = boundPanes(nil)
 	n.mu.Unlock()
 	for _, got := range rounds(t, n, time.Now(), 0, testGrace, 3*testGrace) {
 		if len(got) != 0 {
@@ -224,16 +224,21 @@ func TestFinishedTerminalSessionMovedPanes(t *testing.T) {
 	}
 }
 
-// The same session moving to a new pane drops its binding to the old one.
+// The same session moving to a new pane drops its binding to the old one, and a grant ends with the binding it was for.
 func TestBindPaneDropsStaleBinding(t *testing.T) {
 	n, _, _ := herdrNode(t)
+	first, second := bindReadonlyReport(t, n, "w1:p1", sidA), bindReadonlyReport(t, n, "w1:p2", sidB)
 	n.bindPane("w1:p1", sidA)
 	n.bindPane("w1:p2", sidB)
+	if reg := n.readonlyRegistry(); !reg.Has(first) || !reg.Has(second) {
+		t.Fatal("a repeated hook ended the grant of an unchanged binding")
+	}
 	n.bindPane("w1:p3", sidA)
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if _, ok := n.panes["w1:p1"]; ok || n.panes["w1:p3"] != sidA || n.panes["w1:p2"] != sidB {
+	if n.panes.Session("w1:p1") != "" || n.panes.Session("w1:p3") != sidA || n.panes.Session("w1:p2") != sidB || n.readonlyRegistry().Has(first) || !n.readonlyRegistry().Has(second) {
 		t.Fatalf("panes = %v", n.panes)
+	}
+	if n.bindPane("w1:p2", sidC); n.readonlyRegistry().Has(second) {
+		t.Fatal("the pane's next session left the previous one's grant")
 	}
 }
 

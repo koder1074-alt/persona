@@ -308,7 +308,7 @@ func (n *Node) finishedAgentPaneLocked(h host.Host, p host.Agent, inUse map[stri
 	if id == "" {
 		return finishedPane{}, false // not one Persona opened for an Agent
 	}
-	if bound := n.panes[p.PaneID]; bound != "" {
+	if bound := n.panes.Session(p.PaneID); bound != "" {
 		if a, running := n.agents[bound]; running && (a.PaneID == "" || a.PaneID == p.PaneID) {
 			return finishedPane{}, false
 		}
@@ -341,7 +341,7 @@ func (n *Node) finishedAgentPaneLocked(h host.Host, p host.Agent, inUse map[stri
 // worktreeShellLocked: p is the first shell of an Agent's worktree (markWorktreeShell), with no Agent in it, not
 // bound to a session and nobody watching it. n.mu held.
 func (n *Node) worktreeShellLocked(p host.Agent, marks bool, inUse map[string]bool) bool {
-	if p.Agent != "" || inUse[p.PaneID] || n.panes[p.PaneID] != "" || n.terms[panePrefix+p.PaneID] != nil {
+	if p.Agent != "" || inUse[p.PaneID] || n.panes.Session(p.PaneID) != "" || n.terms[panePrefix+p.PaneID] != nil {
 		return false
 	}
 	if _, kept := n.keptStarts[p.PaneID]; kept || n.codexWaiting[p.PaneID] != nil {
@@ -490,17 +490,14 @@ func (n *Node) closeFinishedPane(ctx context.Context, c finishedPane, screen [32
 		n.state.persistMu.Lock()
 		n.mu.Lock()
 		saved, persist, _ := n.state.updateRecordLocked(c.id, nil, func(v *sessionState) bool {
-			owner := n.panes[p.PaneID]
+			owner := n.panes.Session(p.PaneID)
 			if _, live := n.agents[c.id]; live || ctx.Err() != nil || !n.hostCurrent(c.h) || (owner != "" && owner != c.id) ||
 				v.paneRun != st.paneRun || v.Pane != st.Pane || v.OrcaTerminal != nil || v.Incarnation != st.Incarnation || v.CreationID != st.CreationID ||
 				!v.StartedAt.Equal(st.StartedAt) || v.RanAt != st.RanAt || v.StopCause != st.StopCause || v.StopCauseAt != st.StopCauseAt {
 				return false
 			}
 			v.Pane, v.ReclaimedHerdr, v.PersonaTab = "", true, false
-			if owner == c.id {
-				delete(n.panes, p.PaneID)
-				n.readonlyRegistryLocked().RevokePane(p.PaneID)
-			}
+			n.panes.ReleaseIf(n.paneGrantsLocked(), p.PaneID, c.id)
 			return true
 		})
 		n.mu.Unlock()
@@ -510,7 +507,7 @@ func (n *Node) closeFinishedPane(ctx context.Context, c finishedPane, screen [32
 		n.state.persistMu.Unlock()
 	}
 	n.mu.Lock()
-	if owner := n.panes[p.PaneID]; owner == "" || owner == c.id {
+	if owner := n.panes.Session(p.PaneID); owner == "" || owner == c.id {
 		delete(n.finishedSince, p.PaneID)
 		delete(n.agentTerms, p.PaneID)
 		delete(n.agentRoots, p.PaneID)

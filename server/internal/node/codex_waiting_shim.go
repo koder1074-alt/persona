@@ -177,9 +177,9 @@ func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode stri
 	n.state.put(w.id, st)
 	n.mu.Lock()
 	previous := n.codexWaiting[pane]
-	n.panes[pane] = w.id // given back by the hub after a restart, which is how the row is known again (codexWaitOf)
+	// The hub gives the binding back after a restart, which is how the row is known again (codexWaitOf).
+	n.panes.BindWaiting(n.paneGrantsLocked(), reportToken, pane, w.id)
 	n.addCodexWaitLocked(w)
-	n.readonlyRegistryLocked().Bind(reportToken, pane, w.id, true)
 	n.mu.Unlock()
 	if previous != nil && previous.manual {
 		n.state.setPane(previous.id, "") // an explicit start took a pane discovered while its tab was opening
@@ -206,10 +206,7 @@ func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode stri
 // holds n.mu, so overlapping refreshes create just one id. Only Persona starts have a recorded launcher.
 func (n *Node) watchManualCodexLocked(a host.Agent) *codexWait {
 	w := &codexWait{id: codexWaitID(), pane: a.PaneID, cwd: firstNonEmpty(a.ForegroundCwd, a.Cwd), began: time.Now().UTC(), manual: true}
-	if n.panes == nil {
-		n.panes = map[string]string{}
-	}
-	n.panes[w.pane] = w.id
+	n.panes.Relabel(w.pane, w.id)
 	n.addCodexWaitLocked(w)
 	return w
 }
@@ -245,7 +242,7 @@ func (n *Node) codexWaitOf(pane string) *codexWait {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	w := n.codexWaiting[pane]
-	id := n.panes[pane]
+	id := n.panes.Session(pane)
 	if w != nil || !isCodexWaitID(id) || n.state == nil {
 		return w
 	}
@@ -253,7 +250,7 @@ func (n *Node) codexWaitOf(pane string) *codexWait {
 	if !ok || st.Pane != pane {
 		return nil
 	}
-	if w = n.codexWaiting[pane]; w == nil && n.panes[pane] == id {
+	if w = n.codexWaiting[pane]; w == nil && n.panes.Session(pane) == id {
 		w = &codexWait{id: id, pane: pane, cwd: st.Cwd, began: st.StartedAt, manual: st.Launcher == ""}
 		n.addCodexWaitLocked(w)
 	}
@@ -568,10 +565,7 @@ func (n *Node) codexWaitGone(ctx context.Context, w *codexWait) bool {
 	if n.codexWaiting[w.pane] == w {
 		delete(n.codexWaiting, w.pane)
 	}
-	if n.panes[w.pane] == w.id {
-		delete(n.panes, w.pane)
-		n.readonlyRegistryLocked().RevokePane(w.pane)
-	}
+	n.panes.ReleaseIf(n.paneGrantsLocked(), w.pane, w.id)
 	n.mu.Unlock()
 	n.state.setPane(w.id, "")
 	n.logf("codex %s: left its pane before it had a thread; row %s goes", w.pane, w.id)
@@ -665,8 +659,8 @@ func (n *Node) attachCodexWait(ctx context.Context, w *codexWait, thread, how st
 		bindings = n.codexManual
 	}
 	occupied := n.agents[thread].PaneID
-	belongsElsewhere := occupied != "" && occupied != w.pane || !n.codexThreadAvailableLocked(w.pane, thread, bindings)
-	if n.codexWaiting[w.pane] != w || n.panes[w.pane] != w.id || belongsElsewhere {
+	belongsElsewhere := occupied != "" && occupied != w.pane || !n.codexThreadAvailableLocked(w.pane, thread, maps.All(bindings))
+	if n.codexWaiting[w.pane] != w || n.panes.Session(w.pane) != w.id || belongsElsewhere {
 		n.mu.Unlock()
 		if state != nil {
 			state.persistMu.Unlock()
@@ -678,7 +672,7 @@ func (n *Node) attachCodexWait(ctx context.Context, w *codexWait, thread, how st
 		persists = state.stageCodexWaitPromotion(w.id, thread, w.pane, w.manual)
 	}
 	delete(n.codexWaiting, w.pane)
-	n.panes[w.pane] = thread
+	n.panes.Promote(n.paneGrantsLocked(), w.pane, w.id, thread)
 	if row, ok := n.agents[w.id]; ok && row.PaneID == w.pane {
 		delete(n.agents, w.id)
 		if _, exists := n.agents[thread]; !exists {
@@ -690,7 +684,6 @@ func (n *Node) attachCodexWait(ctx context.Context, w *codexWait, thread, how st
 			n.onAgentsList[thread] = true
 		}
 	}
-	n.readonlyRegistryLocked().RebindPane(w.pane, w.id, thread)
 	if n.codexAttached == nil {
 		n.codexAttached = map[string]codexAttach{}
 	}

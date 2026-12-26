@@ -287,7 +287,7 @@ func TestOrcaFinishedTerminalSurvivesNodeRestart(t *testing.T) {
 	f.idleShell()
 	n.hosts = host.NewRegistry(f.h)
 	n.state.merge(map[string]sessionState{sidA: st})
-	n.panes = n.state.panes()
+	n.panes = boundPanes(n.state.panes())
 	listed, err := n.listPanes(t.Context())
 	if err != nil {
 		t.Fatal(err)

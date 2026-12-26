@@ -560,10 +560,7 @@ func (n *Node) watchLateCodex(c *engineCarry, prompt string) {
 	pane := p.a.PaneID
 	began := c.legs[len(c.legs)-1].Until // before the start: its thread began after it
 	n.mu.Lock()
-	if n.panes[pane] == c.id {
-		delete(n.panes, pane)
-		n.readonlyRegistryLocked().RevokePane(pane)
-	}
+	n.panes.ReleaseIf(n.paneGrantsLocked(), pane, c.id)
 	if n.codexStarting == nil {
 		n.codexStarting = map[string]bool{}
 	}

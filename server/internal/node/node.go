@@ -64,6 +64,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	"github.com/nwverse/persona/server/internal/node/steerrest"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
@@ -313,7 +314,7 @@ type Node struct {
 	lastPanes map[string]string
 	launches  map[string]claudeLaunch // herdr pane -> how Persona started its Claude, for herdr's restore (herdrresume.go)
 	resumes   resumeLocks             // one resume report at a time per herdr pane (herdrresume.go reportResume)
-	panes     map[string]string       // pane id -> session id (learned from hooks)
+	panes     panes.PaneBook          // which session runs in which pane; written only through its operations
 	idAlias   map[string]paneAlias    // fallback row id -> the session the pane turned out to run (pifamily.go)
 	layouts   map[string]layout       // host kind -> space / slot names from its last snapshot
 	processes assistant.Processes[*assistantProc]
@@ -738,7 +739,6 @@ func New(version string, args ...any) (*Node, error) {
 		paths:   map[string]string{},
 		watches: map[string]*watch{},
 		agents:  map[string]host.Agent{},
-		panes:   map[string]string{},
 
 		metas:    map[string]quickMeta{},
 		bgScans:  map[string]*bgScan{},
@@ -1177,11 +1177,7 @@ func (n *Node) fetchState(ctx context.Context) bool {
 	go n.recoverAssistantTasksAfterConfig(ctx, func(id, text string) error { return n.recoverAssistantSend(ctx, id, text) })
 	panes := n.state.panes()
 	n.mu.Lock()
-	for pane, id := range panes {
-		if _, ok := n.panes[pane]; !ok {
-			n.panes[pane] = id
-		}
-	}
+	n.panes.RestoreMissing(panes)
 	n.mu.Unlock()
 	n.cursor.roots.SetAuthorityReady(true)
 	n.cursor.roots.Restore(n.cursorBridgeHost())

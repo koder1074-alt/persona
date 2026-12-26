@@ -126,9 +126,9 @@ func TestSessionInfoCheckStopped(t *testing.T) {
 			n.agents[remoteRaw] = host.Agent{Agent: "codex", PaneID: "live", AgentStatus: proto.StatusIdle}
 			check(false)
 			delete(n.agents, remoteRaw)
-			n.panes["unmapped"] = remoteRaw
+			n.panes.Bind(n.paneGrantsLocked(), "unmapped", remoteRaw)
 			check(false)
-			delete(n.panes, "unmapped")
+			n.panes.Forget(n.paneGrantsLocked(), "unmapped")
 			n.codexClaims = map[string]string{remoteRaw: "binding"}
 			check(false)
 			n.codexClaims = nil

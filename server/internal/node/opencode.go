@@ -36,7 +36,7 @@ func (n *Node) opencodeSession(a host.Agent) string {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.panes[a.PaneID]
+	return n.panes.Session(a.PaneID)
 }
 
 // mergeOpencodeRow completes a herdr opencode row with what the plugin lists for the same session.

@@ -203,6 +203,8 @@ var movedClusters = []struct {
 	// Goal-pause coordination (#33849/#33940) extracted from the retained codex_goal_sync.go. W8-2c (#33387) folded
 	// node/goalpause into sessionexec/goalpause; W10-2g moved it to node/sessionexec/goalpause.
 	{"node", "node/sessionexec/goalpause", nil, nil},
+	// The pane bindings (#33387) were a map field of the root's Node; the root keeps the calls, made under its lock.
+	{"node", "node/sessionexec/panes", nil, nil},
 	// Hub watch stdio-silence / transcript rendering (#30709); stdio_stop.go and node.go stay root.
 	{"node", "node/hubwatch", nil, nil},
 	// Checkpoint rewind (#32176) extracted from the retained checkpoint.go and its platform process files.

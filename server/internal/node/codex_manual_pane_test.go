@@ -146,7 +146,7 @@ func TestManualCodexPaneNeedsAnUnambiguousThread(t *testing.T) {
 		t.Fatal("the manual pane took another start's in-flight claim")
 	}
 	n.unclaimCodexThread(first)
-	n.panes["w1:p77"] = first // a previous app start is remembered for restore, but its tab is closed
+	n.panes.Bind(n.paneGrantsLocked(), "w1:p77", first) // a previous app start is remembered for restore, but its tab is closed
 	// Both panes can hear the same thread before a refresh has published its owner.
 	var group sync.WaitGroup
 	var attached [2]bool
@@ -211,7 +211,7 @@ func TestManualCodexPanesKeepTheirIdentityAcrossRefreshAndRestart(t *testing.T) 
 	if err := json.Unmarshal(wire, &restarted.state.Sessions); err != nil {
 		t.Fatal(err)
 	}
-	restarted.panes = restarted.state.panes()
+	restarted.panes = boundPanes(restarted.state.panes())
 	restarted.codices = newCodexRegistry()
 	codeHome := filepath.Join(home, ".codex")
 	restarted.configureCodex(proto.CodexConfig{Homes: []string{codeHome}})

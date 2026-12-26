@@ -399,7 +399,7 @@ func (d resumeBuildDeps) StateView(id string) (herdr.BackfillState, bool) {
 	}, true
 }
 
-func (d resumeBuildDeps) PaneSession(pane string) string { return d.n.panes[pane] }
+func (d resumeBuildDeps) PaneSession(pane string) string { return d.n.panes.Session(pane) }
 
 func (d resumeBuildDeps) LayoutTabTokens() map[string]string {
 	out := map[string]string{}

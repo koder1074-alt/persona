@@ -144,8 +144,7 @@ func (n *Node) evictHerdrPane(h *herdrHost, pane string) {
 			}
 		}
 	}
-	delete(n.panes, pane)
-	n.readonlyRegistryLocked().RevokePane(pane)
+	n.panes.Forget(n.paneGrantsLocked(), pane)
 	for id, alias := range n.idAlias {
 		if alias.pane == pane {
 			delete(n.idAlias, id)
@@ -699,7 +698,7 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 		if a.Agent == cursorAgent { // its native conversation id (cursor-cli-<uuid>), falling back to cursor-<pane> (cursor_pane.go)
 			cursorAgents = append(cursorAgents, a)
 			if a.PaneID != "" {
-				cursorBound[a.PaneID] = n.panes[a.PaneID]
+				cursorBound[a.PaneID] = n.panes.Session(a.PaneID)
 			}
 			continue
 		}
@@ -835,7 +834,7 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 		}
 		if id == "" {
 			n.mu.Lock()
-			id = n.panes[a.PaneID]
+			id = n.panes.Session(a.PaneID)
 			n.mu.Unlock()
 			if isCodexWaitID(id) {
 				id = "" // a Codex that waited for its first message ran here (codex_waiting.go); this agent is another
@@ -862,7 +861,7 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 	for _, a := range codex {
 		w := n.codexWaitOf(a.PaneID)
 		n.mu.Lock()
-		bound := n.panes[a.PaneID]
+		bound := n.panes.Session(a.PaneID)
 		n.mu.Unlock()
 		reported := a.SessionID()
 		if w == nil && reported == "" && isCodexWaitID(bound) {
@@ -937,10 +936,10 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 		n.agentsCommitted = gen
 	}
 	for id, a := range m {
-		if isCodexWaitID(id) && n.panes[a.PaneID] != id {
+		if isCodexWaitID(id) && n.panes.Session(a.PaneID) != id {
 			// The look for threads won a concurrent refresh. Follow the current binding, including a pane that left.
 			delete(m, id)
-			if bound := n.panes[a.PaneID]; bound != "" && !isCodexWaitID(bound) && !liveTaken(m, bound) {
+			if bound := n.panes.Session(a.PaneID); bound != "" && !isCodexWaitID(bound) && !liveTaken(m, bound) {
 				m[bound] = a
 			}
 		}
@@ -949,7 +948,7 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 		if n.codexStarting[a.PaneID] || n.state.isLoading() {
 			continue // the app's start, or the manager's stored binding, has the identity for this pane
 		}
-		if bound := n.panes[a.PaneID]; bound != "" {
+		if bound := n.panes.Session(a.PaneID); bound != "" {
 			if !liveTaken(m, bound) {
 				m[bound] = a // another refresh already created its row or attached its thread
 			}
@@ -977,9 +976,6 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 	if n.idAlias == nil {
 		n.idAlias = map[string]paneAlias{}
 	}
-	if n.panes == nil {
-		n.panes = map[string]string{}
-	}
 	live := map[string]bool{}
 	for id, a := range m {
 		if a.PaneID == "" {
@@ -988,15 +984,14 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 		live[a.PaneID] = true
 		cursorUpgrade, cursorRebind := false, false
 		if a.Agent == cursorAgent {
-			cursorUpgrade, cursorRebind = cursor.ClassifyPaneTransition(was[a.PaneID], n.panes[a.PaneID], id)
+			cursorUpgrade, cursorRebind = cursor.ClassifyPaneTransition(was[a.PaneID], n.panes.Session(a.PaneID), id)
 		}
 		if old := was[a.PaneID]; old != "" && old != id &&
 			(!validID(old) && light.IsPiFamily(a.Agent) || cursorUpgrade) {
-			prevBound := n.panes[a.PaneID]
 			n.idAlias[old] = paneAlias{id: id, pane: a.PaneID}
 			// The pane is the session's now: herdr's restore and a later send find the real id (herdrresume.go stays
 			// out of a fallback id it cannot resume).
-			n.panes[a.PaneID] = id
+			prevBound := n.panes.Relabel(a.PaneID, id)
 			movedOld, movedPrev, movedID, movedPane := old, prevBound, id, a.PaneID
 			if st, ok := n.state.get(old); ok {
 				st.Pane = a.PaneID
@@ -1052,8 +1047,7 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 		} else if cursorRebind {
 			// Keep n.panes and persisted pane binding pointing at the pane's current Cursor conversation (first link
 			// or /new / /resume). Never carry over task/model/history metadata from a different prior conversation.
-			prevBound := n.panes[a.PaneID]
-			n.panes[a.PaneID] = id
+			prevBound := n.panes.Relabel(a.PaneID, id)
 			movedOld, movedPrev, movedID, movedPane := was[a.PaneID], prevBound, id, a.PaneID
 			if l, ok := n.launches[a.PaneID]; ok && l.Agent == cursorAgent && l.ID != id {
 				prevLaunchID := l.ID
@@ -1112,10 +1106,7 @@ func (n *Node) setAgentsAtGen(agents []host.Agent, epoch, gen uint64, heard map[
 	for pane, thread := range n.codexManual {
 		if m[thread].PaneID != pane {
 			delete(n.codexManual, pane)
-			if n.panes[pane] == thread {
-				delete(n.panes, pane)
-				n.readonlyRegistryLocked().RevokePane(pane)
-			}
+			n.panes.ReleaseIf(n.paneGrantsLocked(), pane, thread)
 		}
 	}
 	for fallback, alias := range n.idAlias {

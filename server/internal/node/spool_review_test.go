@@ -44,7 +44,6 @@ func TestStandbyHoldDoesNotRenewOnFlaps(t *testing.T) {
 // A notification the manager could not take stays (with what follows), and is dropped after hooks.SpoolTriesMost tries.
 func TestReplayKeepsWhatCouldNotBeHandedOver(t *testing.T) {
 	n, _ := testNode(t)
-	n.panes = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n2hR, n2hW := io.Pipe()
@@ -199,10 +198,7 @@ func TestReplayHoldsUntilTheStateComes(t *testing.T) {
 	if got != "event:Stop notify:t" {
 		t.Fatalf("replayed %q, want the quiet session's Stop and the notification (not the Stop of the session that moved on)", got)
 	}
-	n.mu.Lock()
-	pane := n.panes["w1:p2"]
-	n.mu.Unlock()
-	if pane != fresh {
+	if pane := boundTo(n, "w1:p2"); pane != fresh {
 		t.Fatalf("pane w1:p2 is %s, want it left to the session a new hook bound", pane)
 	}
 	if left := sp.Load(); len(left) != 0 {
@@ -241,7 +237,6 @@ func TestStateRetriedOnTheConnectionReleasesTheReplay(t *testing.T) {
 	n, home := testNode(t)
 	n.dir = home
 	n.logger = log.New(io.Discard, "", 0)
-	n.panes = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n2hR, n2hW := io.Pipe()
@@ -372,7 +367,6 @@ func TestReplayRetriesNotificationsOnTheSameConnection(t *testing.T) {
 	defer func(d []time.Duration) { hooks.ReplayRetryAfter = d }(hooks.ReplayRetryAfter)
 	hooks.ReplayRetryAfter = []time.Duration{20 * time.Millisecond, 40 * time.Millisecond}
 	n, _ := testNode(t)
-	n.panes = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n2hR, n2hW := io.Pipe()
@@ -547,7 +541,6 @@ func TestReplayTimeoutsAndDrops(t *testing.T) {
 	defer func(d time.Duration) { hooks.ReplayNotifyTimeout = d }(hooks.ReplayNotifyTimeout)
 	hooks.ReplayNotifyTimeout = 50 * time.Millisecond
 	n, _ := testNode(t)
-	n.panes = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n2hR, n2hW := io.Pipe()

@@ -331,6 +331,7 @@ func TestResumeAfterFinishedTerminalClosedOpensNewTab(t *testing.T) {
 				n.state.stopped(sidA, tc.cause)
 			}
 			before, _ := n.state.get(sidA)
+			token := bindReadonlyReport(t, n, "w1:p1", sidA)
 			f.after(func(c herdrCall) { // herdr lists the pane no more once it is closed
 				if c.Method == "tab.close" || c.Method == "pane.close" {
 					f.reply("session.snapshot", snapshot([]any{map[string]any{"workspace_id": "w1", "label": "proj", "cwd": cwd}}, nil, []any{}, []any{}))
@@ -339,7 +340,7 @@ func TestResumeAfterFinishedTerminalClosedOpensNewTab(t *testing.T) {
 			if got := rounds(t, n, now, 0, testGrace); !slices.Equal(got[1], []string{"w1:p1"}) {
 				t.Fatalf("closed %q", got)
 			}
-			if st, _ := n.state.get(sidA); st.Pane != "" || !st.ReclaimedHerdr || st.StopCause != tc.cause || st.StopCauseAt != before.StopCauseAt {
+			if st, _ := n.state.get(sidA); boundTo(n, "w1:p1") != "" || n.readonlyRegistry().Has(token) || st.Pane != "" || !st.ReclaimedHerdr || st.StopCause != tc.cause || st.StopCauseAt != before.StopCauseAt {
 				t.Fatalf("lost stop revision or retained a reclaimed pane: %+v", st)
 			}
 			n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond // the fake shell never runs claude
@@ -424,7 +425,6 @@ func TestFinishedOrcaTerminalUsesNodeRecord(t *testing.T) {
 		o.panes = append(o.panes, host.Agent{PaneID: p, TabID: p + "-tab", WorkspaceID: "wt1", Cwd: cwd})
 	}
 	n.hosts = host.NewRegistry(o)
-	n.panes = map[string]string{}
 	for _, p := range []string{agentPane, busyPane, quietPane} {
 		n.agentTerminalOpened(o, host.ParsePane(p), sidA)
 	}

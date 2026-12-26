@@ -145,7 +145,7 @@ func TestA2AAgentCallerRuntimeAgyAndSecurityBoundaries(t *testing.T) {
 	n.codices.threads[codexVictim] = codexSource{home: "/profiles/codex", thread: codexVictim}
 	// Register a pane owned by another agent above the runtime to verify runtime isolation.
 	n.mu.Lock()
-	n.panes = map[string]string{"w1:p1": "pane-agent"}
+	n.panes = boundPanes(map[string]string{"w1:p1": "pane-agent"})
 	n.mu.Unlock()
 
 	parents := map[int]int{
@@ -288,13 +288,13 @@ func TestA2AAgentCallerManagedCodexAndSpoofRejection(t *testing.T) {
 	n.codices.threads[pubAmbigCustom] = codexSource{home: customHome, thread: threadAmbig}
 
 	n.mu.Lock()
-	n.panes = map[string]string{
+	n.panes = boundPanes(map[string]string{
 		"w1:p1": threadLegacy,
 		"w2:p2": pubCustom,
 		"w3:p3": pubAmbigCustom,
 		"w4:p4": threadUnindex,
 		"w9:p9": "another-agent",
-	}
+	})
 	n.agents = map[string]host.Agent{
 		threadUnindex: {PaneID: "w4:p4", Agent: "codex"},
 	}
@@ -581,7 +581,7 @@ func TestServeSockManagedCodexOverUnixSocket(t *testing.T) {
 	n.codices.config.LegacyHome = "/home/user/.codex"
 	n.codices.threads[thread] = codexSource{home: "/home/user/.codex", thread: thread}
 	n.mu.Lock()
-	n.panes = map[string]string{"w1:p1": thread}
+	n.panes = boundPanes(map[string]string{"w1:p1": thread})
 	n.mu.Unlock()
 
 	origEnv := paneEnvOfPID
@@ -668,7 +668,7 @@ func TestA2AAgentCallerEmptyEnvPanePIDFallbackAndBoundaries(t *testing.T) {
 	n.hosts = herdrHosts(h)
 
 	n.mu.Lock()
-	n.panes = map[string]string{
+	n.panes = boundPanes(map[string]string{
 		"w1:p1": threadLegacy,
 		"w2:p2": pubCustom,
 		"w3:p3": threadByPID,
@@ -676,7 +676,7 @@ func TestA2AAgentCallerEmptyEnvPanePIDFallbackAndBoundaries(t *testing.T) {
 		"w5:p5": paneAgentID,
 		"w8:p8": asstID,
 		"w9:p9": "another-agent",
-	}
+	})
 	n.agents = map[string]host.Agent{
 		threadLegacy:    {PaneID: "w1:p1", Agent: "codex", ForegroundPID: 3100},
 		"another-agent": {PaneID: "w9:p9", Agent: "claude", ForegroundPID: 3900},
@@ -811,7 +811,7 @@ func TestServeSockEmptyEnvCodexOverUnixSocket(t *testing.T) {
 	})
 	n.hosts = herdrHosts(h)
 	n.mu.Lock()
-	n.panes = map[string]string{"w1:p1": thread}
+	n.panes = boundPanes(map[string]string{"w1:p1": thread})
 	n.mu.Unlock()
 
 	origLineage := nodeLineage

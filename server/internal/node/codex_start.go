@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log"
 	"os"
 	"path/filepath"
@@ -598,7 +599,7 @@ func (n *Node) codexScriptProgram(path string) (string, string, bool) {
 func (n *Node) claimCodexThread(pane, id string) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if !n.codexThreadAvailableLocked(pane, id, n.panes) {
+	if !n.codexThreadAvailableLocked(pane, id, n.panes.All()) {
 		return false
 	}
 	if n.codexClaims == nil {
@@ -610,7 +611,7 @@ func (n *Node) claimCodexThread(pane, id string) bool {
 
 // codexThreadAvailableLocked checks both the caller's bindings and a start that has claimed the thread but has
 // yet to bind its pane. The caller holds n.mu through the claim or binding.
-func (n *Node) codexThreadAvailableLocked(pane, id string, bindings map[string]string) bool {
+func (n *Node) codexThreadAvailableLocked(pane, id string, bindings iter.Seq2[string, string]) bool {
 	for p, bound := range bindings {
 		if bound == id && p != pane {
 			return false

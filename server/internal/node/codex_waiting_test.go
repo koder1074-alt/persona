@@ -412,8 +412,13 @@ func TestCodexWaitingRowGoesWithCodex(t *testing.T) {
 	f.reply("session.snapshot", snapshot(nil, nil, []any{agentOf("codex", "", proto.StatusIdle, "w1:p2", "w1:t2", "w1", cwd, "")}, nil))
 	n.codices.checked = nil
 	n.codices.scan = func() []codexProcess { return nil }
-	n.openCodexWait(context.Background(), "w1:p2", cwd, "codex", "", modelExecution{}, time.Now(), "")
+	token, err := n.issueReadonlyReports()
+	mustNoErr(t, err)
+	n.openCodexWait(context.Background(), "w1:p2", cwd, "codex", "", modelExecution{}, time.Now(), token)
 	w := n.codexWaitOf("w1:p2")
+	if g, ok := n.readonlyRegistry().Grant(token); !ok || g.Pane() != w.pane || g.Session() != w.id || g.Ready() == nil {
+		t.Fatalf("the row did not take its start's grant: %+v", g)
+	}
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 	f.reply("pane.get", map[string]any{"pane": map[string]any{"pane_id": "w1:p2", "agent": nil}})
 	_ = n.refreshHosts(context.Background())
@@ -423,11 +428,8 @@ func TestCodexWaitingRowGoesWithCodex(t *testing.T) {
 	if n.codexWaitByID(w.id) != nil {
 		t.Fatal("the row stayed")
 	}
-	n.mu.Lock()
-	bound := n.panes["w1:p2"]
-	n.mu.Unlock()
-	if bound != "" {
-		t.Errorf("pane still bound to %q", bound)
+	if bound := boundTo(n, "w1:p2"); bound != "" || n.readonlyRegistry().Has(token) {
+		t.Errorf("pane still bound to %q, or its grant stayed", bound)
 	}
 }
 

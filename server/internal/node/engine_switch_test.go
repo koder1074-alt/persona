@@ -658,6 +658,7 @@ func TestEngineSwitchStopsWhenTheStartMayHaveTheMessage(t *testing.T) {
 	files := codexReadsAndRuns(f)
 	f.setScreen("w1:p1", codexStartError+" agent sandbox: codex-start not wrapped (off)\n")
 	claudeComesUp(t, f, cwd, func(string) bool { return true }) // a rollback would bring the claude back
+	token := bindReadonlyReport(t, n, "w1:p1", sidA)
 	err := tell(t, n, "hello", true)
 	if code, data := refusalOf(t, err); code != "" || data["delivered"] != deliveredUnknown {
 		t.Fatalf("answered %q %v (%v), want delivered unknown", code, data, err)
@@ -677,9 +678,9 @@ func TestEngineSwitchStopsWhenTheStartMayHaveTheMessage(t *testing.T) {
 		t.Error("the switch still waits, or is left under way")
 	}
 	n.mu.Lock()
-	bound, guarded := n.panes["w1:p1"], n.codexStarting["w1:p1"]
+	bound, guarded := n.panes.Session("w1:p1"), n.codexStarting["w1:p1"]
 	n.mu.Unlock()
-	if st, _ := n.state.get(sidA); bound == sidA || st.Pane == "w1:p1" || !guarded {
+	if st, _ := n.state.get(sidA); bound == sidA || st.Pane == "w1:p1" || !guarded || n.readonlyRegistry().Has(token) {
 		t.Fatalf("the pane is still the old session's (bound %q, record %q) or open to a guess (%v)", bound, st.Pane, guarded)
 	}
 	row := proto.Session{SessionID: sidA} // listed as switching while the thread is looked for: it may yet make a session (#33523)

@@ -59,8 +59,20 @@ func TestSessionClearClaude(t *testing.T) {
 	})
 	quitsToShell(f, cwd)
 	claudeComesUp(t, f, cwd, func(string) bool { return true })
+	token, bound, ended := "", "", false
+	n.codexStarting = map[string]bool{clearPaneID: true} // no sweep takes the grant given below
+	f.after(func(c herdrCall) {
+		if c.Method == "pane.process_info" && token == "" && len(drove(f)) > 0 { // it quit, and another session's hook took the pane
+			token = bindReadonlyReport(t, n, clearPaneID, sidC)
+		} else if c.Method == "pane.send_input" && token != "" && bound == "" {
+			bound, ended = boundTo(n, clearPaneID), !n.readonlyRegistry().Has(token)
+		}
+	})
 
 	id := checkClearResult(t, n, f, sidA, cwd, "")
+	if bound != sidC || !ended {
+		t.Fatalf("clearing took another session's binding (now %q), or left the pane's grant (ended %v)", bound, ended)
+	}
 	st, _ := n.state.get(id)
 	if st.Launcher != "claude" || st.ConfigDir != filepath.Join(home, ".claude") || st.Model != "sonnet" ||
 		st.ModelEffort != "high" || st.AppMode != proto.ModeBypass || st.SideOf != sidB {

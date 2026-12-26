@@ -28,6 +28,18 @@ func (n *Node) readonlyRegistryLocked() *readonlyreport.Registry {
 	return n.readonlyReports
 }
 
+// paneGrants is the grant registry as the pane book takes it: made when the book first binds or ends a grant, not on
+// every hook, since a node that never made one answers an old token differently.
+type paneGrants func() *readonlyreport.Registry
+
+func (n *Node) paneGrantsLocked() paneGrants { return n.readonlyRegistryLocked }
+
+func (g paneGrants) Bind(token, pane, session string, waiting bool) bool {
+	return g().Bind(token, pane, session, waiting)
+}
+func (g paneGrants) RebindPane(pane, from, to string) { g().RebindPane(pane, from, to) }
+func (g paneGrants) RevokePane(pane string)           { g().RevokePane(pane) }
+
 func (n *Node) readonlyRegistry() *readonlyreport.Registry {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -39,7 +51,7 @@ func (n *Node) codexPublicForPane(pane, raw string) string {
 }
 
 func (n *Node) readonlyPresenceLocked() readonlyreport.Presence {
-	return readonlyreport.BuildPresenceWithWaiting(n.panes, n.agents, n.codexStarting, func(pane string) string {
+	return readonlyreport.BuildPresenceWithWaiting(n.panes.Session, n.agents, n.codexStarting, func(pane string) string {
 		w := n.codexWaiting[pane]
 		if w == nil {
 			return ""
@@ -61,10 +73,7 @@ func (n *Node) issueReadonlyReports() (string, error) {
 func (n *Node) bindReadonlyReports(token, pane, session string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if token == "" || pane == "" || session == "" || n.panes[pane] != session {
-		return
-	}
-	n.readonlyRegistryLocked().Bind(token, pane, session, n.codexWaiting[pane] != nil)
+	n.panes.BindGrant(n.paneGrantsLocked(), token, pane, session, n.codexWaiting[pane] != nil)
 }
 
 func (n *Node) releaseReadonlyReports() {

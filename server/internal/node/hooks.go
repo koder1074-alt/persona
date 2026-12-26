@@ -757,5 +757,5 @@ func (n *Node) paneCaller(pane string) string {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.panes[pane]
+	return n.panes.Session(pane)
 }

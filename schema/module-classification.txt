@@ -1045,6 +1045,7 @@ go server/internal/node/secgate/taskboundary core
 go server/internal/node/sessionexec core
 go server/internal/node/sessionexec/assistant core
 go server/internal/node/sessionexec/goalpause core
+go server/internal/node/sessionexec/panes core
 go server/internal/node/sessionexec/transcripttail core
 go server/internal/node/sessionsearch core
 go server/internal/node/startreceipt core
