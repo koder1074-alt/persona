@@ -76,7 +76,8 @@ const {
   parseStarredIndexResponse,
   parseStarredListResponse,
   STARRED_TEXT_MAX_SCALARS,
-  starredRefId
+  starredRefId,
+  starSourceKey
 } = await import('../entry/src/main/ets/core/StarredMessages.ts');
 const {
   exportChatToMarkdown,
@@ -227,6 +228,69 @@ test('StarredMessages index lookup, positional fingerprint verification, boundin
   assert.equal(bounded.starred_at, undefined);
   assert.equal(Array.from(bounded.text).length, STARRED_TEXT_MAX_SCALARS);
   assert.equal(bounded.omitted_chars, 25);
+
+  // Segmented positional IDs (`segment:<id>:line<n>#<part>`) preserve case-sensitive segment prefixes
+  // while normalizing only the 32-hex digest, matching Server/Web/Apple/Android (#42439).
+  const segItem = 'segment:Part2:line12#0';
+  const digest = 'a'.repeat(32);
+  const segProofLower = 'segment:Part2:' + digest;
+  const segProofUpper = 'segment:Part2:' + digest.toUpperCase();
+  assert.equal(isPositionalItemId(segItem), true);
+  assert.equal(isPositionalItemId('segment:Part2:msg-1'), false);
+  assert.equal(isPositionalItemId('segment::line12#0'), false);
+
+  const segValidLower = {
+    machine_id: 'm1',
+    session_id: 's1',
+    item_id: segItem,
+    conversation: 'assistant',
+    source_fingerprint: segProofLower
+  };
+  const segValidUpper = { ...segValidLower, source_fingerprint: segProofUpper };
+  assert.equal(isVerifiedStarSource(segValidLower), true);
+  assert.equal(isVerifiedStarSource(segValidUpper), true);
+  assert.equal(starSourceKey(segValidUpper), starSourceKey(segValidLower));
+  assert.equal(JSON.parse(starSourceKey(segValidUpper))[4], segProofLower);
+
+  for (const badFp of [
+    undefined,
+    '',
+    digest,
+    'segment::' + digest,
+    'segment:part2:' + digest,
+    segProofLower + 'a',
+    segProofLower.slice(0, -1) + 'g'
+  ]) {
+    assert.equal(isVerifiedStarSource({ ...segValidLower, source_fingerprint: badFp }), false, `bad fp=${String(badFp)}`);
+  }
+  // Bare positional item rejects segmented proof; stable IDs reject any non-empty proof.
+  assert.equal(isVerifiedStarSource({ ...segValidLower, item_id: 'line12#0' }), false);
+  assert.equal(isVerifiedStarSource({ ...segValidLower, item_id: 'segment:Part2:msg-1' }), false);
+  assert.equal(isVerifiedStarSource({ ...segValidLower, item_id: 'segment:Part2:msg-1', source_fingerprint: '' }), true);
+
+  const parsedSegIndex = parseStarredIndexResponse({
+    can_write: true,
+    refs: [{ id: 'sm-seg', ...segValidUpper }]
+  });
+  assert.equal(parsedSegIndex.refs[0].source_fingerprint, segProofLower);
+  const segMap = buildStarredIndexMap(parsedSegIndex.refs);
+  assert.equal(isMessageStarred(segMap, segValidLower), true);
+  assert.equal(starredRefId(segMap, segValidUpper), 'sm-seg');
+
+  const parsedSegList = parseStarredListResponse({
+    can_write: true,
+    stars: [{
+      id: 'sm-seg',
+      ...segValidUpper,
+      role: 'assistant',
+      title: 'Segmented chat',
+      speaker: 'Persona',
+      text: 'Kept across segments.'
+    }]
+  });
+  assert.equal(parsedSegList.stars[0].source_fingerprint, segProofLower);
+  const segBounded = boundStarredInput(parsedSegList.stars[0]);
+  assert.equal(segBounded.source_fingerprint, segProofLower);
 });
 
 test('ChatExport formats Markdown headers, code blocks, timestamps, work steps, and truncation notices cleanly', () => {

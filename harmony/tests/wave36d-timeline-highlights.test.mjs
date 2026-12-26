@@ -169,6 +169,50 @@ test('4. Local optimistic overlays handle starred refs, positional fingerprints,
   assert.deepEqual(out[1].marks, ['needs_you', 'conclusion']);
   assert.deepEqual(out[2].marks, ['starred']);
 
+  // Segmented positional IDs require case-exact segment:<id>: prefix + 32-hex digest.
+  const segId = 'segment:Part2:line6#0';
+  const segDigest = 'a'.repeat(32);
+  const segUpper = 'segment:Part2:' + segDigest.toUpperCase();
+  const segLower = 'segment:Part2:' + segDigest;
+  const segWrongCase = 'segment:part2:' + segDigest;
+  const segInputs = [
+    { id: 'segment:Part2:line1#0', seq: 1 },
+    { id: 'segment:Part2:line5#0', seq: 5 }
+  ];
+  const segApplied = applyStarSeqOverlay(
+    segInputs,
+    [
+      { id: 'st-seg-bad-case', item_id: segId, source_fingerprint: segWrongCase, seq: 1 },
+      { id: 'st-seg-bare', item_id: segId, source_fingerprint: segDigest, seq: 1 },
+      { id: 'st-seg-ok', item_id: segId, source_fingerprint: segUpper, seq: 6 }
+    ],
+    new Map([[segId, segLower]])
+  );
+  assert.equal(segApplied[0].marks, undefined);
+  assert.deepEqual(segApplied[1].marks, ['starred']);
+
+  const segLocalOk = overlayLocalHighlights(
+    [{ id: 'segment:Part2:line5#0', seq: 5, lineId: 'line-seg', marks: undefined }],
+    [{ lineId: 'line-seg', itemIds: ['segment:Part2:line5#0', segId] }],
+    [{ id: segId, seq: 6, source_fingerprint: segUpper }],
+    'm1',
+    's1',
+    [{ itemId: segId, proof: segLower, id: 'st-seg-ok' }],
+    []
+  );
+  assert.deepEqual(segLocalOk[0].marks, ['starred']);
+
+  const segLocalMismatch = overlayLocalHighlights(
+    [{ id: 'segment:Part2:line5#0', seq: 5, lineId: 'line-seg', marks: undefined }],
+    [{ lineId: 'line-seg', itemIds: ['segment:Part2:line5#0', segId] }],
+    [{ id: segId, seq: 6, source_fingerprint: segUpper }],
+    'm1',
+    's1',
+    [{ itemId: segId, proof: segWrongCase, id: 'st-seg-bad' }],
+    []
+  );
+  assert.equal(segLocalMismatch[0].marks, undefined);
+
   // Delegating/folded/mirrored interactions alone never mark needs_you
   const nonOwner = overlayLocalHighlights(
     [{ id: 'u1#0', seq: 1, lineId: 'line-1' }],

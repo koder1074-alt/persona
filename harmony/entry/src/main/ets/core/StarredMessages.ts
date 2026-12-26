@@ -44,8 +44,8 @@ export interface StarredListResult {
   readonly canWrite: boolean;
 }
 
-const POSITIONAL_ITEM_PATTERN = /^line\d+#\d+$/;
-const FINGERPRINT_HEX_PATTERN = /^[0-9a-fA-F]{32}$/;
+const POSITIONAL_ITEM_PATTERN: RegExp = /^(segment:[^:]+:)?line[0-9]+#[0-9]+$/;
+const FINGERPRINT_HEX_PATTERN: RegExp = /^[0-9a-fA-F]{32}$/;
 
 function asRecord(value: Object | undefined | null): Record<string, Object> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
@@ -66,22 +66,37 @@ function normalizeConversationKind(value: string): StarredConversationKind | und
 }
 
 /**
- * Positional IDs (`line<n>#<part>`) can be reused by a rewritten transcript and require a 32-hex fingerprint.
+ * Positional IDs (`line<n>#<part>` or `segment:<id>:line<n>#<part>`) can be reused by a rewritten
+ * transcript and require a matching `<prefix><32-hex>` fingerprint.
  */
 export function isPositionalItemId(itemId: string): boolean {
   return POSITIONAL_ITEM_PATTERN.test(itemId);
 }
 
+/**
+ * Returns the canonical proof for `itemId` and `fingerprint`:
+ * - `""` for a stable (non-positional) ID with no fingerprint,
+ * - `<segmentPrefix><32-lowercase-hex>` (preserving case-sensitive segment prefixes) for a valid positional proof,
+ * - `undefined` when the source cannot be verified.
+ */
+export function starProof(itemId: string, fingerprint?: string): string | undefined {
+  const match = POSITIONAL_ITEM_PATTERN.exec(itemId);
+  const trimmed = typeof fingerprint === 'string' ? fingerprint.trim() : '';
+  if (!match) return trimmed ? undefined : '';
+  const prefix = match[1] ?? '';
+  if (!trimmed.startsWith(prefix)) return undefined;
+  const digest = trimmed.slice(prefix.length);
+  return FINGERPRINT_HEX_PATTERN.test(digest) ? prefix + digest.toLowerCase() : undefined;
+}
+
 export function isVerifiedStarSource(source: StarredSource): boolean {
   if (!source.machine_id || !source.session_id || !source.item_id) return false;
-  if (!isPositionalItemId(source.item_id)) return true;
-  const fp = (source.source_fingerprint || '').trim();
-  return FINGERPRINT_HEX_PATTERN.test(fp);
+  return starProof(source.item_id, source.source_fingerprint) !== undefined;
 }
 
 export function starSourceKey(source: StarredSource): string {
-  const fp = isPositionalItemId(source.item_id) ? (source.source_fingerprint || '').trim().toLowerCase() : '';
-  return JSON.stringify([source.machine_id, source.session_id, source.item_id, source.conversation, fp]);
+  const proof = starProof(source.item_id, source.source_fingerprint) ?? (source.source_fingerprint ? source.source_fingerprint.trim() : '');
+  return JSON.stringify([source.machine_id, source.session_id, source.item_id, source.conversation, proof]);
 }
 
 export function parseStarredReference(raw: Object | undefined | null): StarredReference | undefined {
@@ -92,7 +107,8 @@ export function parseStarredReference(raw: Object | undefined | null): StarredRe
   const item = cleanString(rec['item_id']);
   const conversation = normalizeConversationKind(cleanString(rec['conversation']));
   if (!id || !machine || !session || !item || !conversation) return undefined;
-  const fpRaw = cleanString(rec['source_fingerprint']).toLowerCase();
+  const fpRaw = cleanString(rec['source_fingerprint']);
+  const fp = fpRaw ? (starProof(item, fpRaw) ?? fpRaw) : undefined;
   const seqRaw = rec['seq'];
   const seq = typeof seqRaw === 'number' && Number.isSafeInteger(seqRaw) && seqRaw > 0 ? seqRaw : undefined;
   const ref: StarredReference = {
@@ -101,7 +117,7 @@ export function parseStarredReference(raw: Object | undefined | null): StarredRe
     session_id: session,
     item_id: item,
     conversation: conversation,
-    source_fingerprint: fpRaw || undefined,
+    source_fingerprint: fp,
     seq: seq
   };
   return ref;
@@ -118,7 +134,8 @@ export function parseStarredSnapshot(raw: Object | undefined | null): StarredSna
   if (!machine || !session || !item || !conversation || !text.trim()) return undefined;
   const roleRaw = cleanString(rec['role']);
   const role = roleRaw === 'user' || roleRaw === 'assistant' ? roleRaw : 'assistant';
-  const fpRaw = cleanString(rec['source_fingerprint']).toLowerCase();
+  const fpRaw = cleanString(rec['source_fingerprint']);
+  const fp = fpRaw ? (starProof(item, fpRaw) ?? fpRaw) : undefined;
   const sourceManager = cleanString(rec['source_manager']);
   const writtenAt = cleanString(rec['written_at']);
   const starredAt = cleanString(rec['starred_at']);
@@ -135,7 +152,7 @@ export function parseStarredSnapshot(raw: Object | undefined | null): StarredSna
     session_id: session,
     item_id: item,
     conversation: conversation,
-    source_fingerprint: fpRaw || undefined,
+    source_fingerprint: fp,
     seq: seq,
     role: role,
     title: rawString(rec['title']).trim(),
@@ -213,7 +230,9 @@ export function boundStarredInput(input: StarredSnapshot): Record<string, Object
     speaker: input.speaker,
     text: kept
   };
-  if (input.source_fingerprint) payload['source_fingerprint'] = input.source_fingerprint.toLowerCase();
+  const rawFp = (input.source_fingerprint || '').trim();
+  const proof = rawFp ? (starProof(input.item_id, rawFp) ?? rawFp) : '';
+  if (proof) payload['source_fingerprint'] = proof;
   if (input.source_manager) payload['source_manager'] = input.source_manager;
   if (input.written_at) payload['written_at'] = input.written_at;
   if (omitted > 0) payload['omitted_chars'] = omitted;

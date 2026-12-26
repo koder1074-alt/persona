@@ -2216,13 +2216,18 @@ export class DemoRepository extends HubRepository {
         }
         const rawText = Wire.text(body, 'text').replace(/\u0000/g, '');
         if (!rawText.trim()) throw new HttpFailure(400, 'demo_invalid_input');
-        const fp = Wire.text(body, 'source_fingerprint').toLowerCase();
+        const normalizeStarFp = (raw: string): string => {
+          const trimmed = raw.trim();
+          const match = /^(segment:[^:]+:)?([0-9a-fA-F]{32})$/.exec(trimmed);
+          return match ? (match[1] || '') + match[2].toLowerCase() : trimmed;
+        };
+        const fp = normalizeStarFp(Wire.text(body, 'source_fingerprint'));
         const existing = this.starredData.find((s: DemoRecord) =>
           Wire.text(s, 'machine_id') === machine &&
           Wire.text(s, 'session_id') === session &&
           Wire.text(s, 'item_id') === itemId &&
           Wire.text(s, 'conversation') === conversation &&
-          Wire.text(s, 'source_fingerprint').toLowerCase() === fp
+          normalizeStarFp(Wire.text(s, 'source_fingerprint')) === fp
         );
         if (existing) return demoRecord(['star'], [cloneRecord(existing)]);
         this.ensureRoom(this.starredData);
