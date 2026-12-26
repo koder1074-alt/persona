@@ -161279,6 +161279,28 @@
       },
       "extractionState": "manual"
     },
+    "Nothing is sent again as it was. Tasks that still need attention are brought up once more, in short, and other chats see that their message was rewound.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nothing is sent again as it was. Tasks that still need attention are brought up once more, in short, and other chats see that their message was rewound."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "これらのメッセージはそのままでは再送されません。まだ対応が必要なタスクは、短くもう一度だけお知らせします。別の会話には、送ったメッセージが巻き戻されたことが分かります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这些消息不会原样再发。仍需处理的任务会再简短提醒一次；其他对话能看到它发来的消息已被回退。"
+          }
+        }
+      }
+    },
     "Nothing is staged: tick the files to commit": {
       "extractionState": "manual",
       "localizations": {

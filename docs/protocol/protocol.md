@@ -5970,10 +5970,12 @@ Claude Code Assistant conversations with `capabilities.rewind_any_point: true`. 
   that reply. `prompt` and `occurrence` are not needed. `reason: "edit"` still takes only the owner's own messages, and so does a
   request without `target_item_id`, whose counting did not change.
 - `restore: "preview"` changes nothing and answers what the rewind would do: `{target_item_id, moved?, mid_turn?, turns,
-  first_message?, supervision?, relayed?, working?, waiting?, boundary?}`. `target_item_id` is the first item that goes; `moved` says it is earlier
+  first_message?, supervision?, relayed?, working?, waiting?, told_again?, boundary?}`. `target_item_id` is the first item that goes; `moved` says it is earlier
   than the one asked for; `mid_turn` that the turn it is in keeps its beginning; `turns` how many turns start in what goes, `supervision`
   and `relayed` how many of them a task supervision message or a message from another conversation started; `waiting` how many
-  messages wait, in Claude Code's queue and in the conversation's own (`queued` inputs of a logical one); `boundary` is the last line that
+  messages wait, in Claude Code's queue and in the conversation's own (`queued` inputs of a logical one); `told_again` is the manager's word that what
+  those messages told is settled as below, so a client says that only with it. An older manager leaves it out, and so does this one when it
+  has no record of what a supervision message among them told (`assistant.rewind_told`): from before it kept any, or no longer kept; `boundary` is the last line that
   goes. It is a value of `restore` so that a hub from before it answers 400 instead of rewinding, and a node method of its
   own (`session.rewind_preview`), so that an older node answers `node_outdated`.
 - `expected_boundary` (optional) is the preview's `boundary`, sent back: a rewind that would take away more than was confirmed answers
@@ -5988,6 +5990,15 @@ Claude Code Assistant conversations with `capabilities.rewind_any_point: true`. 
   that settles the rewind also takes its first message off the list, so no restart sends one twice. Persona's own automatic "Continue"
   for a failed turn is not sent again: the turn it is for was stopped. A process that does not exit in time answers `rewind_busy` with
   `reason: "not_stopped"`: nothing is rewound, it stays the conversation's process, and what was taken back goes in once it is gone.
+- **What the removed messages told** (#41726). Before a rewind reaches the computer, the manager writes down the relayed messages from its
+  target on (`assistant.rewinds`) and takes them off again when the computer refuses it. The rest is settled from the transcript, not from
+  the answer, so a lost answer, a restart or the same request again change nothing, and what the owner cleared is not taken for rewound.
+  The task signals a rewound supervision message told are raised once more while they stand, with the task's title, the signal and the link
+  and never the message's words. One about an Agent, or about a direction's leader, is settled when that one worked since, not another one,
+  or when the direction ended. Compacting its context is no work. A signal that names an Agent of the task is not raised while that Agent's
+  computer does not answer. The conversation that sent a relayed message gets a quiet notice with its next message.
+  `assistant.rewind_told` keeps the last 500 signals told, for 30 days, each with the one message that told it last: a signal another
+  message told since, in any conversation, is not raised.
 - **How a held message ends.** Every one ends once, as delivered or as not delivered, and the delivered ones in their order, with nobody
   sending anything else. Each has an `id`, under which Claude Code gets it.
   - A send that fails for a reason that can pass is tried again after 5, 10 and 20 seconds and then every 30, by the node itself, also

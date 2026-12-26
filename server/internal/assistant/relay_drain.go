@@ -431,12 +431,11 @@ func takeRelayHeadInState(rs *relayState, id string, msg relayMsg, replayOK bool
 				rs.SupervisePending = map[string]superviseSignal{}
 			}
 			for _, g := range signals {
-				cur, exists := rs.SupervisePending[g.id()]
-				if !exists {
-					cur = g
-					rs.SupervisePending[g.id()] = cur
+				if cur, exists := rs.SupervisePending[g.id()]; exists {
+					g = cur.over(g)
 				}
-				replay = append(replay, cur)
+				rs.SupervisePending[g.id()] = g
+				replay = append(replay, g)
 			}
 		}
 	}

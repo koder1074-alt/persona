@@ -279,7 +279,7 @@ func (s *Service) taskResultRoutes() {
 }
 
 func (s *Service) taskResultReviewSignal(ctx context.Context, g superviseSignal) (superviseSignal, bool) {
-	if g.Kind != sigReview || g.Recipient != "" || g.externalPRReview() {
+	if g.Kind != sigReview || g.Recipient != "" || g.externalPRReview() || !g.Rewound.IsZero() {
 		return g, true
 	}
 	t, ok := s.todoNow(g.Todo)
@@ -302,7 +302,7 @@ func (s *Service) taskResultReviewSignal(ctx context.Context, g superviseSignal)
 }
 
 func (g superviseSignal) ordinaryTaskReview() bool {
-	return g.Kind == sigReview && g.Recipient == "" && !g.ParkWake && !g.Handoff && !g.externalPRReview()
+	return g.Kind == sigReview && g.Recipient == "" && g.Rewound.IsZero() && !g.ParkWake && !g.Handoff && !g.externalPRReview()
 }
 
 func (s *Service) taskResultSignalCurrent(ctx context.Context, g superviseSignal) (bool, error) {

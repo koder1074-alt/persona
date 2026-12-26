@@ -1123,7 +1123,7 @@ func (s *Service) attachDriftChecks(ctx context.Context, here Settings, to strin
 				return
 			}
 			g := kept[i]
-			if g.Todo == "" || g.DriftCheck != "" || evaluatedTodos[g.Todo] || !driftCheckSignalEligible(g) {
+			if g.Todo == "" || g.DriftCheck != "" || !g.Rewound.IsZero() || evaluatedTodos[g.Todo] || !driftCheckSignalEligible(g) {
 				continue
 			}
 			isFoldedReport := g.Kind == sigReport && hasStopSignal[g.Todo]

@@ -24,11 +24,9 @@ type orgOpenTodo = organization.OpenTodo
 type orgSnapshot = organization.Snapshot
 
 const (
-	orgAvailable     = organization.Available
-	orgUnknown       = organization.Unknown
-	orgOffline       = organization.Offline
-	orgStale         = organization.Stale
-	orgNotApplicable = organization.NotApplicable
+	orgAvailable = organization.Available
+	orgUnknown   = organization.Unknown
+	orgOffline   = organization.Offline
 )
 
 var (

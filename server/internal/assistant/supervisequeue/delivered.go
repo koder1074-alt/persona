@@ -110,8 +110,8 @@ func QueueHasSignal[M any, S any](
 }
 
 // WithDeferred stages deferred signals alongside a queue rewrite. Only newly staged
-// signals should be restored in memory, so an older retry cannot overwrite newer work.
-func WithDeferred[S any](pending map[string]S, deferred []S, id func(S) string) (map[string]S, []S) {
+// signals should be restored in memory, so an older retry cannot overwrite newer work; over is what the newer one takes over from it.
+func WithDeferred[S any](pending map[string]S, deferred []S, id func(S) string, over func(newer, older S) S) (map[string]S, []S) {
 	if len(deferred) == 0 {
 		return pending, nil
 	}
@@ -122,9 +122,11 @@ func WithDeferred[S any](pending map[string]S, deferred []S, id func(S) string) 
 	var staged []S
 	for _, g := range deferred {
 		key := id(g)
-		if _, exists := next[key]; !exists {
+		if newer, exists := next[key]; !exists {
 			next[key] = g
 			staged = append(staged, g)
+		} else {
+			next[key] = over(newer, g)
 		}
 	}
 	return next, staged

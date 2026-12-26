@@ -693,7 +693,7 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 		logicalhistory.WithOpenPlanIDs(s.openPlanIDsForSession),
 		logicalhistory.WithReplyMarks(s.mainBackgroundFolded, func(ctx context.Context) bool {
 			return s.settings(ctx).mainBackgroundToNotifications()
-		}))
+		}), logicalhistory.WithRewound(&s.supervise.digestMu, s.raiseRewound, s.tellRewound))
 	s.branches.CompareAndSwap(nil, c)
 	return s.branches.Load()
 }

@@ -737,7 +737,6 @@ func (p replayPort) OriginalOutcomeStatus(ctx context.Context, id string) (strin
 const (
 	outboundApprovalCompositeOneShot = outboundvoice.KindCompositeOneShot
 	compositeOneShotTTL              = approvaldurable.CompositeOneShotTTL
-	compositeOneShotMaxGrants        = approvaldurable.CompositeOneShotMaxGrants
 )
 
 // The previewed message, its rendering and the single-use grant book live in

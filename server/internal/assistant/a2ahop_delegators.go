@@ -151,14 +151,13 @@ type (
 )
 
 var (
-	errA2AUnavailable    = a2ahop.ErrA2AUnavailable
-	errA2ANotFound       = a2ahop.ErrA2ANotFound
-	errA2AConflict       = a2ahop.ErrA2AConflict
-	errA2ACancel         = a2ahop.ErrA2ACancel
-	errA2AInvalid        = a2ahop.ErrA2AInvalid
-	errA2ADuplicate      = a2ahop.ErrA2ADuplicate
-	errA2ATrackDir       = a2ahop.ErrA2ATrackDir
-	errA2ALaunchDisabled = a2ahop.ErrA2ALaunchDisabled
+	errA2AUnavailable = a2ahop.ErrA2AUnavailable
+	errA2ANotFound    = a2ahop.ErrA2ANotFound
+	errA2AConflict    = a2ahop.ErrA2AConflict
+	errA2ACancel      = a2ahop.ErrA2ACancel
+	errA2AInvalid     = a2ahop.ErrA2AInvalid
+	errA2ADuplicate   = a2ahop.ErrA2ADuplicate
+	errA2ATrackDir    = a2ahop.ErrA2ATrackDir
 )
 
 const (

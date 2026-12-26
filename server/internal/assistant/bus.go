@@ -49,7 +49,6 @@ import (
 var (
 	decodeBody      = reqbody.Decode
 	decodeLargeBody = reqbody.DecodeLarge
-	newRelayedBody  = reqbody.NewRelayed
 	writeBodyErr    = reqbody.WriteErr
 )
 
@@ -1337,6 +1336,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 						out = s.logicalHistory().OverlayBranches(ctx, d.Canonical(p.MachineID), p.Params, raw)
 					}
 				}
+				out = s.logicalHistory().PlainRewindPreview(ctx, d.Canonical(p.MachineID), p, out)
 			}
 			if err == nil && commitEffort != nil {
 				commitEffort()

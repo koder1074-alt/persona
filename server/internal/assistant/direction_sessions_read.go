@@ -20,7 +20,6 @@ import (
 const (
 	standingComputerOffline = sidebar.ComputerOffline
 	standingComputerRemoved = sidebar.ComputerRemoved
-	standingListUnknown     = sidebar.ListUnknown
 )
 
 // How a session got into a direction: the owner filed it, or the direction's leader conversation opened it.

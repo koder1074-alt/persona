@@ -45,16 +45,11 @@ type GuestSpec struct {
 // The historical guest kind literals. They are the frozen meetingsessionwire.GuestKind values and stay named here so
 // the root's callers and tests read the domain words; the resident service owns the closed vocabulary.
 const (
-	// guestKindMeeting is a meeting's room conversation (docs/assistant/meeting-minutes.md "The room conversation").
-	guestKindMeeting = string(meetingsessionwire.GuestKindMeeting)
 	// guestKindBotHandoff is a proxy reply's guest (bot_handoff.go): one hub-owned tool, kept for guestKeep like any guest.
 	guestKindBotHandoff = string(meetingsessionwire.GuestKindBotHandoff)
 	// guestKindBotGroup is a non-owner's @bot the group access policy let through (bot_guest.go): the reply tool plus the
 	// read-only connector tools the owner listed, kept for guestKeep like any guest.
 	guestKindBotGroup = string(meetingsessionwire.GuestKindBotGroup)
-	// guestKindLarkxDM is an allowlisted visitor in a one-to-one larkx chat. It offers larkx_guest_reply and, for
-	// an authorized workspace research turn, the bounded read-only workspace_* tools.
-	guestKindLarkxDM = larkxdm.GuestKind
 )
 
 // guestBook keeps only the larkx private-DM component in the root. The guest/room ledger itself lives in the one

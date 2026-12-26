@@ -61,8 +61,6 @@ func (s *Service) enterRecordingWriter(w http.ResponseWriter, r *http.Request) (
 
 func (s *Service) recordingWait(time.Duration) {}
 
-var recordingCapabilities = spacework.RecordingCapabilities
-
 func withRecording(caps []string, svc *Service) []string {
 	on := meetingbook.RecordingInBuild(moduleswitch.Set{})
 	if svc != nil {

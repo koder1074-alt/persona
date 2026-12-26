@@ -1108,6 +1108,7 @@ func (s *Service) relayDeliveredWithLater(ctx context.Context, to string, msg re
 			s.parkedDueDelivered(ctx, signals)
 			s.todoReadyTold(ctx, signals)
 			s.parentCloseoutTold(ctx, signals)
+			s.noteToldSignals(ctx, to, msg, signals)
 		}
 		if !s.shouldHoldSupervisionPushes(ctx, to, msg) {
 			s.noteReportTurn(to)

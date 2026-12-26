@@ -469,6 +469,5 @@ const taskStateSeenOpen = "seen_open"
 var (
 	snapshotPlan   = livesnapshot.Plan
 	taskLead       = livesnapshot.Lead
-	agentWaits     = livesnapshot.AgentWaits
 	taskStateLabel = livesnapshot.TaskStateLabel
 )
