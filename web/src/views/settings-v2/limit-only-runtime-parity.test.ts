@@ -25,7 +25,6 @@ import {
 import { resolveMessageFooterPlacements } from "../chat/message-footer-placements";
 import { resolveSelectionToolbarPlacements } from "../chat/selection-toolbar-placements";
 import { projectInboxDetailToolbar } from "../inbox/inbox-detail-toolbar-placements";
-import { projectInboxListToolbar } from "../inbox/inbox-list-toolbar-placements";
 import { projectWebPreviewToolbar } from "../link/web-preview-toolbar-placements";
 import { projectDevicesActions } from "../machines/devices-actions-placements";
 import { projectMessagesWorkspaceToolbar } from "../messages/messages-workspace-placements";
@@ -35,7 +34,6 @@ import { projectFilePreviewToolbar } from "../session/files/file-preview-toolbar
 import { projectWorkspaceTabs } from "../session/files/workspace-tabs-placements";
 import { projectSidebarConversations, projectSidebarHeader } from "../sidebar-placements";
 import { projectSpacesActions } from "../spaces/spaces-actions-placements";
-import { projectTasksBoardToolbar } from "../tasks/tasks-board-toolbar-placements";
 import { projectTasksDetailToolbar } from "../tasks/tasks-detail-toolbar-placements";
 import { projectTerminalActions } from "../terminal/terminal-actions-placements";
 import { WORKBENCH_REGIONS, type WorkbenchRegionDef } from "./interface-layout-catalog";
@@ -234,22 +232,6 @@ const RUNTIME_RESOLVERS: Record<string, RuntimeResolver> = {
       limit: res.limit,
     };
   },
-  "core/inbox.list-toolbar": (snapshot, formFactor) => {
-    const res = projectInboxListToolbar(snapshot, formFactor);
-    return {
-      visible: [...res.visible],
-      overflow: [],
-      order: [...res.listOrder],
-      extra: {
-        showFilters: res.showFilters,
-        showSearch: res.showSearch,
-        showFolders: res.showFolders,
-        showSourceScopes: res.showSourceScopes,
-        showHistory: res.showHistory,
-        showHistoryRefresh: res.showHistoryRefresh,
-      },
-    };
-  },
   "core/inbox.detail-toolbar": (snapshot, formFactor) => {
     const res = projectInboxDetailToolbar(snapshot, formFactor);
     return {
@@ -260,14 +242,6 @@ const RUNTIME_RESOLVERS: Record<string, RuntimeResolver> = {
         showDetailStatus: res.showDetailStatus,
         showReplyQuote: res.showReplyQuote,
       },
-    };
-  },
-  "core/tasks.board-toolbar": (snapshot, formFactor) => {
-    const res = projectTasksBoardToolbar(snapshot, formFactor);
-    return {
-      visible: [...res.visible],
-      overflow: [],
-      order: [...res.visible],
     };
   },
   "core/tasks.detail-toolbar": (snapshot, formFactor) => {

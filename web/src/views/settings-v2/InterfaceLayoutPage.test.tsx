@@ -2462,10 +2462,14 @@ describe("InterfaceLayoutPage runtime behavior", () => {
 
     const filePreviewDef = WORKBENCH_REGIONS.find((r) => r.id === "core/files.preview-toolbar")!;
     const filePreviewResolved = resolveWorkbenchRegion(filePreviewDef, upgradedSnap, uIPlacementScope("web:regular"), "regular");
+    expect(filePreviewResolved.items.find((e) => e.item.id === "core/files.publish-review")?.visibility).toBe("pinned");
     expect(filePreviewResolved.items.find((e) => e.item.id === "core/files.preview-reload")?.visibility).toBe("hidden");
     expect(filePreviewResolved.items.find((e) => e.item.id === "core/files.preview-history")?.visibility).toBe("hidden");
     expect(filePreviewResolved.items.find((e) => e.item.id === "core/files.view-mode")?.visibility).toBe("pinned");
     expect(filePreviewResolved.items.find((e) => e.item.id === "core/files.preview-port")?.visibility).toBe("pinned");
+    const taskOutcomesDef = WORKBENCH_REGIONS.find((r) => r.id === "core/usage.task-outcomes")!;
+    const taskOutcomesResolved = resolveWorkbenchRegion(taskOutcomesDef, upgradedSnap, uIPlacementScope("web:regular"), "regular");
+    expect(taskOutcomesResolved.items.every((e) => e.visibility === "hidden")).toBe(true);
 
     // Mount full page with upgraded pre-Phase-5 snapshot
     const { patches } = await seedLivePlacements(upgradedSnap);
@@ -2487,7 +2491,8 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     // The per-chat context window presets and apply-global button (#41052) add two.
     // The question outline pinned above conversations (core/conversation.question-outline, #38708) adds one.
     // Message reactions add one opt-in footer entry.
-    expect(hiddenToggle.querySelector('[data-testid="uil-hud-hidden-count"]')?.textContent).toBe("47");
+    // Unadopted core/usage.task-outcomes entries (7) ship hidden in WEB_UI_PLACEMENTS_RELEASED.
+    expect(hiddenToggle.querySelector('[data-testid="uil-hud-hidden-count"]')?.textContent).toBe("54");
     expect(host.querySelector('[data-vis-btn="core/conversation.new-segment:more"]')?.getAttribute("aria-pressed")).toBe("true");
     // Auto Rename, the row direction badge, the direction view switcher, inbox hand-off images, Keep in Unread, and Select are all opt-in.
     expect(host.querySelector('[data-vis-btn="core/agents.row-promote-unread:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
@@ -4895,7 +4900,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     expect(selectedBar.textContent).toContain(t("settings-ui-layout.item_header_tasks_desc"));
   });
 
-  it("hides limit controls on Web for surfaces without a More menu while keeping Harmony and Agents directory limits", async () => {
+  it("hides limit controls on Web for surfaces without a More menu and on native scopes that ignore limits", async () => {
     const snapshot = makeSnapshot({ withSecondEntry: true });
     for (const regionId of [
       "core/conversation.task-tray",
@@ -4927,7 +4932,8 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     // Saved limit overrides remain intact in the snapshot and are not cleared or rewritten.
     expect(snapshot.layout.overrides.filter((b) => b.limit === 1)).toHaveLength(4);
 
-    // Switch editing scope to HarmonyOS compact: inbox.list-toolbar and tasks.board-toolbar retain limit controls.
+    // Switch editing scope to HarmonyOS compact: only core/conversation.header enforces a numeric limit;
+    // HarmonyOS secondary toolbars and sidebar-conversations ignore limits and hide the limit stepper.
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="uil-scope-trigger"]')!.click();
     });
@@ -4937,8 +4943,10 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     });
     await flush(10);
 
-    expect(host.querySelector('[data-testid="uil-limit-core/inbox.list-toolbar"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="uil-limit-core/tasks.board-toolbar"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="uil-limit-core/conversation.header"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="uil-limit-core/navigation.sidebar-conversations"]')).toBeNull();
+    expect(host.querySelector('[data-testid="uil-limit-core/inbox.list-toolbar"]')).toBeNull();
+    expect(host.querySelector('[data-testid="uil-limit-core/tasks.board-toolbar"]')).toBeNull();
     expect(host.querySelector('[data-testid="uil-limit-core/conversation.task-tray"]')).toBeNull();
     expect(host.querySelector('[data-testid="uil-limit-core/overview.header"]')).toBeNull();
     expect(patches).toHaveLength(0);

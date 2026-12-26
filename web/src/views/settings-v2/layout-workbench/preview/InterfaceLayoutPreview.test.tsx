@@ -122,8 +122,17 @@ describe("sidebar conversation placement fidelity", () => {
     expect(runtime.sectionOrder).toEqual(sections);
     expect(rows.filter(({ source }) => source === "adoptable").map(({ item }) => item.id))
       .toEqual(all.filter((id) => !adopted.includes(id)));
+    // Unadopted opt-in hidden entries (`conversation-row-machine`, `conversation-create-direction`)
+    // stay hidden per WEB_UI_PLACEMENTS_RELEASED even when the test recommendation lists them pinned.
     expect(rows.filter(({ visibility }) => visibility !== "hidden").map(({ item }) => item.id)).toEqual([
-      "protected/sidebar.main-chat", ...runtime.actions, ...all.slice(2, 5), ...runtime.sectionOrder, ...all.slice(9),
+      "protected/sidebar.main-chat",
+      ...runtime.actions,
+      ...all.slice(2, 5),
+      ...runtime.sectionOrder,
+      ...all.slice(9).filter((id) =>
+        adopted.includes(id) ||
+        (id !== "core/navigation.conversation-row-machine" && id !== "core/navigation.conversation-create-direction"),
+      ),
     ]);
 
     act(() => root.render(
