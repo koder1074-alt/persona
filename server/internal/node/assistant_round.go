@@ -519,9 +519,7 @@ func (d w123RoundDeps) TakeLife(id string) func() {
 	return d.n.assistantExec().Life().Take(id)
 }
 
-func (d w123RoundDeps) RememberTasks(id string, tasks []string) {
-	d.n.rememberTasks(id, tasks)
-}
+func (d w123RoundDeps) ClearTasks(id string) { d.n.clearTasks(id) }
 
 func (d w123RoundDeps) NotifySessionsSoon() { d.n.notifySessionsSoon() }
 

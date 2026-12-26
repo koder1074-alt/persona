@@ -1058,7 +1058,7 @@ func (n *Node) startState(ctx context.Context, adopted []*assistantProc) {
 		n.resumeAssistants(adopted)
 		n.resumeAdoptedFailures(ok)
 		if !ok && n.reloadState(ctx) {
-			n.persistAdoptedCodexTasks(adopted)
+			n.persistAdoptedTasks(adopted)
 			n.noteVisitorProcesses()
 			n.ultracodeStateReloaded() // stored observations read in again; what was seen meanwhile of Persona's sessions written
 			close(n.stateReady)

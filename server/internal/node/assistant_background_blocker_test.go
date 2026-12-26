@@ -136,7 +136,7 @@ func TestCategoriesStaleBackgroundTaskRefusalLiveVisibilityAndStopAndSend(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p1.recordBackgroundTasksChanged(rawTasks); err != nil {
+	if _, _, err := p1.recordBackgroundTasksChanged(f.n, rawTasks); err != nil {
 		t.Fatal(err)
 	}
 	p1.mu.Lock()
@@ -313,7 +313,7 @@ func TestSameRoleSupervisionPolicyRevisionDeliversAndRecyclesWhileRealRoleChange
 	}
 
 	// Once background tasks clear and p1 settles, roundSettled retires p1 so the next send runs on v2.
-	if _, _, err := p1.recordBackgroundTasksChanged(json.RawMessage(`[]`)); err != nil {
+	if _, _, err := p1.recordBackgroundTasksChanged(f.n, json.RawMessage(`[]`)); err != nil {
 		t.Fatal(err)
 	}
 	p1.mu.Lock()

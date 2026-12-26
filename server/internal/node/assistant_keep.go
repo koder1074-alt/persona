@@ -368,11 +368,10 @@ func (p *assistantProc) ownerOr(n *Node) *Node {
 // resumeAssistants: the new-connection Node took kept conversations over. Their state goes to the hub (nothing told
 // was lost; this Node starts from the hub's), and in-flight text is sent again so a reconnecting app sees the answer continue.
 func (n *Node) resumeAssistants(adopted []*assistantProc) {
-	n.persistAdoptedCodexTasks(adopted)
+	n.persistAdoptedTasks(adopted)
 	for _, p := range adopted {
 		n.deltaMu.Lock()
 		p.mu.Lock()
-		tasks := append([]string(nil), p.tasks...)
 		text, busy := p.partial.String(), p.busy
 		p.mu.Unlock()
 		if busy && text != "" {
@@ -381,8 +380,6 @@ func (n *Node) resumeAssistants(adopted []*assistantProc) {
 		n.deltaMu.Unlock()
 		if p.cx != nil {
 			p.cx.scheduleTaskSync(false)
-		} else {
-			n.rememberTasks(p.id, tasks)
 		}
 	}
 	if len(adopted) > 0 {
@@ -391,14 +388,14 @@ func (n *Node) resumeAssistants(adopted []*assistantProc) {
 	}
 }
 
-func (n *Node) persistAdoptedCodexTasks(adopted []*assistantProc) {
+// persistAdoptedTasks writes what each process learned before n had its record: in the handover, or before n's state loaded.
+// A Codex list not read yet is left out; Claude's is written as it stands, as it always was at a takeover.
+func (n *Node) persistAdoptedTasks(adopted []*assistantProc) {
 	for _, p := range adopted {
-		if p.cx != nil {
-			p.cx.updateTaskInventory(func(owner *Node, current, _ bool) bool {
-				return current && owner == n && !p.stopped.Load() && !p.taskStopPending.Load() &&
-					(p.tasksObserved || p.tasks != nil || p.turnInterrupted)
-			})
-		}
+		p.commitTasks(n, func(owner *Node, current, _ bool) bool {
+			return current && owner == n && !p.stopped.Load() && !p.taskStopPending.Load() &&
+				(p.cx == nil || p.tasksObserved || p.tasks != nil || p.turnInterrupted)
+		})
 	}
 }
 

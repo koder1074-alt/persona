@@ -120,7 +120,7 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 				held, claimed := n.takeWarmOverflowHeal(id, p)
 				if claimed {
 					stopAndWait([]*assistantProc{held})
-					n.rememberTasks(id, nil)
+					n.clearTasks(id)
 					n.mu.Lock()
 					delete(n.ctxSent, id) // a fresh process takes the whole snapshot
 					n.mu.Unlock()

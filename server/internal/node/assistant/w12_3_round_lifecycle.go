@@ -123,7 +123,7 @@ type W123RoundDeps interface {
 	ProcessSession(id string, p W123RoundProc) bool
 	SettleConversationEdit(p W123RoundProc)
 	TakeLife(id string) func()
-	RememberTasks(id string, tasks []string)
+	ClearTasks(id string)
 	NotifySessionsSoon()
 	ScheduleSettled(p W123RoundProc, wait time.Duration)
 	CancelAssistantRecovery(id string)
@@ -330,7 +330,7 @@ func W123RoundSettled(ctx context.Context, d W123RoundDeps, p W123RoundProc) {
 		unlock := d.TakeLife(p.ID())
 		current := d.ProcessSession(p.ID(), p)
 		if current && W123RoundStopSettled(ctx, d, p) {
-			d.RememberTasks(p.ID(), nil)
+			d.ClearTasks(p.ID())
 			if p.Round() {
 				d.Logf("assistant %s: the supervision round's process that took a message needing every tool settled: let go, the next message starts with every tool", p.ID())
 			} else {

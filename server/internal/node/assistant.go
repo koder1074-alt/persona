@@ -1549,7 +1549,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 				if held := n.takeAssistant(id); held != nil {
 					stopAndWait([]*assistantProc{held})
 				}
-				n.rememberTasks(id, nil)
+				n.clearTasks(id)
 				p = nil
 				why.Add("refusal_heal")
 			}
@@ -1608,7 +1608,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		joins = r.keptBusy()
 		if round.anchor != "" {
 			if p != nil {
-				n.rememberTasks(id, nil) // idle, with no background task (superviseRound)
+				n.clearTasks(id) // idle, with no background task (superviseRound)
 				p = nil
 				why.Add("supervision_round")
 			}
@@ -1872,7 +1872,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			if roleChangeCodex || restartForRecovery || ordinaryCodex {
 				p.forgetTaskInventory()
 				p.stop()
-				n.rememberTasks(id, nil)
+				n.clearTasks(id)
 			} else {
 				n.stopAssistantProcessAndForgetTasks(id)
 			}
@@ -2549,8 +2549,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 				continue
 			}
 			if ev.Subtype == "task_started" || ev.Subtype == "task_updated" || ev.Subtype == "task_notification" {
-				if tasks, handled, changed := p.recordStreamTaskEvent(ev.Subtype, line); handled {
-					n.rememberTasks(p.id, tasks)
+				if handled, changed := p.recordStreamTaskEvent(n, ev.Subtype, line); handled {
 					if changed {
 						n.notifySessionsSoon()
 					}
@@ -2563,12 +2562,10 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			if ev.Subtype != "background_tasks_changed" {
 				continue
 			}
-			tasks, _, err := p.recordBackgroundTasksChanged(ev.Tasks)
-			if err != nil {
+			if _, _, err := p.recordBackgroundTasksChanged(n, ev.Tasks); err != nil {
 				n.logf("assistant background inventory: %v", err)
 				continue
 			}
-			n.rememberTasks(p.id, tasks)
 			// A subagent/background shell starting or ending must reach the hub without waiting for the next poll;
 			// notifySessionsSoon coalesces bursts (#29846).
 			n.notifySessionsSoon()

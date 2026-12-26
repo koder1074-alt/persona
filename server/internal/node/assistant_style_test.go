@@ -209,7 +209,7 @@ func TestStyleOnlyChangeWhileBusyDeliversAndRecycles(t *testing.T) {
 	if !retire || !p1.retiring.Load() || held != cardV1 {
 		t.Fatalf("the busy process was not kept on its card and armed to recycle (retire=%v card=%q)", retire, held)
 	}
-	if _, _, err := p1.recordBackgroundTasksChanged(json.RawMessage(`[]`)); err != nil {
+	if _, _, err := p1.recordBackgroundTasksChanged(f.n, json.RawMessage(`[]`)); err != nil {
 		t.Fatal(err)
 	}
 	p1.mu.Lock()

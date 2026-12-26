@@ -220,7 +220,7 @@ func (n *Node) recycleQuietCodexTurnWith(p *assistantProc, turn staleCodexTurn, 
 	n.retireAuthority(true, p, false) // withQuietCodexTurn released n and p; k alone is lock-order safe (#33387)
 	p.stop()
 	n.rememberAssistantExitError(p.id, timeoutText, proto.TurnErrorTransient, nil)
-	n.rememberTasks(p.id, nil)
+	n.clearTasks(p.id)
 	n.logf("assistant codex %s: thread/read timed out after %s of inactivity; recycled process with empty background inventory",
 		short(p.id), p.quiet().Round(time.Second))
 	n.emitDelta(p.id, "")
