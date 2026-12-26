@@ -90,7 +90,7 @@ func TestAgentInterruptPrivacyConfirmation(t *testing.T) {
 				}
 			}
 			if tc.closed {
-				if err := e.s.failTodo(ctx, e.todo.ID, "Task closed"); err != nil {
+				if err := e.s.ownerDoneTodo(ctx, e.todo.ID, "Task closed"); err != nil {
 					t.Fatal(err)
 				}
 			}
