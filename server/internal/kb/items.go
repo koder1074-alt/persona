@@ -843,6 +843,7 @@ func (e *Engine) newSearcherContext(ctx context.Context, query string, limit int
 	s := &searcher{e: e, stats: searchStatsFromContext(ctx), match: match, ws: words(query), limit: limit, ctx: ctx, folded: e.foldedMeetingFiles(ctx)}
 	if recordings {
 		s.recording = e.Store.recordingSearchSourceContext(ctx)
+		s.recording.shared = &e.find
 	}
 	filterStart := time.Now()
 	s.filter = e.searchFilterContext(ctx, s.ws)

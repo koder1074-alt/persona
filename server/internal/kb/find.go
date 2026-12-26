@@ -307,6 +307,7 @@ func (e *Engine) FindContextOutcome(ctx context.Context, query string, limit int
 		return nil, "", ""
 	}
 	recording := e.Store.recordingSearchSourceContext(ctx)
+	recording.shared = &e.find
 	ws := words(query)
 	// A file whose text folds to itself (nearly every one) has lines that do too, so they are matched as written
 	// instead of folded one by one: lowercasing works rune by rune, and NFC neither composes nor reorders across a

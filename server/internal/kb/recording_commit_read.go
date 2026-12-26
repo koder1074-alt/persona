@@ -6,6 +6,7 @@ package kb
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -178,7 +179,7 @@ func (s *Store) recordingSearchSourceContext(ctx context.Context) *recordingSear
 	if s.recordingReadWait != nil {
 		s.recordingReadWait()
 	}
-	return &recordingSearchCache{store: s, ctx: ctx, loaded: map[string]map[string][]byte{}, loading: map[string]*recordingLoad{}}
+	return &recordingSearchCache{store: s, ctx: ctx, loaded: map[string]*recordingProjection{}, loading: map[string]*recordingLoad{}}
 }
 
 type recordingSearchCache struct {
@@ -186,16 +187,117 @@ type recordingSearchCache struct {
 	ctx   context.Context
 
 	mu      sync.Mutex
-	loaded  map[string]map[string][]byte
+	shared  *findCache
+	loaded  map[string]*recordingProjection
 	loading map[string]*recordingLoad
 }
 
 type recordingLoad struct {
-	done  chan struct{}
-	files map[string][]byte // written before done is closed
+	done chan struct{}
+	view *recordingProjection // written before done is closed
 }
 
 func (c *recordingSearchCache) get(id string) map[string][]byte {
+	return c.projection(id).files
+}
+
+type recordingRevision struct {
+	zone           string
+	journalVersion uint64
+	stats          [3]fileTime
+}
+
+// Both journals must be absent under recFilesMu. An unreadable journal is
+// uncertainty, as is any missing input of a reconstructed transcript.
+func (s *Store) cleanRecording(id string) bool {
+	if s.readOnly || id == "" || id != SafeID(id) {
+		return false
+	}
+	for _, name := range []string{recordingJournal, kbdocCommitJournalFile} {
+		if _, err := os.Lstat(s.path(KindRecording, id, name)); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Store) recordingRevisionLocked(id string) (recordingRevision, bool) {
+	v := recordingRevision{journalVersion: s.journalVersion, zone: s.Zone().String()}
+	if !s.cleanRecording(id) {
+		return v, false
+	}
+	for i, name := range recordingFiles {
+		fi, err := os.Lstat(s.path(KindRecording, id, name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !fi.Mode().IsRegular() || time.Since(fi.ModTime()) < findSettle {
+			return v, false
+		}
+		v.stats[i] = fileTime{mod: fi.ModTime().UnixNano(), size: fi.Size(), ok: true}
+	}
+	return v, true
+}
+
+type recordingProjection struct {
+	revision recordingRevision
+	files    map[string][]byte
+	texts    map[string]*findText
+	bytes    int
+}
+
+// Cache the pair as a unit so a hit and its source date use one revision.
+// The ordinary disk text lookup never sees a recording under a file key.
+func (c *recordingSearchCache) readLocked(id string) *recordingProjection {
+	s := c.store
+	key := s.path(KindRecording, id)
+	var v recordingRevision
+	cacheable := false
+	if fc := c.shared; fc != nil {
+		v, cacheable = s.recordingRevisionLocked(id)
+		if cacheable {
+			fc.mu.Lock()
+			if t := fc.texts[key]; t != nil && t.recording != nil && t.recording.revision == v {
+				fc.touchLocked(t, fc.gen)
+				fc.mu.Unlock()
+				return t.recording
+			}
+			fc.mu.Unlock()
+		}
+	}
+	p := &recordingProjection{revision: v, files: s.recordingSearchFiles(id), texts: make(map[string]*findText), bytes: 1024}
+	for i, name := range recordingFiles {
+		data, exists := p.files[name]
+		p.bytes += cap(data)
+		if name == "segments.json" && dateOnlyRecording(p.files["meta.json"]) == nil {
+			continue
+		}
+		if exists != v.stats[i].ok || int64(len(data)) != v.stats[i].size {
+			cacheable = false
+		}
+		if name == "segments.json" {
+			continue
+		}
+		raw := s.recordingSearchText(p.files, name)
+		if raw == nil {
+			continue
+		}
+		path := s.path(KindRecording, id, name)
+		text := string(searchableReplayText(path, raw))
+		t := &findText{stat: fileStat{path: path, size: int64(len(raw)), content: sha256.Sum256(raw)}, raw: text, lower: fold(text)}
+		t.same = t.lower == text
+		p.texts[name] = t
+		p.bytes += t.cost()
+	}
+	if cacheable && len(p.texts) > 0 {
+		if after, ok := s.recordingRevisionLocked(id); ok && after == v {
+			c.shared.admit(&findText{stat: fileStat{path: key}, recording: p})
+		}
+	}
+	return p
+}
+
+func (c *recordingSearchCache) projection(id string) *recordingProjection {
 	c.mu.Lock()
 	if files, ok := c.loaded[id]; ok {
 		c.mu.Unlock()
@@ -205,9 +307,9 @@ func (c *recordingSearchCache) get(id string) map[string][]byte {
 		c.mu.Unlock()
 		select {
 		case <-call.done:
-			return call.files
+			return call.view
 		case <-c.ctx.Done():
-			return nil
+			return &recordingProjection{}
 		}
 	}
 	call := &recordingLoad{done: make(chan struct{})}
@@ -215,16 +317,19 @@ func (c *recordingSearchCache) get(id string) map[string][]byte {
 	c.mu.Unlock()
 
 	if c.ctx.Err() == nil && c.store.lockRecordingRead(c.ctx) {
-		call.files = c.store.recordingSearchFiles(id)
+		call.view = c.readLocked(id)
 		c.store.recFilesMu.RUnlock()
 	}
 
+	if call.view == nil {
+		call.view = &recordingProjection{}
+	}
 	c.mu.Lock()
-	c.loaded[id] = call.files
+	c.loaded[id] = call.view
 	delete(c.loading, id)
 	c.mu.Unlock()
 	close(call.done)
-	return call.files
+	return call.view
 }
 
 // lockRecordingRead acquires the recording read lock without allowing one writer to turn a canceled search into a

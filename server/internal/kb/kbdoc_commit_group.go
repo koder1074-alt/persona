@@ -186,6 +186,7 @@ func beginKBDocCommitGroupWithAux(st *Store, rid string, files []string, aux []A
 	if err != nil {
 		return nil, err
 	}
+	st.journalVersion++
 	if err := archiveWrite(st.path(KindRecording, rid, kbdocCommitJournalFile), append(raw, '\n')); err != nil {
 		return nil, err
 	}
@@ -221,6 +222,7 @@ func (g *kbdocCommitGroup) rollback() error {
 		}
 	}
 	if rollbackErr == nil {
+		st.journalVersion++
 		if err := os.Remove(st.path(KindRecording, g.rid, kbdocCommitJournalFile)); err != nil && !os.IsNotExist(err) {
 			rollbackErr = errors.Join(rollbackErr, err)
 		}
@@ -235,6 +237,7 @@ func (g *kbdocCommitGroup) rollback() error {
 func (g *kbdocCommitGroup) finish() error {
 	g.st.recFilesMu.Lock()
 	defer g.st.recFilesMu.Unlock()
+	g.st.journalVersion++
 	if err := os.Remove(g.st.path(KindRecording, g.rid, kbdocCommitJournalFile)); err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -281,6 +284,7 @@ func (s *Store) recoverKBDocGroupLocked(id string) error {
 			return err
 		}
 	}
+	s.journalVersion++
 	if err := os.Remove(journalPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}

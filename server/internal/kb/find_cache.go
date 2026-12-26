@@ -3,7 +3,7 @@ package kb
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
+	"hash/maphash"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,11 +48,13 @@ var findReadHook func(path string)
 func settling(st fileStat) bool { return time.Since(time.Unix(0, st.mod)) < findSettle }
 
 type findText struct {
-	stat  fileStat
-	raw   string
-	lower string // raw folded (fold): the same string unless raw has upper case or decomposed text
-	same  bool   // lower == raw, so Find matches the lines as written (see matchFolded)
-	gen   uint64 // the last search that saw the file (prune drops the ones no search saw since)
+	older, newer *findText // linked only under findCache.mu
+	recording    *recordingProjection
+	stat         fileStat
+	raw          string
+	lower        string // raw folded (fold): the same string unless raw has upper case or decomposed text
+	same         bool   // lower == raw, so Find matches the lines as written (see matchFolded)
+	gen          uint64 // the last search that saw the file (prune drops the ones no search saw since)
 }
 
 // findCache is what Find keeps between searches: each file's text, and the entries of the lists while no JSON file
@@ -63,10 +65,14 @@ type findCache struct {
 	maxKnownBytes atomic.Int64 // 0: defaultFindKnownCacheBytes
 	maxDirBytes   atomic.Int64 // 0: defaultFindDirsCacheBytes
 
-	mu    sync.Mutex
-	gen   uint64
-	texts map[string]*findText
-	bytes int
+	mu             sync.Mutex
+	gen            uint64
+	texts          map[string]*findText
+	oldest, newest *findText
+	seed           maphash.Seed
+	misses         [64]uint64 // second-touch admission when full, without retaining paths
+	nextMiss       uint64
+	bytes          int
 	// metas: the stats of the JSON files known was built from (sorted by path as files lists them).
 	metas []fileStat
 	known map[string]Entry
@@ -203,11 +209,11 @@ func (e *Engine) SetFindCacheLimits(textBytes, knownBytes int64) {
 		knownBytes = defaultFindKnownCacheBytes
 	}
 	c := &e.find
-	c.maxTextBytes.Store(textBytes)
-	c.maxKnownBytes.Store(knownBytes)
 	c.ensureEnvLimits()
 
 	c.mu.Lock()
+	c.maxTextBytes.Store(textBytes)
+	c.maxKnownBytes.Store(knownBytes)
 	c.trimTextsLocked(textBytes)
 	if c.known != nil && knownCacheBytes(c.metas, c.known) > knownBytes {
 		c.metas, c.known = nil, nil
@@ -422,19 +428,12 @@ func (e *Engine) searchTextObserved(p string, gen uint64, recording *recordingSe
 	if err == nil {
 		parts := strings.Split(filepath.ToSlash(rel), "/")
 		if len(parts) == 3 && parts[0] == KindRecording && (parts[2] == "meta.json" || parts[2] == "transcript.md") {
-			var accepted map[string][]byte
 			if recording != nil {
-				accepted = recording.get(parts[1])
+				if t := recording.projection(parts[1]).texts[parts[2]]; t != nil {
+					return t, t.stat, true
+				}
 			}
-			raw := e.Store.recordingSearchText(accepted, parts[2])
-			if raw == nil {
-				return nil, fileStat{}, false
-			}
-			st := fileStat{path: p, size: int64(len(raw)), content: sha256.Sum256(raw)}
-			text := string(searchableReplayText(p, raw))
-			t := &findText{stat: st, raw: text, lower: fold(text)}
-			t.same = t.lower == t.raw
-			return t, st, true
+			return nil, fileStat{}, false
 		}
 	}
 	return e.find.textObserved(p, gen, stats)
@@ -445,17 +444,46 @@ func (c *findCache) removeTextLocked(p string) {
 	if !ok {
 		return
 	}
+	c.unlinkLocked(old)
 	c.bytes -= old.cost()
 	delete(c.texts, p)
 }
 
 func (c *findCache) trimTextsLocked(limit int64) {
-	for p := range c.texts {
-		if int64(c.bytes) <= limit {
-			return
-		}
-		c.removeTextLocked(p)
+	for c.oldest != nil && int64(c.bytes) > limit {
+		c.removeTextLocked(c.oldest.stat.path)
 	}
+}
+
+func (c *findCache) unlinkLocked(t *findText) {
+	if t.older != nil {
+		t.older.newer = t.newer
+	} else {
+		c.oldest = t.newer
+	}
+	if t.newer != nil {
+		t.newer.older = t.older
+	} else {
+		c.newest = t.older
+	}
+	t.older, t.newer = nil, nil
+}
+
+func (c *findCache) touchLocked(t *findText, gen uint64) {
+	t.gen = max(t.gen, gen)
+	if c.newest == t {
+		return
+	}
+	if t.newer != nil {
+		c.unlinkLocked(t)
+	}
+	t.older = c.newest
+	if c.newest == nil {
+		c.oldest = t
+	} else {
+		c.newest.newer = t
+	}
+	c.newest = t
 }
 
 // text returns a file's text and its stat, from the cache while the file is unchanged.
@@ -475,7 +503,7 @@ func (c *findCache) textObserved(p string, gen uint64, stats *searchRunStats) (*
 	c.mu.Lock()
 	t := c.texts[p]
 	if t != nil && t.stat == st {
-		t.gen = gen
+		c.touchLocked(t, gen)
 		c.mu.Unlock()
 		return t, st, true
 	}
@@ -494,20 +522,43 @@ func (c *findCache) textObserved(p string, gen uint64, stats *searchRunStats) (*
 	if !kept || settling(st) {
 		return t, st, true // changing while read, or just now: used once, not kept
 	}
+	c.admit(t)
+	return t, st, true
+}
+
+func (c *findCache) admit(t *findText) {
 	cost := t.cost()
-	limit := c.textLimit()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	p := t.stat.path
 	c.removeTextLocked(p)
-	// Scan-resistant admit-until-full policy: keep existing hot files resident during sequential full-archive scans.
-	if int64(c.bytes)+int64(cost) <= limit {
-		if c.texts == nil {
-			c.texts = map[string]*findText{}
-		}
-		c.texts[p] = t
-		c.bytes += cost
+	limit := c.textLimit()
+	if int64(cost) > limit {
+		return
 	}
-	return t, st, true
+	// Scan-resistant admit-until-full policy: keep existing hot files resident during sequential full-archive scans.
+	// At capacity a second miss earns admission. Sample every eighth cold
+	// miss as well so a working set larger than the history can rotate in.
+	if int64(c.bytes)+int64(cost) > limit {
+		if c.seed == (maphash.Seed{}) {
+			c.seed = maphash.MakeSeed()
+		}
+		h := maphash.String(c.seed, p)
+		if !slices.Contains(c.misses[:], h) {
+			c.misses[c.nextMiss%uint64(len(c.misses))] = h
+			c.nextMiss++
+			if c.nextMiss%8 != 0 {
+				return
+			}
+		}
+		c.trimTextsLocked(limit - int64(cost))
+	}
+	if c.texts == nil {
+		c.texts = map[string]*findText{}
+	}
+	c.texts[p] = t
+	c.touchLocked(t, max(c.gen, t.gen))
+	c.bytes += cost
 }
 
 // readStable reads a file through one handle and returns its text with the handle's stat, and whether the text is
@@ -556,7 +607,7 @@ func (c *findCache) textAt(p string, gen uint64, st fileStat) (*findText, bool) 
 func (c *findCache) textAtObserved(p string, gen uint64, st fileStat, stats *searchRunStats) (*findText, bool) {
 	c.mu.Lock()
 	if t := c.texts[p]; t != nil && t.stat == st {
-		t.gen = gen
+		c.touchLocked(t, gen)
 		c.mu.Unlock()
 		return t, true
 	}
@@ -584,10 +635,14 @@ func (c *findCache) seen(gen uint64, files func(yield func(fileStat) bool)) {
 // cost is the bytes a cached text holds (folding returns the same string when nothing changes; a decomposed or
 // mixed-case file keeps a second, folded copy).
 func (t *findText) cost() int {
-	if t.lower == t.raw {
-		return len(t.raw)
+	n := 256 + len(t.stat.path) + len(t.raw)
+	if !t.same {
+		n += len(t.lower)
 	}
-	return len(t.raw) + len(t.lower)
+	if t.recording != nil {
+		n += t.recording.bytes
+	}
+	return n
 }
 
 // prune drops the files the search gen and those after it did not see (deleted, or no longer searched).
@@ -641,19 +696,19 @@ func (c *findCache) entriesContext(ctx context.Context, metas []fileStat, list f
 		return known
 	}
 	knownBytes := knownCacheBytes(metas, known)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	limit := c.knownLimit()
 	withinBudget := knownBytes <= limit
 	if !withinBudget {
 		c.knownOverBudget.Add(1)
 	}
-	c.mu.Lock()
 	if ctx.Err() == nil {
 		if withinBudget {
-			c.metas, c.known = metas, known
+			c.metas, c.known = slices.Clone(metas), known
 		} else {
 			c.metas, c.known = nil, nil
 		}
 	}
-	c.mu.Unlock()
 	return known
 }

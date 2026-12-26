@@ -398,6 +398,12 @@ func (s *tieredScan) eligible(rel string) bool {
 }
 
 func (s *tieredScan) scanText(rel string, t *findText, ok bool) {
+	s.scanTextForRank(rel, t, ok, true)
+}
+
+// A pruned file can still contribute visible lines and bodyless IDs.
+// Reuse the exact match and visibility pipeline in both cases.
+func (s *tieredScan) scanTextForRank(rel string, t *findText, ok, rank bool) {
 	if ok && s.scrubText != nil {
 		if scrubbed := s.scrubText(rel, t.raw); scrubbed != t.raw {
 			lower := fold(scrubbed)
@@ -480,6 +486,12 @@ func (s *tieredScan) scanText(rel string, t *findText, ok bool) {
 		}
 		s.coverage.matchDecoded(rel, metadata, metaDecoded)
 		s.stats.noteMatch()
+		if !rank {
+			if s.coverage.full() {
+				return
+			}
+			continue
+		}
 		if !uniform || matched < s.entityCap {
 			h.Line = strings.TrimSpace(l)
 			h.Score = fieldWeight(rel, h.Line, s.ws) * decay
@@ -598,10 +610,11 @@ func (s *tieredScan) scanEnts(l []*dirEnt, states []searchFileState, ordinals []
 		return pos
 	}
 	type candidate struct {
-		d     *dirEnt
-		path  string
-		st    fileTime
-		score float64
+		d        *dirEnt
+		path     string
+		st       fileTime
+		score    float64
+		bodyless bool
 	}
 	if days && s.filter == nil {
 		for pos := 0; pos < count; pos++ {
@@ -610,7 +623,7 @@ func (s *tieredScan) scanEnts(l []*dirEnt, states []searchFileState, ordinals []
 			}
 			ord := ordinalAt(pos)
 			d := l[ord]
-			if d.kind() == KindChat && s.dayCanRank(d) && s.req.scopeAllowed(d.rel, &states[ord], false) {
+			if d.kind() == KindChat && s.req.scopeAllowed(d.rel, &states[ord], false) && s.dayCanRank(d) {
 				s.scanFile(d.fullPath(s.engine.Store.Dir), d.rel)
 			}
 		}
@@ -620,7 +633,13 @@ func (s *tieredScan) scanEnts(l []*dirEnt, states []searchFileState, ordinals []
 		if s.stopped() {
 			return
 		}
+		// A bounded global queue per independent ranking pass. Oversized
+		// passes retain the streaming memory ceiling and exact scan.
 		n := min(1024, count-start)
+		global := strict && !days && s.req.directory != nil && count <= 1<<18
+		if global {
+			n = count
+		}
 		candidates := make([]candidate, n)
 		each(n, workers, func(i int) {
 			if s.stopped() {
@@ -628,7 +647,7 @@ func (s *tieredScan) scanEnts(l []*dirEnt, states []searchFileState, ordinals []
 			}
 			ord := ordinalAt(start + i)
 			d := l[ord]
-			if days && !s.dayCanRank(d) {
+			if days && s.skipPath == nil && !s.dayCanRank(d) {
 				return
 			}
 			if !s.kindAllowed(d.rel) {
@@ -650,7 +669,7 @@ func (s *tieredScan) scanEnts(l []*dirEnt, states []searchFileState, ordinals []
 						states[ord].st = st
 					}
 				}
-				if s.filter != nil && st.ok && s.filter.skip(d.rel, st) {
+				if s.filter != nil && st.ok && !s.req.dirty[d.rel] && s.filter.skip(d.rel, st) {
 					if statDone && !s.stats.visibilityRedacted() {
 						s.stats.noteStat()
 					}
@@ -670,7 +689,9 @@ func (s *tieredScan) scanEnts(l []*dirEnt, states []searchFileState, ordinals []
 				s.stats.noteStat()
 			}
 			c := candidate{d: d, path: path, st: st}
-			if uniform && st.ok {
+			if global {
+				c.score, c.bodyless = s.scoreBound(d, st)
+			} else if uniform && st.ok && s.scrubText == nil {
 				c.score = fieldWeight(d.rel, "", s.ws) * searchDecay(s.now, time.Unix(0, st.mod))
 			}
 			candidates[i] = c
@@ -696,20 +717,27 @@ func (s *tieredScan) scanEnts(l []*dirEnt, states []searchFileState, ordinals []
 			if days && !s.dayCanRank(d) {
 				continue
 			}
-			if c.score > 0 && (s.coverage == nil || s.coverage.full()) {
+			countOnly := false
+			if c.score > 0 {
 				kind, _ := searchEntity(d.rel)
-				layer := searchLayerOf(d.rel)
-				if b := s.buckets[bucketKey{kind, layer}]; b != nil && len(b.hits) >= capacity {
-					best := tieredHit{Hit: Hit{Path: d.rel}, Score: c.score, Layer: layer, Recency: time.Unix(0, c.st.mod)}
-					if compareHits(best, b.hits[capacity-1]) >= 0 {
+				b := s.buckets[bucketKey{kind, searchLayerOf(d.rel)}]
+				// A tie may still win on time or path. Each bucket's cutoff
+				// can only improve as more entities and lines are offered.
+				if b != nil && len(b.hits) >= capacity && c.score < b.hits[capacity-1].Score {
+					if s.coverage == nil || s.coverage.full() && (!c.bodyless || len(s.coverage.ids) >= maxBodylessIDs) {
 						continue
 					}
+					countOnly = true
 				}
 			}
 			if c.st.ok {
 				readStart := time.Now()
 				t, ok := s.engine.find.textAtObserved(c.path, s.gen, fileStat{path: c.path, mod: c.st.mod, size: c.st.size}, s.stats)
 				s.stats.readDone(readStart, ok)
+				if countOnly && ok && t.stat.mod == c.st.mod && t.stat.size == c.st.size {
+					s.scanTextForRank(d.rel, t, true, false)
+					continue
+				}
 				s.scanText(d.rel, t, ok)
 			} else {
 				s.scanFile(c.path, d.rel)
@@ -796,7 +824,17 @@ func (e *Engine) searchTieredCoveredWithScrub(ctx context.Context, coverage *sea
 			return md && strings.HasPrefix(id, KindDoc+"/") && deny(id+".json")
 		}
 	}
-	report := e.searchTieredOnce(ctx, epoch, coverage, query, kindFilter, messages, limit, skipPath, scrubText, skipExtraDirs, skip...)
+	var used directoryUse
+	run := func(ctx context.Context) searchReport {
+		return e.searchTieredOnce(ctx, epoch, coverage, query, kindFilter, messages, limit, skipPath, scrubText, skipExtraDirs, skip...)
+	}
+	report := run(context.WithValue(ctx, directoryUseKey{}, &used))
+	if used.stale(e.Store) && ctx.Err() == nil && epoch == e.Store.search.purgeEpoch.Load() {
+		if coverage != nil {
+			*coverage = searchCoverage{maxCount: coverage.maxCount, ids: []string{}, outward: coverage.outward}
+		}
+		report = run(context.WithValue(ctx, forceSearchWalk{}, true))
+	}
 	if epoch != e.Store.search.purgeEpoch.Load() {
 		if coverage != nil {
 			*coverage = searchCoverage{maxCount: coverage.maxCount, ids: []string{}, outward: coverage.outward}
