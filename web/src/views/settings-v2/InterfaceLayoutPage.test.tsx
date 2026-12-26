@@ -4848,9 +4848,30 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     await flush(8);
     expect(host.querySelector('[data-testid="uil-overall-adopt-banner"]')).toBeNull();
 
-    // Live Hub with zero diffs -> no banner.
+    // Live Hub with ui_placements_plan_v1 and a zero-change server plan -> plan requested, no banner.
     const matched = makeSnapshot({ revision: "rev-zero-diff" });
-    await seedLivePlacements(matched);
+    const planRequests: URL[] = [];
+    const zeroDiffPlan: UIPlacementPlan = {
+      owner: OWNER,
+      revision: matched.layout.revision,
+      scope: uIPlacementScope("web:regular"),
+      source: { kind: "recommendation" },
+      plan_digest: "zero-diff-plan-v1",
+      changes: [],
+    };
+    await seedLivePlacements(matched, undefined, ["ui_placements_plan_v1"], (url) => {
+      planRequests.push(url);
+      return Response.json(zeroDiffPlan);
+    });
+    await vi.waitFor(() =>
+      expect(
+        planRequests.some(
+          (url) =>
+            url.searchParams.get("scope") === "web:regular" &&
+            url.searchParams.get("source") === "recommendation",
+        ),
+      ).toBe(true),
+    );
     await flush(12);
     expect(host.querySelector('[data-testid="uil-overall-adopt-banner"]')).toBeNull();
   });
