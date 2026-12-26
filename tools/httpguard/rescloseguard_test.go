@@ -830,3 +830,162 @@ func f(c *http.Client, req *http.Request) error {
 	nopCloserBody := strings.Replace(nopCloser, `io.NopCloser(strings.NewReader("x"))`, `io.NopCloser(resp.Body)`, 1)
 	resCloseAssertOneFinding(t, "NopCloser of resp.Body", nopCloserBody, "reassigned/overwritten")
 }
+
+// TestResCloseEarlyReturnBeforeDefer reports an open response on a non-error
+// guard return, while the transport-error guard remains exempt because its
+// response result is nil.
+func TestResCloseEarlyReturnBeforeDefer(t *testing.T) {
+	statusSrc := resCloseSamplePreamble + `func f(c *http.Client, req *http.Request) error {
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return err
+	}
+	defer resp.Body.Close()
+	return nil
+}
+`
+	finding := resCloseAssertOneFinding(t, "status guard return before defer", statusSrc, "early return")
+	if finding.Line == 0 {
+		t.Fatal("early-return finding must carry a line")
+	}
+
+	errorSrc := resCloseSamplePreamble + `func f(c *http.Client, req *http.Request) error {
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return nil
+}
+`
+	resCloseAssertNoFinding(t, "transport error guard return", errorSrc)
+}
+
+// TestResCloseWrapperAndBranchErrorGuardsSuppressed covers response-returning
+// helper calls and error guards reached after a conditional reassignment.
+func TestResCloseWrapperAndBranchErrorGuardsSuppressed(t *testing.T) {
+	wrapperSrc := `package example
+
+import (
+	"errors"
+	"net/http"
+)
+
+type client struct{}
+
+func (c *client) send(req *http.Request) (*http.Response, error) {
+	return nil, nil
+}
+
+func (c *client) f(req *http.Request) error {
+	resp, err := c.send(req)
+	if errors.Is(err, errors.New("transport")) {
+		return err
+	}
+	defer resp.Body.Close()
+	return nil
+}
+`
+	resCloseAssertNoFinding(t, "errors.Is guard on wrapper response", wrapperSrc)
+
+	reassignedSrc := `package example
+
+import "net/http"
+
+type client struct{}
+
+func (c *client) send(req *http.Request) (*http.Response, error) {
+	return nil, nil
+}
+
+func (c *client) f(req *http.Request) error {
+	resp, err := c.send(req)
+	if err == nil {
+		resp.Body.Close()
+		resp, err = c.send(req)
+	}
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	return nil
+}
+`
+	resCloseAssertNoFinding(t, "error guard after conditional reassignment", reassignedSrc)
+}
+
+// TestResCloseHelperEarlyExitBeforeDefer ensures a non-nil guard before the
+// top-level defer prevents helper ownership, while a nil-response guard does
+// not.
+func TestResCloseHelperEarlyExitBeforeDefer(t *testing.T) {
+	statusSrc := resCloseSamplePreamble + `func closeOnStatus(resp *http.Response) {
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	defer resp.Body.Close()
+}
+
+func f(c *http.Client, req *http.Request) error {
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	closeOnStatus(resp)
+	return nil
+}
+`
+	resCloseAssertOneFinding(t, "status guard before helper defer", statusSrc, "not closed")
+
+	nilGuardSrc := resCloseSamplePreamble + `func closeIfNonNil(resp *http.Response) {
+	if resp == nil {
+		return
+	}
+	defer resp.Body.Close()
+}
+
+func f(c *http.Client, req *http.Request) error {
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	closeIfNonNil(resp)
+	return nil
+}
+`
+	resCloseAssertNoFinding(t, "nil guard before helper defer", nilGuardSrc)
+}
+
+// TestResCloseAliasOverwriteWithLiveOriginal covers alias := resp followed by
+// alias = nil while the original response symbol remains available.
+func TestResCloseAliasOverwriteWithLiveOriginal(t *testing.T) {
+	src := resCloseSamplePreamble + `func f(c *http.Client, req *http.Request) error {
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	alias := resp
+	alias = nil
+	defer resp.Body.Close()
+	return nil
+}
+`
+	resCloseAssertNoFinding(t, "alias overwrite leaves original response", src)
+}
+
+// TestResCloseClosureArgumentsBindResponseIDs checks defer, IIFE and go
+// closures that receive the response or body as an explicit parameter.
+func TestResCloseClosureArgumentsBindResponseIDs(t *testing.T) {
+	calls := []string{
+		`defer func(r *http.Response) { r.Body.Close() }(resp)`,
+		`func(r *http.Response) { r.Body.Close() }(resp)`,
+		`go func(r *http.Response) { r.Body.Close() }(resp)`,
+		`defer func(body io.ReadCloser) { body.Close() }(resp.Body)`,
+	}
+	for _, call := range calls {
+		src := resCloseDoLeakFunc(call)
+		resCloseAssertNoFinding(t, "closure argument "+call, src)
+	}
+}

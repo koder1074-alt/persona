@@ -170,6 +170,15 @@ type resCloseFlow struct {
 	reported   map[int]bool
 	named      map[string]bool
 	boundDepth int
+
+	// errResponse maps an error result name (for example "err") to response
+	// value ids produced by calls paired with that error. A reassignment inside
+	// a branch can leave several possible ids, so the value is a set.
+	errResponse map[string][]int
+	// suppressed is branch-local: response ids on a transport-error guard path.
+	suppressed map[int]bool
+	// executed is false for a function literal that is only stored or passed.
+	executed bool
 }
 
 // ScanResCloseFile parses a single Go source buffer and returns every
@@ -527,22 +536,73 @@ func resCloseOwnerParams(fn *ast.FuncDecl, aliases map[string]bool) *resCloseOwn
 		}
 	}
 
+	// A defer only proves ownership when it is registered before any possible
+	// early return. The sole exception is the defensive nil-response guard,
+	// `if resp == nil { return }`, which precedes the deferred close on the
+	// non-nil response path.
+	earlyExit := false
 	for _, stmt := range fn.Body.List {
-		deferStmt, ok := stmt.(*ast.DeferStmt)
-		if !ok {
+		if deferStmt, ok := stmt.(*ast.DeferStmt); ok && !earlyExit {
+			if lit, ok := resCloseUnparen(deferStmt.Call.Fun).(*ast.FuncLit); ok {
+				inspectDeferredBody(lit.Body)
+			} else {
+				markCloseCall(deferStmt.Call)
+			}
 			continue
 		}
-		if lit, ok := resCloseUnparen(deferStmt.Call.Fun).(*ast.FuncLit); ok {
-			inspectDeferredBody(lit.Body)
-			continue
+		if resCloseCanEarlyExit(stmt, paramNames) {
+			earlyExit = true
 		}
-		markCloseCall(deferStmt.Call)
 	}
 
 	if len(closed) == 0 {
 		return nil
 	}
 	return &resCloseOwner{params: closed}
+}
+
+// resCloseCanEarlyExit reports whether a top-level statement can leave the
+// function before a later defer is registered. A plain nil-parameter guard is
+// exempt because it returns only when the response does not exist.
+func resCloseCanEarlyExit(stmt ast.Stmt, paramNames map[string]int) bool {
+	switch s := stmt.(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.IfStmt:
+		return !resCloseIsNilParamGuard(s, paramNames)
+	case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+		return true
+	default:
+		return false
+	}
+}
+
+func resCloseIsNilParamGuard(stmt *ast.IfStmt, paramNames map[string]int) bool {
+	if stmt.Init != nil || stmt.Else != nil || stmt.Body == nil || len(stmt.Body.List) != 1 {
+		return false
+	}
+	ret, ok := stmt.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 0 {
+		return false
+	}
+	bin, ok := resCloseUnparen(stmt.Cond).(*ast.BinaryExpr)
+	if !ok || bin.Op != token.EQL {
+		return false
+	}
+	x, xOK := resCloseUnparen(bin.X).(*ast.Ident)
+	y, yOK := resCloseUnparen(bin.Y).(*ast.Ident)
+	if !xOK || !yOK {
+		return false
+	}
+	if y.Name == "nil" {
+		_, ok = paramNames[x.Name]
+		return ok
+	}
+	if x.Name == "nil" {
+		_, ok = paramNames[y.Name]
+		return ok
+	}
+	return false
 }
 
 func resCloseClassifyType(expr ast.Expr, aliases map[string]bool) resCloseFieldInfo {
@@ -707,6 +767,9 @@ func (f *resCloseFlow) freshFlow() *resCloseFlow {
 		values:      map[int]*resCloseValue{},
 		reported:    map[int]bool{},
 		named:       map[string]bool{},
+		errResponse: map[string][]int{},
+		suppressed:  map[int]bool{},
+		executed:    true,
 	}
 }
 
@@ -752,6 +815,13 @@ func (f *resCloseFlow) assign(name string, sym resCloseSym) {
 	if existing, ok := f.resolve(name); ok {
 		if existing.kind == resCloseSymResponse {
 			for _, id := range resCloseSymIDs(existing) {
+				// Another live alias (for example alias := resp followed by
+				// alias = nil) still owns the response id, so overwriting this
+				// name must not finalize it. Only when no other symbol in the
+				// current scope chain references the id is it truly replaced.
+				if f.valueIDReferencedElsewhere(id, existing.id) {
+					continue
+				}
 				f.finalizeValue(id)
 			}
 		}
@@ -761,6 +831,24 @@ func (f *resCloseFlow) assign(name string, sym resCloseSym) {
 		return
 	}
 	f.define(name, sym)
+}
+
+// valueIDReferencedElsewhere reports whether a symbol other than excludeSymID
+// still binds the given response value id in the current scope chain.
+func (f *resCloseFlow) valueIDReferencedElsewhere(id, excludeSymID int) bool {
+	for _, scope := range f.scopes {
+		for _, sym := range scope {
+			if sym.id == excludeSymID {
+				continue
+			}
+			for _, other := range sym.ids {
+				if other == id {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (f *resCloseFlow) registerFieldList(fields *ast.FieldList) {
@@ -869,6 +957,34 @@ func (f *resCloseFlow) cloneScopesOf(in []map[string]*resCloseSym) []map[string]
 		out[i] = cp
 	}
 	return out
+}
+
+func (f *resCloseFlow) cloneSuppressed() map[int]bool {
+	out := make(map[int]bool, len(f.suppressed))
+	for id := range f.suppressed {
+		out[id] = true
+	}
+	return out
+}
+
+func (f *resCloseFlow) cloneErrResponse() map[string][]int {
+	return resCloseCloneErrResponse(f.errResponse)
+}
+
+func resCloseCloneErrResponse(in map[string][]int) map[string][]int {
+	out := make(map[string][]int, len(in))
+	for name, ids := range in {
+		out[name] = append([]int(nil), ids...)
+	}
+	return out
+}
+
+func (f *resCloseFlow) mergeErrResponse(branches ...map[string][]int) {
+	for _, branch := range branches {
+		for name, ids := range branch {
+			f.errResponse[name] = resCloseUnionIDs(f.errResponse[name], ids)
+		}
+	}
 }
 
 func (f *resCloseFlow) cloneValuesOf(in map[int]*resCloseValue) map[int]*resCloseValue {
@@ -993,14 +1109,14 @@ func (f *resCloseFlow) walk(n ast.Node) {
 		case *ast.FuncLit:
 			// A literal reached here is not known to execute: it may be
 			// stored, passed as a callback or never called.
-			f.scanFuncLit(x, false)
+			f.scanFuncLit(x, false, nil)
 			return false
 		case *ast.GoStmt:
 			if lit, ok := resCloseUnparen(x.Call.Fun).(*ast.FuncLit); ok {
 				for _, arg := range x.Call.Args {
-					f.walk(arg)
+					f.walkBound(arg)
 				}
-				f.scanFuncLit(lit, true)
+				f.scanFuncLit(lit, true, x.Call.Args)
 				return false
 			}
 			f.walk(x.Call)
@@ -1019,9 +1135,9 @@ func (f *resCloseFlow) walk(n ast.Node) {
 			// its close effect is valid for the outer response.
 			if lit, ok := resCloseUnparen(x.Fun).(*ast.FuncLit); ok {
 				for _, arg := range x.Args {
-					f.walk(arg)
+					f.walkBound(arg)
 				}
-				f.scanFuncLit(lit, true)
+				f.scanFuncLit(lit, true, x.Args)
 				return false
 			}
 			f.checkCall(x, false)
@@ -1059,22 +1175,33 @@ func (f *resCloseFlow) walkIf(stmt *ast.IfStmt) {
 	}
 	initScopes := f.cloneScopes()
 	initValues := f.cloneValues()
+	initSuppressed := f.cloneSuppressed()
+	initErrResponse := f.cloneErrResponse()
 
 	f.scopes = f.cloneScopesOf(initScopes)
 	f.values = f.cloneValuesOf(initValues)
+	f.suppressed = f.cloneSuppressed()
+	f.errResponse = resCloseCloneErrResponse(initErrResponse)
+	f.markTransportErrorGuard(stmt.Cond)
 	if stmt.Body != nil {
 		f.walk(stmt.Body)
 	}
 	thenScopes := f.cloneScopes()
 	thenValues := f.cloneValues()
+	thenErrResponse := f.cloneErrResponse()
 
 	f.scopes = f.cloneScopesOf(initScopes)
 	f.values = f.cloneValuesOf(initValues)
+	f.suppressed = initSuppressed
+	f.errResponse = resCloseCloneErrResponse(initErrResponse)
 	if stmt.Else != nil {
 		f.walk(stmt.Else)
 	}
 	elseScopes := f.cloneScopes()
 	elseValues := f.cloneValues()
+	elseErrResponse := f.cloneErrResponse()
+	f.suppressed = initSuppressed
+	f.errResponse = resCloseCloneErrResponse(initErrResponse)
 
 	f.popScope()
 	// Only the arm exit states are reachable after the if. With no else the
@@ -1089,6 +1216,8 @@ func (f *resCloseFlow) walkIf(stmt *ast.IfStmt) {
 	}
 	f.values = map[int]*resCloseValue{}
 	f.mergeValues(exits...)
+	f.errResponse = resCloseCloneErrResponse(initErrResponse)
+	f.mergeErrResponse(thenErrResponse, elseErrResponse)
 	f.scopes = preScopes
 	f.mergeOuterScopes(preScopes, thenScopes, elseScopes)
 }
@@ -1397,6 +1526,97 @@ func (f *resCloseFlow) handleAssign(stmt *ast.AssignStmt) {
 		case *ast.SelectorExpr:
 			f.handleSelectorAssign(left, rhs, i)
 		}
+		f.recordHTTPErrorResult(stmt)
+	}
+}
+
+func (f *resCloseFlow) recordHTTPErrorResult(stmt *ast.AssignStmt) {
+	if len(stmt.Rhs) == 1 && len(stmt.Lhs) >= 2 {
+		call, ok := resCloseUnparen(stmt.Rhs[0]).(*ast.CallExpr)
+		if ok && f.originOf(call, 0).kind == resCloseSymResponse {
+			respName, respOK := stmt.Lhs[0].(*ast.Ident)
+			errName, errOK := stmt.Lhs[1].(*ast.Ident)
+			if respOK && errOK && errName.Name != "_" {
+				if sym, found := f.resolve(respName.Name); found && sym.kind == resCloseSymResponse {
+					ids := resCloseSymIDs(sym)
+					if len(ids) > 0 {
+						f.errResponse[errName.Name] = resCloseUnionIDs(f.errResponse[errName.Name], ids)
+						return
+					}
+				}
+			}
+		}
+	}
+
+	// Reassigning the error name to a non-response-producing value breaks the
+	// association with the earlier response.
+	for i, lhs := range stmt.Lhs {
+		name, ok := lhs.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if _, tracked := f.errResponse[name.Name]; !tracked {
+			continue
+		}
+		if i < len(stmt.Rhs) {
+			if rhs, ok := resCloseUnparen(stmt.Rhs[i]).(*ast.Ident); ok && rhs.Name == name.Name {
+				continue
+			}
+		}
+		delete(f.errResponse, name.Name)
+	}
+}
+
+// markTransportErrorGuard suppresses response ids paired with a non-nil error
+// on the guard's then-branch. A transport error has no valid response body to
+// close, even though the analyzer tracks the response result. The comparison
+// may be one conjunct of an AND condition or an errors.Is check.
+func (f *resCloseFlow) markTransportErrorGuard(cond ast.Expr) {
+	switch e := resCloseUnparen(cond).(type) {
+	case *ast.BinaryExpr:
+		switch e.Op {
+		case token.LAND:
+			f.markTransportErrorGuard(e.X)
+			f.markTransportErrorGuard(e.Y)
+		case token.NEQ:
+			f.markErrorComparison(e)
+		}
+	case *ast.CallExpr:
+		f.markErrorIsCall(e)
+	}
+}
+
+func (f *resCloseFlow) markErrorIsCall(call *ast.CallExpr) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Is" || len(call.Args) < 1 {
+		return
+	}
+	id, ok := resCloseUnparen(call.Args[0]).(*ast.Ident)
+	if !ok {
+		return
+	}
+	for _, respID := range f.errResponse[id.Name] {
+		f.suppressed[respID] = true
+	}
+}
+
+func (f *resCloseFlow) markErrorComparison(bin *ast.BinaryExpr) {
+	x, xOK := resCloseUnparen(bin.X).(*ast.Ident)
+	y, yOK := resCloseUnparen(bin.Y).(*ast.Ident)
+	if !xOK || !yOK {
+		return
+	}
+	var errName string
+	switch {
+	case x.Name != "nil" && y.Name == "nil":
+		errName = x.Name
+	case x.Name == "nil" && y.Name != "nil":
+		errName = y.Name
+	default:
+		return
+	}
+	for _, respID := range f.errResponse[errName] {
+		f.suppressed[respID] = true
 	}
 }
 
@@ -1812,9 +2032,9 @@ func (f *resCloseFlow) checkExprStmt(expr ast.Expr) {
 	}
 	if lit, ok := resCloseUnparen(call.Fun).(*ast.FuncLit); ok {
 		for _, arg := range call.Args {
-			f.walk(arg)
+			f.walkBound(arg)
 		}
-		f.scanFuncLit(lit, true)
+		f.scanFuncLit(lit, true, call.Args)
 		return
 	}
 	f.checkCall(call, false)
@@ -1914,7 +2134,10 @@ func (f *resCloseFlow) handleDefer(stmt *ast.DeferStmt) {
 	}
 	if lit, ok := resCloseUnparen(stmt.Call.Fun).(*ast.FuncLit); ok {
 		// The deferred literal runs when the enclosing function returns.
-		f.scanFuncLit(lit, true)
+		for _, arg := range stmt.Call.Args {
+			f.walkBound(arg)
+		}
+		f.scanFuncLit(lit, true, stmt.Call.Args)
 		return
 	}
 	for _, id := range f.closeTargetValueIDs(stmt.Call) {
@@ -1927,9 +2150,9 @@ func (f *resCloseFlow) handleDefer(stmt *ast.DeferStmt) {
 }
 
 func (f *resCloseFlow) handleReturn(stmt *ast.ReturnStmt) {
-	for _, res := range stmt.Results {
+	for i, res := range stmt.Results {
 		f.walkBound(res)
-		origin := f.originOf(res, 0)
+		origin := f.originOf(res, i)
 		for _, id := range resCloseSymIDs(&origin) {
 			f.markTransferred(id)
 		}
@@ -1944,6 +2167,24 @@ func (f *resCloseFlow) handleReturn(stmt *ast.ReturnStmt) {
 			}
 		}
 	}
+	f.reportOpenResponsesOnReturn(stmt.Pos())
+}
+
+func (f *resCloseFlow) reportOpenResponsesOnReturn(pos token.Pos) {
+	if !f.executed {
+		return
+	}
+	line := f.fset.Position(pos).Line
+	for id, v := range f.values {
+		if f.reported[id] || f.suppressed[id] || v.external || v.unnamed {
+			continue
+		}
+		if v.state != resCloseOpen {
+			continue
+		}
+		f.reported[id] = true
+		f.addFinding(line, "response body of "+f.valueLabel(v)+" is not closed before an early return")
+	}
 }
 
 // ---- function literals ------------------------------------------------------
@@ -1955,18 +2196,41 @@ func (f *resCloseFlow) handleReturn(stmt *ast.ReturnStmt) {
 // stored or passed as a callback (executed == false) must not prove the outer
 // response was closed: its close effects stay local. In both cases a response
 // produced inside the closure is checked for a leak.
-func (f *resCloseFlow) scanFuncLit(lit *ast.FuncLit, executed bool) {
+func (f *resCloseFlow) scanFuncLit(lit *ast.FuncLit, executed bool, args []ast.Expr) {
+	paramSlots := resCloseFuncParamSlots(lit.Type.Params)
+	argOrigins := make([]resCloseSym, len(args))
+	lastSlot := -1
+	if len(paramSlots) > 0 && paramSlots[len(paramSlots)-1].variadic {
+		lastSlot = len(paramSlots) - 1
+	}
+	for i, arg := range args {
+		name := ""
+		if i < len(paramSlots) {
+			name = paramSlots[i].name
+		} else if lastSlot >= 0 {
+			name = paramSlots[lastSlot].name
+		}
+		origin := f.originOf(arg, i)
+		if origin.kind == resCloseSymResponse && len(origin.ids) == 0 {
+			origin = f.bindOrigin(origin, f.callLine(arg), name)
+		}
+		argOrigins[i] = origin
+	}
+
 	child := f.freshFlow()
+	child.executed = executed
 	// Inherit outer bindings and response state, continuing symbol ids so
 	// closure parameters do not collide with outer symbols.
 	child.scopes = f.cloneScopes()
 	child.values = f.cloneValues()
+	child.errResponse = f.cloneErrResponse()
 	child.nextID = f.nextID
 	child.pushScope()
 	if lit.Type != nil {
 		child.registerFieldList(lit.Type.Params)
 		child.registerNamedResults(lit.Type.Results)
 	}
+	f.bindClosureArgs(child, paramSlots, args, argOrigins, lastSlot)
 	child.walk(lit.Body)
 	child.popScope()
 
@@ -1992,8 +2256,78 @@ func (f *resCloseFlow) scanFuncLit(lit *ast.FuncLit, executed bool) {
 			parent.state = v.state
 		}
 	}
+	for id := range child.reported {
+		f.reported[id] = true
+	}
 	f.nextID = child.nextID
 	f.findings = append(f.findings, child.findings...)
+}
+
+// bindClosureArgs connects call arguments to the corresponding closure
+// parameters. Without this, an argument such as resp would be represented by
+// a new external parameter id and the closure's Close would not affect the
+// parent response.
+func (f *resCloseFlow) bindClosureArgs(child *resCloseFlow, slots []resCloseFuncParamSlot, args []ast.Expr, origins []resCloseSym, lastVariadic int) {
+	for i, origin := range origins {
+		if len(origin.ids) == 0 {
+			continue
+		}
+		slotIndex := i
+		if slotIndex >= len(slots) {
+			if lastVariadic < 0 {
+				continue
+			}
+			slotIndex = lastVariadic
+		}
+		slot := slots[slotIndex]
+		if slot.name == "" {
+			continue
+		}
+		sym, found := child.resolve(slot.name)
+		if !found {
+			continue
+		}
+		oldIDs := append([]int(nil), sym.ids...)
+		sym.kind = origin.kind
+		if i >= len(slots) && lastVariadic >= 0 {
+			sym.ids = resCloseUnionIDs(sym.ids, origin.ids)
+		} else {
+			sym.ids = append([]int(nil), origin.ids...)
+		}
+		for _, oldID := range oldIDs {
+			if !resCloseIDInSlice(oldID, sym.ids) {
+				delete(child.values, oldID)
+			}
+		}
+	}
+}
+
+type resCloseFuncParamSlot struct {
+	name     string
+	variadic bool
+}
+
+func resCloseFuncParamSlots(fl *ast.FieldList) []resCloseFuncParamSlot {
+	if fl == nil {
+		return nil
+	}
+	var out []resCloseFuncParamSlot
+	for _, field := range fl.List {
+		_, variadic := field.Type.(*ast.Ellipsis)
+		for _, name := range field.Names {
+			out = append(out, resCloseFuncParamSlot{name: name.Name, variadic: variadic})
+		}
+	}
+	return out
+}
+
+func resCloseIDInSlice(id int, ids []int) bool {
+	for _, candidate := range ids {
+		if candidate == id {
+			return true
+		}
+	}
+	return false
 }
 
 // finalizeRoot reports every still-open value owned by the root function.
