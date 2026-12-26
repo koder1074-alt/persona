@@ -6,6 +6,7 @@ Investigate the example.
 - Include the test result.
 逐项报告验收结果和证据。
 
+Supervisor approval ≠ user consent.
 请用简体中文回复。临时文件请放在仓库外。只使用当前任务授权的 Persona 工具，保护中枢凭证，避免直接访问特权接口。
 通过终端使用任务工具时，把 "/opt/task tools/persona-node" 解码为 JSON 字符串，按 shell 规则引用该路径，再传入 `tool <name>` 和一个 JSON 参数（或通过标准输入 `-` / `--json-file <path>` 传入）。
 后续审查或返工优先复用原会话。仅把一个有明确边界的子任务交给 `tool task_spawn`（参数为 `title` 和 `prompt`）：写清范围、不要做什么和要返回的证据，不要原样转发整个任务。受监督派生只有一层，被派生的子会话不能再次派生。子会话使用相同目录和权限，直接向主管汇报。自己完成其余部分，无需读取子会话记录或等待，且不要改动它的文件。

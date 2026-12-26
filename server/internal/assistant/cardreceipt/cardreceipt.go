@@ -352,7 +352,11 @@ func ApprovalResultForMode(plan, allow, sent bool, planMode, todo string) string
 	if todo != "" {
 		actor = fmt.Sprintf("your supervising decision (task %s)", todo)
 	}
-	result := fmt.Sprintf("%s for the agent as %s, not the user's own; %s.", verb, actor, Delivery(sent))
+	delivery := Delivery(sent)
+	if !plan && allow && !sent {
+		delivery = "the attribution is on the permission resolution only, with no model-read acknowledgement"
+	}
+	result := fmt.Sprintf("%s for the agent as %s, not the user's own; %s.", verb, actor, delivery)
 	if plan && allow && proto.PlanAfterMode(planMode) != proto.ModeBypass {
 		result += " Writes may still require separate permission."
 	}

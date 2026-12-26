@@ -753,8 +753,10 @@ async function handlePermissionRequest(acp,params){const proc=acp.proc,rawId=par
   if(!res.allow&&!isPlan&&isAsst&&!isInbox&&!isGuest&&isBash&&res.reason==="gate_rule"){recordGateRuleDenial(turn||autonomousTurns.get(pid),res.message);return{outcome:{outcome:"cancelled"}}}
   const chosen = res.allow ? (!isPlan && res.always && allowAlways ? allowAlways : allowOnceOpt) : rejectOpt;
   const readonlyDenial = res.reason === "readonly_write" || res.reason === "readonly_plan_exit";
-  const feedback = isPlan ? res.feedback || res.message : res.message;
-  const note = !res.allow && (isPlan || !res.reason || readonlyDenial) && typeof feedback === "string" ? feedback.trim() : "";
+  // A supervisor's reason is free text, also returned in the attributed denial.
+  const supervisorDenial = !isPlan && !res.allow && res.answered_by === "assistant" && !!res.message;
+  const feedback = isPlan ? res.feedback || res.message : (supervisorDenial && res.receipt_message) || res.message;
+  const note = !res.allow && (isPlan || !res.reason || readonlyDenial || supervisorDenial) && typeof feedback === "string" ? feedback.trim() : "";
   const live = turn || autonomousTurns.get(pid);
   if (live && note && (chosen || isPlan)) {
     (live.refusals ??= []).push(`\uFF08\u6CA1\u6709\u6267\u884C\uFF09${note}`);

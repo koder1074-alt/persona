@@ -205,7 +205,7 @@ func (s *Service) notifyCodexSettled(p *pending, ix proto.Interaction, status, b
 	s.finished(p)
 	// Only the winning settlement owns the receipt. A native inventory update
 	// may settle the card on the bus reader, so never wait for a node call here.
-	if status == "resolved" && by == db.EndedByAssistant && res != nil && res.AnsweredBy == proto.AnsweredByAssistant && res.ReceiptMessage != "" {
+	if status == "resolved" && by == db.EndedByAssistant && !(ix.Kind == proto.IxPermission && res != nil && res.Allow != nil && *res.Allow) && res != nil && res.AnsweredBy == proto.AnsweredByAssistant && res.ReceiptMessage != "" {
 		go s.deliverAttribution(context.Background(), ix, res.ReceiptMessage, nil)
 	}
 	if res != nil {

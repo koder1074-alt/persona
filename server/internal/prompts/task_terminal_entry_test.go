@@ -73,6 +73,17 @@ func TestReadonlyMCPTaskHandoffKeepsScopedReporting(t *testing.T) {
 	}
 }
 
+func TestToolPermissionScope(t *testing.T) {
+	for _, lang := range []string{"", "English", "日本語"} {
+		h := TaskHandoff{Language: lang}
+		for _, text := range []string{RenderTaskHandoff(h), RenderSlimTaskHandoff(SlimTaskHandoff{TaskHandoff: h})} {
+			if !strings.Contains(text, "Supervisor approval ≠ user consent") {
+				t.Errorf("missing tool permission scope for %q", lang)
+			}
+		}
+	}
+}
+
 func TestLookupToolAndSlimTerminalHints(t *testing.T) {
 	tool, ok := LookupTool("report_to_supervisor", "en")
 	if !ok || tool.Name != "report_to_supervisor" || len(tool.InputSchema) == 0 {

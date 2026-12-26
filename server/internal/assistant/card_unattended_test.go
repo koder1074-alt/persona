@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -344,26 +345,22 @@ func TestCardAttributionKeepsNextSameTurnPermissionRoutable(t *testing.T) {
 	e, ix := unattendedPermissionEnv(t, OriginInbox)
 	seedHealthyBackgroundReviewer(t, e, "bg1")
 	e.f.setItems(proto.Item{ID: "inbox-input", Role: "user", Kind: proto.KindText, Text: prompts.MessageSourceText("Handle the inbox item", &proto.MessageSource{Kind: proto.SourceNotice, Title: "Inbox"})})
-	done := e.raise(ix)
 	reviewer := "bg1"
-	e.noticeWith(reviewer, "interaction_id="+ix.ID)
-	answer := cardAnswerMap(ix, true)
-	mustJSONAnswer(t, e.s, reviewer, answer)
-	answerOf(t, done)
 	var receipt string
-	waitFor(t, "card attribution send", func() bool {
-		e.f.mu.Lock()
-		defer e.f.mu.Unlock()
-		for _, p := range e.f.agentSent {
-			steer, _ := p["steer"].(bool)
-			sid, _ := p["session_id"].(string)
-			if steer && sid == ix.SessionID {
-				receipt, _ = p["text"].(string)
-				return receipt != ""
-			}
-		}
-		return false
-	})
+	for _, id := range []string{ix.ID, "ix_next", "ix_last"} {
+		ix.ID = id
+		done := e.raise(ix)
+		e.noticeWith(reviewer, "interaction_id="+id)
+		out, err := runJSON(t, e.s, reviewer, "interaction_answer", cardAnswerMap(ix, true))
+		failIf(t, err != nil || !strings.Contains(out, "permission resolution only"), "allow result misreported delivery: %s %v", out, err)
+		r := answerOf(t, done)
+		failIf(t, r.Allow == nil || !*r.Allow || r.UserAllowed() || r.AnsweredBy != proto.AnsweredByAssistant || r.AttachReceipt || !strings.Contains(r.ReceiptMessage, "#"+id+"]"), "lost permission attribution: %+v", r)
+		receipt = cardreceipt.AttributionText(id, r.ReceiptMessage)
+	}
+	for _, send := range e.f.sentToAgents() {
+		failIf(t, strings.HasPrefix(send, ix.SessionID+": "), "permission started or queued a turn: %s", send)
+	}
+	// A queued notice from an older manager must still be background input.
 	e.f.mu.Lock()
 	e.f.items = append(e.f.items, proto.Item{ID: "allow-attribution", Role: "user", Kind: proto.KindText, Text: receipt, Queued: true})
 	e.f.mu.Unlock()
@@ -373,10 +370,11 @@ func TestCardAttributionKeepsNextSameTurnPermissionRoutable(t *testing.T) {
 	second := e.raise(ix)
 	e.noticeWith(reviewer, "interaction_id="+ix.ID)
 	failIf(t, e.pushesOf(ix.ID) != 0, "second same-turn permission pushed to owner %d times", e.pushesOf(ix.ID))
-	answer["interaction_id"], answer["allow"], answer["reason"] = ix.ID, false, "Reviewed the second request"
+	answer := cardAnswerMap(ix, false)
+	answer["reason"] = "Use a narrower command"
 	mustJSONAnswer(t, e.s, reviewer, answer)
 	got := answerOf(t, second)
-	failIf(t, got.Allow == nil || *got.Allow || got.Dismiss, "second same-turn permission did not route to its reviewer: %+v", got)
+	failIf(t, got.Allow == nil || *got.Allow || got.Dismiss || got.UserDenied() || got.Message != answer["reason"] || !strings.Contains(got.ReceiptMessage, got.Message), "lost reviewer denial: %+v", got)
 	src := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: receipt})
 	failIf(t, src == nil || src.Kind != proto.SourceNotice || src.OwnerSubscribed, "attribution provenance = %+v, want a non-owner notice", src)
 }

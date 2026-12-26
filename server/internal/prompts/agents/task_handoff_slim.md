@@ -1,6 +1,7 @@
 {{- $canSpawn := and (not .Readonly) (not .UnderLeader) (or .MCP .Executable) -}}
-{{- if eq .Language "日本語" -}}
-日本語で回答してください。一時ファイルはリポジトリの外に保存してください。このタスクに許可された Persona ツールだけを使い、ハブの認証情報や特権 API に直接アクセスしないでください。
+{{template "shared/tool_permission"}}
+{{if eq .Language "日本語" -}}
+日本語で回答してください。一時ファイルはリポジトリの外に保存。このタスクに許可された Persona ツールだけを使い、ハブの認証情報や特権 API に直接アクセスしないでください。
 {{if .Continues}}既存の To-do {{.Continues}} を引き継ぎ、依頼内容、決定、履歴をそのまま使ってください。{{if not .Readonly}}今回の依頼で許可された変更を行ってください。{{end}}
 {{end -}}
 {{if .PlanFirst}}変更前に手順と確認方法を短くまとめ、完了前にすべての受け入れ条件を確認してください。

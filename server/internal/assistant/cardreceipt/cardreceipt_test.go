@@ -243,6 +243,25 @@ func TestLegacyPlanReceiptExactMatch(t *testing.T) {
 	}
 }
 
+func TestPermissionAttributionStaysOnResolution(t *testing.T) {
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		for _, actor := range []string{ActorDispatcher, ActorChain, ActorAssistant} {
+			r := Approval(lang, false, actor, true, "in scope", "in scope")
+			if r.UserAllowed() || r.AnsweredBy != proto.AnsweredByAssistant || r.ReceiptMessage == "" || r.ReceiptMessage != Attribution(lang, KindPermission, actor) {
+				t.Fatalf("%s/%s: missing supervisor attribution: %+v", lang, actor, r)
+			}
+			denied := Approval(lang, false, actor, false, "use a narrower command", "reviewed")
+			if denied.UserDenied() || denied.Message != "use a narrower command" || denied.ReceiptMessage != Deny(lang, KindPermission, actor, denied.Message) {
+				t.Fatalf("%s/%s: missing denial feedback: %+v", lang, actor, denied)
+			}
+		}
+	}
+	result := ApprovalResult(false, true, false, "task")
+	if !strings.Contains(result, "permission resolution only") || !strings.Contains(result, "not the user's own") || strings.Contains(result, "sent to the Agent") {
+		t.Fatal(result)
+	}
+}
+
 func TestDeliveryConfirmation(t *testing.T) {
 	if got := ForCard(proto.Interaction{Kind: proto.IxQuestion, ID: "first"}, "Answered"); got != "[question #first] Answered" {
 		t.Fatal(got)
