@@ -3331,34 +3331,29 @@ func (b *runtimeRegistry) agyPaneRenameConn(conversation, rootDir, defaultRoot s
 		return nil
 	}
 	rootMatches := func(h *runtimeConn) bool {
-		dir := h.hello.DataDir
-		if dir != "" {
+		if dir := h.hello.DataDir; dir != "" {
 			return sameDir(dir, rootDir)
 		}
-		return rootDir == "" || sameDir(rootDir, defaultRoot)
+		return h.hello.Runtime == agyRuntimeID && (rootDir == "" || sameDir(rootDir, defaultRoot))
 	}
-	id := agyAgent + "-" + conversation
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if h := b.owner[id]; h != nil && !h.superseded && b.conns[h.serial] == h {
-		h.mu.Lock()
-		ok := h.ready && h.daemon == "" && !h.hello.Caps.RemoteAgent && h.hello.Runtime == agyRuntimeID && h.hello.Caps.Rename && rootMatches(h)
-		h.mu.Unlock()
-		if ok {
-			return h
-		}
-		return nil
-	}
 	var best *runtimeConn
+	var bestOwns bool
 	for _, h := range b.conns {
 		if h.superseded {
 			continue
 		}
 		h.mu.Lock()
-		ok := h.ready && h.daemon == "" && !h.hello.Caps.RemoteAgent && h.hello.Runtime == agyRuntimeID && h.hello.Caps.Rename && rootMatches(h)
+		local := h.ready && agy.IsLocalCompactionRuntime(h.hello.Agent, h.hello.Runtime, h.daemon, h.hello.Caps.RemoteAgent) && rootMatches(h)
+		canRename := local && h.hello.Caps.Rename
+		owns := local && (b.owner[agyAgent+"-"+conversation] == h || b.owner[h.hello.Runtime+"-"+conversation] == h)
 		h.mu.Unlock()
-		if ok && (best == nil || h.serial > best.serial) {
-			best = h
+		if owns && !canRename {
+			return nil
+		}
+		if canRename && (best == nil || (owns && !bestOwns) || (owns == bestOwns && h.serial > best.serial)) {
+			best, bestOwns = h, owns
 		}
 	}
 	return best
