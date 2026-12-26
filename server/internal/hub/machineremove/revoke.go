@@ -89,8 +89,17 @@ func (b *RevokeBook) Load(list []RevocationRecord, loadErr error) error {
 		if rec.MachineID != "" {
 			b.byID[rec.MachineID] = rec
 		}
-		if rec.MachineUID != "" {
-			b.byUID[rec.MachineUID] = rec.MachineID
+	}
+	for _, rec := range list {
+		if rec.MachineUID == "" {
+			continue
+		}
+		if rec.MachineID != "" {
+			if cur := b.byID[rec.MachineID]; cur.MachineUID == rec.MachineUID {
+				b.byUID[rec.MachineUID] = rec.MachineID
+			}
+		} else if _, exists := b.byUID[rec.MachineUID]; !exists {
+			b.byUID[rec.MachineUID] = ""
 		}
 	}
 	b.loaded = true
@@ -127,9 +136,15 @@ func (b *RevokeBook) Add(rec RevocationRecord) {
 			}
 		}
 		b.byID[rec.MachineID] = rec
+		if rec.MachineUID != "" {
+			b.byUID[rec.MachineUID] = rec.MachineID
+		}
+		return
 	}
 	if rec.MachineUID != "" {
-		b.byUID[rec.MachineUID] = rec.MachineID
+		if cur, exists := b.byUID[rec.MachineUID]; !exists || cur == "" {
+			b.byUID[rec.MachineUID] = ""
+		}
 	}
 }
 
@@ -217,6 +232,21 @@ func (b *RevokeBook) AddUID(uid devicewire.NodeUID, id wireids.MachineID) {
 	if cur, exists := b.byUID[uid]; !exists || cur == "" {
 		b.byUID[uid] = id
 	}
+}
+
+// RemoveStandaloneUID removes a UID-only revocation entry (one not backed by any revoked machine ID)
+// and reports whether an entry was removed.
+func (b *RevokeBook) RemoveStandaloneUID(uid devicewire.NodeUID) bool {
+	if uid == "" {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if owner, exists := b.byUID[uid]; exists && owner == "" {
+		delete(b.byUID, uid)
+		return true
+	}
+	return false
 }
 
 // PruneStandaloneUIDs removes UID-only entries (synced without a local machine ID) not present in keep.
@@ -558,22 +588,25 @@ func UnrevokeMachine(ctx context.Context, p RevokePort, id wireids.MachineID, ac
 	}
 	book.Remove(id)
 	if uid != "" {
-		aliases := book.MachinesByUID(uid)
-		for _, m := range p.MachinesWithUID(uid) {
-			if m != "" && m != id && book.IsRevoked(m, "") && !slices.Contains(aliases, m) {
-				aliases = append(aliases, m)
+		aliases := revokedAliasesForUID(book, p, uid, id)
+		aliasFailed := false
+		for _, aliasID := range aliases {
+			if aRemoved, aErr := p.PersistUnrevoke(ctx, aliasID); aErr != nil {
+				aliasFailed = true
+				p.Logf("machines: unrevoke alias %q (uid=%q): %v", aliasID, uid, aErr)
+			} else {
+				if aRemoved {
+					removed = true
+				}
+				book.Remove(aliasID)
 			}
 		}
-		for _, aliasID := range aliases {
-			if aliasID == "" || aliasID == id {
-				continue
+		if aliasFailed || hasRevokedUIDAlias(book, p, uid) {
+			if !book.IsRevoked("", uid) {
+				book.AddUID(uid, "")
 			}
-			if aRemoved, aErr := p.PersistUnrevoke(ctx, aliasID); aErr != nil {
-				p.Logf("machines: unrevoke alias %q (uid=%q): %v", aliasID, uid, aErr)
-			} else if aRemoved {
-				removed = true
-			}
-			book.Remove(aliasID)
+		} else if book.RemoveStandaloneUID(uid) {
+			removed = true
 		}
 	}
 	p.PushDevicesConfig()
@@ -726,16 +759,19 @@ func ServeUnrevoke(ctx context.Context, p RevokePort, from wireids.HubID, params
 	if idUID == "" {
 		idUID = p.ResolveUID(id)
 	}
-	idAliases := book.MachinesByUID(idUID)
+	idAliases := revokedAliasesForUID(book, p, idUID, id)
 	res, err := UnrevokeMachine(ctx, p, id, viaCenter, viaCenter)
 	if err != nil {
 		return nil, err
 	}
 	book.clearDirectFloorLocked(id)
 	for _, aliasID := range idAliases {
-		book.clearDirectFloorLocked(aliasID)
+		if _, stillRevoked := book.Lookup(aliasID); !stillRevoked {
+			book.clearDirectFloorLocked(aliasID)
+		}
 	}
 	unrevoked := res.Unrevoked
+	originFailed := false
 	if c.OriginID != "" && c.OriginID != id {
 		originUID := c.MachineUID
 		if existing, ok := book.Lookup(c.OriginID); ok && existing.MachineUID != "" {
@@ -744,8 +780,9 @@ func ServeUnrevoke(ctx context.Context, p RevokePort, from wireids.HubID, params
 		if originUID == "" {
 			originUID = p.ResolveUID(c.OriginID)
 		}
-		originAliases := book.MachinesByUID(originUID)
+		originAliases := revokedAliasesForUID(book, p, originUID, c.OriginID)
 		if oRes, oErr := UnrevokeMachine(ctx, p, c.OriginID, viaCenter, viaCenter); oErr != nil {
+			originFailed = true
 			p.Logf("machines: member unrevoke origin %q: %v", c.OriginID, oErr)
 		} else {
 			if oRes.Unrevoked {
@@ -753,24 +790,62 @@ func ServeUnrevoke(ctx context.Context, p RevokePort, from wireids.HubID, params
 			}
 			book.clearDirectFloorLocked(c.OriginID)
 			for _, aliasID := range originAliases {
-				book.clearDirectFloorLocked(aliasID)
+				if _, stillRevoked := book.Lookup(aliasID); !stillRevoked {
+					book.clearDirectFloorLocked(aliasID)
+				}
 			}
 		}
 	}
 	if c.MachineUID != "" {
-		for _, aliasID := range book.MachinesByUID(c.MachineUID) {
-			if aliasID == "" || aliasID == id || aliasID == c.OriginID {
-				continue
-			}
+		uidAliasFailed := false
+		for _, aliasID := range revokedAliasesForUID(book, p, c.MachineUID, id, c.OriginID) {
 			if aRes, aErr := UnrevokeMachine(ctx, p, aliasID, viaCenter, viaCenter); aErr != nil {
+				uidAliasFailed = true
 				p.Logf("machines: member unrevoke uid alias %q: %v", aliasID, aErr)
-			} else if aRes.Unrevoked {
-				unrevoked = true
+			} else {
+				if aRes.Unrevoked {
+					unrevoked = true
+				}
+				book.clearDirectFloorLocked(aliasID)
 			}
-			book.clearDirectFloorLocked(aliasID)
+		}
+		if originFailed || uidAliasFailed || hasRevokedUIDAlias(book, p, c.MachineUID) {
+			if !book.IsRevoked("", c.MachineUID) {
+				book.AddUID(c.MachineUID, "")
+			}
+		} else if book.RemoveStandaloneUID(c.MachineUID) {
+			unrevoked = true
+			p.PushDevicesConfig()
+			p.BroadcastChanged()
 		}
 	}
 	return meshUnrevokeAnswer{Unrevoked: unrevoked}, nil
+}
+
+func revokedAliasesForUID(book *RevokeBook, p RevokePort, uid devicewire.NodeUID, exclude ...wireids.MachineID) []wireids.MachineID {
+	if uid == "" {
+		return nil
+	}
+	var aliases []wireids.MachineID
+	appendUnique := func(m wireids.MachineID) {
+		if m == "" || slices.Contains(exclude, m) || slices.Contains(aliases, m) {
+			return
+		}
+		aliases = append(aliases, m)
+	}
+	for _, m := range book.MachinesByUID(uid) {
+		appendUnique(m)
+	}
+	for _, m := range p.MachinesWithUID(uid) {
+		if m != "" && book.IsRevoked(m, "") {
+			appendUnique(m)
+		}
+	}
+	return aliases
+}
+
+func hasRevokedUIDAlias(book *RevokeBook, p RevokePort, uid devicewire.NodeUID) bool {
+	return len(revokedAliasesForUID(book, p, uid)) > 0
 }
 
 // SyncFromCenter reconciles a member hub's revocation blacklist against its center's authoritative
@@ -874,6 +949,11 @@ func SyncFromCenter(ctx context.Context, p RevokePort, epoch, rev int64, entries
 				book.clearDirectFloorLocked(existing.MachineID)
 				changed = true
 			}
+		}
+	}
+	for _, rem := range book.List() {
+		if uid := p.ResolveUID(rem.MachineID); uid != "" {
+			wantUIDs[uid] = true
 		}
 	}
 	if book.PruneStandaloneUIDs(wantUIDs) {
