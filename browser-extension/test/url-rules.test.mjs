@@ -177,3 +177,47 @@ test("blockedOrigins accepts multiple hub origins and non-http pages are never a
   assert.equal(rules.isSelectionButtonAllowed("chrome://extensions/", { rules: "" }), false);
   assert.equal(rules.isSelectionButtonAllowed("about:blank", { rules: "" }), false);
 });
+
+test("url rule matcher handles Unicode paths, spaces, and queries pasted from the address bar", () => {
+  assert.equal(rules.urlMatchesRule("https://zh.wikipedia.org/wiki/人工智能", "zh.wikipedia.org/wiki/人工智能"), true);
+  assert.equal(rules.urlMatchesRule("https://zh.wikipedia.org/wiki/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD", "zh.wikipedia.org/wiki/人工智能"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/文档/设计?q=测试&tab=1", "example.com/文档/*?q=测试*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/my docs/a", "example.com/my docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/?q=a'b", "example.com?q=a'b"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/other/page", "example.com/文档/*"), false);
+});
+
+test("url rule matcher normalizes internationalized domain names (IDN) to punycode", () => {
+  assert.equal(rules.urlMatchesRule("https://münchen.de/info/1", "münchen.de"), true);
+  assert.equal(rules.urlMatchesRule("https://www.münchen.de/info/1", "münchen.de"), true);
+  assert.equal(rules.urlMatchesRule("https://a.münchen.de/info", "*.münchen.de"), true);
+  assert.equal(rules.urlMatchesRule("https://münchen.de/info", "*.münchen.de"), false);
+  assert.equal(rules.urlMatchesRule("https://sub.例子.测试/路径", "*.例子.测试/路径"), true);
+  assert.equal(rules.urlMatchesRule("https://例子.测试/路径", "例子。测试/路径"), true);
+});
+
+test("url rule matcher handles scheme-less and *:// explicit default ports", () => {
+  assert.equal(rules.urlMatchesRule("https://example.com/docs/a", "example.com:443/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com:443/docs/a", "example.com:443/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("http://example.com:443/docs/a", "example.com:443/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("http://example.com/docs/a", "example.com:443/docs/*"), false);
+  assert.equal(rules.urlMatchesRule("https://example.com:8443/docs/a", "example.com:443/docs/*"), false);
+
+  assert.equal(rules.urlMatchesRule("http://example.com/docs/a", "example.com:80/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("http://example.com:80/docs/a", "example.com:80/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com:80/docs/a", "example.com:80/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/docs/a", "example.com:80/docs/*"), false);
+  assert.equal(rules.urlMatchesRule("http://example.com:8080/docs/a", "example.com:80/docs/*"), false);
+
+  assert.equal(rules.urlMatchesRule("https://sub.example.com/x", "*://example.com:443"), true);
+  assert.equal(rules.urlMatchesRule("http://sub.example.com/x", "*://example.com:443"), false);
+  assert.equal(rules.urlMatchesRule("http://[::1]/docs/a", "[::1]:80/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://[::1]/docs/a", "[::1]:80/docs/*"), false);
+});
+
+test("url rule matcher ignores URL userinfo credentials when matching hosts", () => {
+  assert.equal(rules.urlMatchesRule("https://user:pass@example.com/admin", "example.com"), true);
+  assert.equal(rules.urlMatchesRule("https://user@example.com/admin", "example.com/admin"), true);
+  assert.equal(rules.isSelectionButtonAllowed("https://user@example.com/admin", { mode: "blacklist", rules: "example.com" }), false);
+  assert.equal(rules.urlMatchesRule("https://example.com@evil.net/page", "example.com"), false);
+});
