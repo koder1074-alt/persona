@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PublicPlacements } from "../../lib/ui-placements-client";
+import type { UIPlacementEdit } from "../../lib/ui-placements-edits";
+import { projectUIPlacements } from "../../lib/ui-placements-projection";
 import { WEB_UI_PLACEMENTS_RELEASED } from "../../lib/ui-placements-released.gen";
 import { releasedSpecFromDefaults, resolveRegionPlacements } from "../../lib/ui-placements-resolve";
 import {
@@ -262,6 +264,163 @@ describe("released action bindings in Interface layout", () => {
       compactOrder.visibilityById,
     );
     expect(shareOps.some((op) => op.op === "set_visibility")).toBe(false);
+  });
+
+  it("preserves displayed visibility when reordering controls with dormant stored visibility across baseline/overrides and current/ancestor scopes, while omitting set_visibility when none is stored", () => {
+    const scope = uIPlacementScope("web:regular");
+    const headerRegion = WORKBENCH_REGIONS.find((r) => r.id === "core/conversation.header")!;
+    const regionId = uIPlacementRegionID(headerRegion.id);
+    const ids = headerRegion.items.filter((i) => !i.hostProtected).map((i) => uIPlacementID(i.id));
+    const released = resolveWorkbenchRegion(headerRegion, undefined, scope, "regular");
+    const recEntries = ids.map((id) => ({
+      id,
+      visibility: released.items.find((r) => r.item.id === id)?.visibility ?? ("pinned" as const),
+      binding: { hosts: ["web"] },
+    }));
+    const recBucket: UIPlacementBucket = { region_id: regionId, scope, entries: recEntries };
+
+    const makeSnapshot = (
+      baseline: UIPlacementBucket[],
+      overrides: UIPlacementBucket[],
+    ): PublicPlacements => {
+      const layout = {
+        owner: { kind: "hub_public" as const, hub_scope: "test", manager_id: uIPlacementManagerID("owner") },
+        revision: uIPlacementRevision("r1"),
+        baseline,
+        overrides,
+      };
+      const recommendation = { digest: "d-dormant", baseline: [recBucket] };
+      return {
+        layout,
+        recommendation,
+        effective: projectUIPlacements(layout, recommendation, scope),
+      };
+    };
+
+    // Mirrors server `uiplacements/edit.go` binding adoption: preserves any already-stored baseline visibility
+    // rather than overwriting it with recommendation visibility, then applies `set_visibility` to overrides at `scope`.
+    const applyServerReorderBatch = (snap: PublicPlacements, ops: readonly UIPlacementEdit[]): PublicPlacements => {
+      const nextLayout = structuredClone(snap.layout);
+      const putEntry = (
+        layer: "baseline" | "overrides",
+        id: ReturnType<typeof uIPlacementID>,
+        patch: { binding?: { hosts: string[] }; visibility?: "pinned" | "more" | "hidden" },
+      ) => {
+        let bucket = nextLayout[layer].find((b) => b.scope === scope && b.region_id === regionId);
+        if (!bucket) {
+          bucket = { region_id: regionId, scope, entries: [] };
+          nextLayout[layer].push(bucket);
+        }
+        bucket.entries ??= [];
+        let entry = bucket.entries.find((e) => e.id === id);
+        if (!entry) {
+          entry = { id };
+          bucket.entries.push(entry);
+        }
+        Object.assign(entry, patch);
+      };
+
+      for (const op of ops) {
+        if (op.op === "adopt_recommendation") {
+          for (const confirmed of op.confirmed) {
+            if (confirmed.leaf !== "binding" || !confirmed.target.id) continue;
+            const rec = recEntries.find((e) => e.id === confirmed.target.id);
+            const hasBaselineVis = nextLayout.baseline.some(
+              (b) => b.region_id === regionId && b.entries?.some((e) => e.id === confirmed.target.id && e.visibility),
+            );
+            putEntry(
+              "baseline",
+              confirmed.target.id,
+              hasBaselineVis ? { binding: rec?.binding } : { binding: rec?.binding, visibility: rec?.visibility },
+            );
+          }
+        } else if (op.op === "set_visibility" && op.target.id) {
+          putEntry("overrides", op.target.id, { visibility: op.visibility });
+        }
+      }
+      return {
+        ...snap,
+        layout: nextLayout,
+        effective: projectUIPlacements(nextLayout, snap.recommendation, scope),
+      };
+    };
+
+    // 1. Dormant visibility stored in baseline or overrides at current scope (`web:regular`) or ancestor scopes
+    // (`regular`, `global`) must NOT change what the user sees when reordering, even though recommendation === displayed.
+    for (const layer of ["baseline", "overrides"] as const) {
+      for (const storedScope of ["web:regular", "regular", "global"] as const) {
+        for (const dormantVis of ["hidden", "more", "pinned"] as const) {
+          const dormantBucket: UIPlacementBucket = {
+            region_id: regionId,
+            scope: uIPlacementScope(storedScope),
+            entries: ids.map((id) => ({ id, visibility: dormantVis })),
+          };
+          const snap = makeSnapshot(
+            layer === "baseline" ? [dormantBucket] : [],
+            layer === "overrides" ? [dormantBucket] : [],
+          );
+          const before = resolveWorkbenchRegion(headerRegion, snap, scope, "regular");
+          const { order, adoptable, visibilityById } = reorderableOrderOf(before);
+          expect(order.length).toBeGreaterThanOrEqual(2);
+          const ops = buildAdoptAndReorderOps(
+            snap,
+            regionId,
+            order,
+            adoptable,
+            order[0]!,
+            order[1]!,
+            "after",
+            scope,
+            visibilityById,
+          );
+          const after = resolveWorkbenchRegion(headerRegion, applyServerReorderBatch(snap, ops), scope, "regular");
+          for (const row of before.items) {
+            const nextRow = after.items.find((r) => r.item.id === row.item.id);
+            expect(
+              nextRow?.visibility,
+              `${layer}@${storedScope}=${dormantVis} changed ${row.item.id}: ${row.visibility} -> ${nextRow?.visibility}`,
+            ).toBe(row.visibility);
+          }
+        }
+      }
+    }
+
+    // 2. When NO applicable layer stores a visibility (including when only an unrelated sibling scope like `web:compact`
+    // has a dormant visibility) and recommendation visibility matches displayed visibility, do NOT emit redundant set_visibility.
+    const cleanSnap = makeSnapshot([], []);
+    const cleanBefore = resolveWorkbenchRegion(headerRegion, cleanSnap, scope, "regular");
+    const cleanOrder = reorderableOrderOf(cleanBefore);
+    const cleanOps = buildAdoptAndReorderOps(
+      cleanSnap,
+      regionId,
+      cleanOrder.order,
+      cleanOrder.adoptable,
+      cleanOrder.order[0]!,
+      cleanOrder.order[1]!,
+      "after",
+      scope,
+      cleanOrder.visibilityById,
+    );
+    expect(cleanOps.some((op) => op.op === "set_visibility")).toBe(false);
+
+    const siblingSnap = makeSnapshot(
+      [],
+      [{ region_id: regionId, scope: uIPlacementScope("web:compact"), entries: ids.map((id) => ({ id, visibility: "hidden" })) }],
+    );
+    const siblingBefore = resolveWorkbenchRegion(headerRegion, siblingSnap, scope, "regular");
+    const siblingOrder = reorderableOrderOf(siblingBefore);
+    const siblingOps = buildAdoptAndReorderOps(
+      siblingSnap,
+      regionId,
+      siblingOrder.order,
+      siblingOrder.adoptable,
+      siblingOrder.order[0]!,
+      siblingOrder.order[1]!,
+      "after",
+      scope,
+      siblingOrder.visibilityById,
+    );
+    expect(siblingOps.some((op) => op.op === "set_visibility")).toBe(false);
   });
 
   it("exposes core/agents.launch-bar in WORKBENCH_REGIONS aligned with agentsLaunchBarPlacementBinding", () => {

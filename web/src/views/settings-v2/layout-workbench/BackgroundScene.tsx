@@ -403,7 +403,7 @@ export function TimelineWorkbenchScene({
   fullscreen = false,
   inspectorOpen = true,
 }: TimelineWorkbenchSceneProps) {
-  const { layout, status, navigation, edits } = controller;
+  const { layout, status, navigation, edits, timelineTakeover } = controller;
   const { displaySnapshot, effectiveScope, assistantName, shownManagerId } = layout;
   const { canWritePlacements, busy, isSaving } = status;
   const { jumpToManagement } = navigation;
@@ -505,18 +505,22 @@ export function TimelineWorkbenchScene({
         </div>
 
         <div className="uil-tl-header-actions">
-          <button
-            type="button"
-            className={cx("uil-tl-action-btn", !state.adopted && "uil-tl-action-btn-primary")}
-            data-testid="uil-timeline-adopt-btn"
-            disabled={!canWritePlacements || busy}
-            onClick={handleAdoptTimelineBaseline}
-          >
-            <Icon name="spark" size={13} stroke={1.9} />
-            <span>
-              {t(state.adopted ? "settings-ui-layout.tl_readopt_baseline" : "settings-ui-layout.tl_adopt_baseline")}
-            </span>
-          </button>
+          {(!timelineTakeover.enabled || !state.adopted) && (
+            <button
+              type="button"
+              className={cx("uil-tl-action-btn", !state.adopted && "uil-tl-action-btn-primary")}
+              data-testid="uil-timeline-adopt-btn"
+              disabled={!canWritePlacements || busy}
+              onClick={handleAdoptTimelineBaseline}
+            >
+              <Icon name="spark" size={13} stroke={1.9} />
+              <span>
+                {timelineTakeover.enabled
+                  ? t("settings-ui-layout.tl_takeover_trigger_btn")
+                  : t(state.adopted ? "settings-ui-layout.tl_readopt_baseline" : "settings-ui-layout.tl_adopt_baseline")}
+              </span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -532,6 +536,13 @@ export function TimelineWorkbenchScene({
           </button>
         </div>
       </div>
+
+      {timelineTakeover.needsTakeover && (
+        <div className="uil-copy-notice" role="note" data-testid="uil-timeline-takeover-hint">
+          <Icon name="info" size={13} className="shrink-0 text-accent-ink" />
+          <span>{t("settings-ui-layout.tl_takeover_scene_hint")}</span>
+        </div>
+      )}
 
       {/* Main Studio Workspace: Real Chat Preview Shell + Unified Policy & Behavior Controls */}
       <div className={cx("uil-tl-workspace", !showControlsColumn && "uil-tl-workspace-preview-only")}>

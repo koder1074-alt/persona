@@ -9,6 +9,7 @@ import {
   usePrivateUIPlacements,
   usePrivateUIPlacementsReadOnly,
   usePublicUIPlacements,
+  usePublicUIPlacementsCapabilities,
   usePublicUIPlacementsReadOnly,
   type PublicPlacements,
 } from "../../../lib/ui-placements-client";
@@ -48,6 +49,8 @@ export function useWorkbenchLayout(
   pendingPreviews: readonly PendingPublicPreview[] = [],
 ) {
   const snapshot = usePublicUIPlacements();
+  const capabilities = usePublicUIPlacementsCapabilities();
+  const timelineTakenOver = capabilities.timelineV2 && Boolean(snapshot?.layout.timeline?.adopted);
   /** What the next edit is made on: every edit that was sent, without the one still being adjusted. */
   const editBase = useMemo(
     () => snapshot && withPendingEdits(snapshot, pendingPreviews.filter(({ draft }) => !draft), effectiveScope),
@@ -141,7 +144,7 @@ export function useWorkbenchLayout(
     (feedFilter === "hidden" && privateHiddenCount > 0);
 
   return {
-    snapshot, editBase, displaySnapshot, privateSnapshot, sidebarPrefs, overviewPrefs, shownManagerId, assistantName,
+    snapshot, editBase, displaySnapshot, privateSnapshot, capabilities, timelineTakenOver, sidebarPrefs, overviewPrefs, shownManagerId, assistantName,
     formFactor, effectiveScope, explicitPatchScope, readOnlyReason, privateReadOnlyReason,
     publicWritable, privateWritable, sidebarNavModified, overviewModified,
     resolvedRegions, visibleRegions, regionsById, activeResolved, activeRegion, privateResolved, previewPinnedSavedPrompts,

@@ -5,8 +5,13 @@ import type { UIPlacementEdit } from "../../../lib/ui-placements-edits";
 import type { UIPlacementRevision, UIPlacementScope } from "../../../lib/ui-placements-wire";
 import type { PendingPublicPreview } from "./useWorkbenchLayout";
 
-/** Move an edit built before its predecessor was saved onto the revision that save returned. An undo keeps the revision
- * it restores: once another write has passed it, the server must refuse it. */
+/** Operations whose revision / digest is explicitly confirmed by the user and must never be rebased or retried. */
+function isPinnedRevisionEdit(op: UIPlacementEdit): boolean {
+  return op.op === "apply_plan" || op.op === "take_over_timeline" || op.op === "undo_grouped_adoption";
+}
+
+/** Move an edit built before its predecessor was saved onto the revision that save returned. An undo, server plan
+ * apply, or timeline takeover keeps the revision it was previewed against so stale writes are always rejected. */
 function rebaseEdit(op: UIPlacementEdit, revision: UIPlacementRevision): UIPlacementEdit {
   return op.op === "adopt_recommendation" || op.op === "adopt_timeline_baseline" ? { ...op, revision } : op;
 }
@@ -56,6 +61,7 @@ export function usePlacementSaveQueue(canonical: () => PublicPlacements | undefi
       try {
         if (follows) await tail;
         if (queue.failures !== failures) return null;
+        const pinned = operations.some(isPinnedRevisionEdit);
         const { committed } = queue;
         const revision = committed && (follows || committed.over === canonical()) ? committed.revision : undefined;
         const base = revision ? { ...shown, layout: { ...shown.layout, revision } } : shown;
@@ -63,7 +69,13 @@ export function usePlacementSaveQueue(canonical: () => PublicPlacements | undefi
         let result = await send(base, rebased);
         // The client compares an adoption with its own copy, which can still lack the previous save. Having reread the
         // layout, it holds the very revision this edit was made on: nothing conflicts.
-        if (result.status === "conflict" && result.reason === "revision_conflict" && revision && result.latest?.layout.revision === revision) {
+        if (
+          !pinned &&
+          result.status === "conflict" &&
+          result.reason === "revision_conflict" &&
+          revision &&
+          result.latest?.layout.revision === revision
+        ) {
           result = await send(base, rebased);
         }
         if (result.status === "saved") {

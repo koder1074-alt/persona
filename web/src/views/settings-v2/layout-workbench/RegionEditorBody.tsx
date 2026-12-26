@@ -157,7 +157,11 @@ export function RegionEditorBody({
   const [dropTarget, setDropTarget] = useState<{ id: string; pos: "before" | "after" } | null>(null);
   const [dropGroupId, setDropGroupId] = useState<ComposerInspectorSlotId | null>(null);
 
-  const { region, items, variant, offeredVariants } = resolved;
+  const { region, variant, offeredVariants } = resolved;
+  // Once unified timeline v2 is taken over, hide the legacy global background-activity fold toggle row.
+  const items = layout.timelineTakenOver
+    ? resolved.items.filter((entry) => entry.item.id !== "core/message.background-activity")
+    : resolved.items;
   const variants = visibleRegionVariants(resolved);
   const hiddenCount = items.filter((e) => e.visibility === "hidden").length;
   const showOnlyHidden = onlyHidden || (compact && deckFilter === "hidden");

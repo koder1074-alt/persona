@@ -550,11 +550,26 @@ export function useWorkbenchPersistence(
           if (opts?.successToast) toast(opts.successToast, "ok");
         } else if (result.status === "conflict") {
           revertPreviews();
-          const msg = result.reason === "outcome_unknown"
-            ? t("settings-ui-layout.save_failed_reverted")
-            : opts?.conflictMessage ?? t("settings-ui-layout.conflict_refreshed");
+          const isPlanOrTakeover = operations.some(
+            (op) => op.op === "apply_plan" || op.op === "take_over_timeline",
+          );
+          const msg =
+            result.reason === "payload_too_large"
+              ? t("settings-ui-layout.plan_payload_too_large")
+              : result.reason === "plan_conflict"
+                ? t("settings-ui-layout.plan_expired_refreshed")
+                : result.reason === "outcome_unknown"
+                  ? t(
+                      isPlanOrTakeover
+                        ? "settings-ui-layout.plan_outcome_unknown"
+                        : "settings-ui-layout.save_failed_reverted",
+                    )
+                  : opts?.conflictMessage ?? t("settings-ui-layout.conflict_refreshed");
           setConflictNotice(msg);
-          toast(msg, result.reason === "outcome_unknown" ? "error" : "info");
+          toast(
+            msg,
+            result.reason === "outcome_unknown" || result.reason === "payload_too_large" ? "error" : "info",
+          );
         } else if (result.status === "read_only") {
           revertPreviews();
           toast(

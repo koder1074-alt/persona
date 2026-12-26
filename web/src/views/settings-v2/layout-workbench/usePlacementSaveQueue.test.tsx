@@ -79,6 +79,41 @@ describe("placement save queue", () => {
     await act(async () => { await queue.enqueue(shown, scope, [{ op: "undo_grouped_adoption", revision: uIPlacementRevision("r1") }], send); });
     expect(send.mock.calls[1][1]).toEqual([{ op: "undo_grouped_adoption", revision: "r1" }]);
   });
+
+  it("never rebases or auto-retries apply_plan or take_over_timeline onto a later queued revision", async () => {
+    const applyPlanOp: UIPlacementEdit = {
+      op: "apply_plan",
+      revision: uIPlacementRevision("r1"),
+      plan_digest: "digest-r1",
+      scope,
+      source: { kind: "recommendation" },
+      selected: ["k1"],
+    };
+    const conflict = { status: "conflict", reason: "revision_conflict", latest: layout("r2") } as const;
+    const send = vi.fn().mockResolvedValueOnce(saved("r2")).mockResolvedValueOnce(conflict);
+    await act(async () => { await queue.enqueue(shown, scope, [adopt("a")], send); });
+    let result: PublicPlacementPatchResult | null = null;
+    await act(async () => { result = await queue.enqueue(shown, scope, [applyPlanOp], send); });
+    expect(result).toEqual(conflict);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1][1]).toEqual([applyPlanOp]);
+  });
+
+  it("advances queue revision after apply_plan succeeds so follow-up single edits build on it", async () => {
+    const applyPlanOp: UIPlacementEdit = {
+      op: "apply_plan",
+      revision: uIPlacementRevision("r1"),
+      plan_digest: "digest-r1",
+      scope,
+      source: { kind: "recommendation" },
+      selected: ["k1"],
+    };
+    const send = vi.fn().mockResolvedValueOnce(saved("r2")).mockResolvedValueOnce(saved("r3"));
+    await act(async () => { await queue.enqueue(shown, scope, [applyPlanOp], send); });
+    await act(async () => { await queue.enqueue(shown, scope, [adopt("b")], send); });
+    expect(send.mock.calls.map(([base]) => base.layout.revision)).toEqual(["r1", "r2"]);
+    expect(send.mock.calls[1][1]).toMatchObject([{ op: "adopt_recommendation", revision: "r2" }]);
+  });
 });
 
 describe("undo of an edit made on top of an unsaved one", () => {

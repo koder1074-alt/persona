@@ -10,11 +10,15 @@ import {
   type UIPlacementBucket,
   type UIPlacementClearTimelineOverride, type UIPlacementConfirmation,
   type UIPlacementEntry, type UIPlacementEntryChoices, type UIPlacementID, type UIPlacementIndent,
-  type UIPlacementLeaf, type UIPlacementOp, type UIPlacementPresetID, type UIPlacementRegionID,
+  type UIPlacementLeaf, type UIPlacementOp, type UIPlacementPlan, type UIPlacementPlanChange, type UIPlacementPlanChangeState,
+  type UIPlacementPresetID,
+  type UIPlacementRegionID,
   type UIPlacementRevision, type UIPlacementScope, type UIPlacementSetTimelinePosition,
   type UIPlacementSetTimelineScene, type UIPlacementTakeOverTimeline, type UIPlacementTarget,
   type UIPlacementTimelineBucket,
-  type UIPlacementTimelineClassID, type UIPlacementTimelineLeaf, type UIPlacementUndoGroupedAdoption,
+  type UIPlacementTimelineClassID, type UIPlacementTimelineDisclosure, type UIPlacementTimelineGrouping,
+  type UIPlacementTimelineLeaf, type UIPlacementTimelinePlanChange, type UIPlacementTimelinePosition, type UIPlacementTimelineStyle,
+  type UIPlacementUndoGroupedAdoption,
   type UIPlacementVisibility,
 } from "./ui-placements-wire";
 
@@ -52,9 +56,11 @@ export function patchConflict(error: unknown): PatchConflictReason | undefined {
     switch (error.code) {
       case "revision_conflict":
       case "recommendation_conflict":
+      case "plan_conflict":
       case "anchor_unavailable":
         return error.code;
     }
+    if (error.status === 413) return "payload_too_large";
     if (error.status === 409) return "conflict";
     if (error.status >= 500) return "outcome_unknown";
   }
@@ -72,6 +78,9 @@ export async function resolveConflict(
   readOnlyFromError: (error: unknown) => PublicPlacementReadOnlyReason | undefined,
   resend: (revision: UIPlacementRevision) => Promise<PublicPlacementPatchResult>,
 ): Promise<PublicPlacementPatchResult> {
+  if (initial.reason === "payload_too_large") {
+    return initial;
+  }
   let result: PublicPlacementPatchResult = initial;
   for (let replays = 0; result.status === "conflict"; replays++) {
     let latest: PublicPlacements | undefined;
@@ -91,6 +100,7 @@ export async function resolveConflict(
       Boolean(presetId) ||
       result.reason === "outcome_unknown" ||
       result.reason === "recommendation_conflict" ||
+      result.reason === "plan_conflict" ||
       !canReplayPlacementEdits(base, latest, scoped)
     ) {
       return { ...result, latest };
@@ -121,6 +131,157 @@ export function buildAdoptTimelineBaselineEdit(
     revision: snapshot.layout.revision,
     recommendation_digest: snapshot.recommendation.digest,
   };
+}
+
+/** Whether a server diff-plan change (region or timeline) is selected by default (`new` and `update` only; `overrides` and `dormant` stay unchecked). */
+export function isPlanChangeDefaultSelected(change: { state: UIPlacementPlanChangeState }): boolean {
+  return change.state === "new" || change.state === "update";
+}
+
+/** Return every selectable item (region changes plus optional timeline changes) in a server-computed plan. */
+export function allPlanChangeItems(
+  plan: UIPlacementPlan,
+): readonly (UIPlacementPlanChange | UIPlacementTimelinePlanChange)[] {
+  return plan.timeline_changes?.length ? [...plan.changes, ...plan.timeline_changes] : plan.changes;
+}
+
+/** Return the set of all opaque server keys across both `changes` and `timeline_changes`. */
+export function allPlanKeys(plan: UIPlacementPlan): Set<string> {
+  return new Set(allPlanChangeItems(plan).map((change) => change.key));
+}
+
+/** Return the set of opaque server keys checked by default across both `changes` and `timeline_changes`. */
+export function defaultSelectedPlanKeys(plan: UIPlacementPlan): Set<string> {
+  return new Set(allPlanChangeItems(plan).filter(isPlanChangeDefaultSelected).map((change) => change.key));
+}
+
+/** Filter a server-computed diff plan to one region while preserving its authoritative revision, digest, scope, and source. */
+export function filterPlanByRegion(plan: UIPlacementPlan, regionId: UIPlacementRegionID): UIPlacementPlan {
+  const { timeline_changes: _omitted, ...rest } = plan;
+  return {
+    ...rest,
+    changes: plan.changes.filter((change) => change.region_id === regionId),
+  };
+}
+
+/**
+ * Build the batch-exclusive `apply_plan` operation from a server-computed plan and user-checked opaque keys.
+ * Collects selected keys from both `changes` and `timeline_changes` verbatim without client-side parsing or synthesis.
+ */
+export function buildApplyPlanEdit(
+  plan: UIPlacementPlan,
+  selectedKeys: ReadonlySet<string>,
+): UIPlacementApplyPlan | undefined {
+  const selected: string[] = [];
+  for (const change of allPlanChangeItems(plan)) {
+    if (selectedKeys.has(change.key)) selected.push(change.key);
+  }
+  if (!selected.length) return undefined;
+  return {
+    op: "apply_plan",
+    revision: plan.revision,
+    plan_digest: plan.plan_digest,
+    scope: plan.scope,
+    source: plan.source,
+    selected,
+  };
+}
+
+export type InactiveTimelineChoice =
+  | {
+      key: string;
+      scope: UIPlacementScope;
+      kind: "position";
+      classId: UIPlacementTimelineClassID;
+      position: UIPlacementTimelinePosition;
+    }
+  | {
+      key: string;
+      scope: UIPlacementScope;
+      kind: "initial_disclosure";
+      value: UIPlacementTimelineDisclosure;
+    }
+  | {
+      key: string;
+      scope: UIPlacementScope;
+      kind: "grouping";
+      value: UIPlacementTimelineGrouping;
+    }
+  | {
+      key: string;
+      scope: UIPlacementScope;
+      kind: "style";
+      value: UIPlacementTimelineStyle;
+    };
+
+/**
+ * List previously saved timeline overrides that have not yet taken effect because the public timeline is unadopted.
+ * Returns an empty list once the timeline is already adopted.
+ */
+export function listInactiveTimelineChoices(snapshot: PublicPlacements | undefined): InactiveTimelineChoice[] {
+  const timeline = snapshot?.layout.timeline;
+  if (!timeline || timeline.adopted) return [];
+  const items: InactiveTimelineChoice[] = [];
+  for (const bucket of timeline.overrides) {
+    for (const entry of bucket.entries ?? []) {
+      if (entry.position === undefined) continue;
+      items.push({
+        key: `${bucket.scope}:position:${entry.class_id}`,
+        scope: bucket.scope,
+        kind: "position",
+        classId: entry.class_id,
+        position: entry.position,
+      });
+    }
+    if (bucket.initial_disclosure !== undefined) {
+      items.push({
+        key: `${bucket.scope}:initial_disclosure`,
+        scope: bucket.scope,
+        kind: "initial_disclosure",
+        value: bucket.initial_disclosure,
+      });
+    }
+    if (bucket.grouping !== undefined) {
+      items.push({
+        key: `${bucket.scope}:grouping`,
+        scope: bucket.scope,
+        kind: "grouping",
+        value: bucket.grouping,
+      });
+    }
+    if (bucket.style !== undefined) {
+      items.push({
+        key: `${bucket.scope}:style`,
+        scope: bucket.scope,
+        kind: "style",
+        value: bucket.style,
+      });
+    }
+  }
+  return items;
+}
+
+/**
+ * Build an atomic `take_over_timeline` batch (always placing `take_over_timeline` first, followed by any initial
+ * timeline edits requested on the user's first edit).
+ */
+export function buildTakeOverTimelineBatch(
+  snapshot: PublicPlacements | undefined,
+  opts: {
+    keepInactiveChoices: boolean;
+    followUpOps?: readonly UIPlacementEdit[];
+  },
+): UIPlacementEdit[] {
+  if (!snapshot?.recommendation.timeline || !snapshot.layout.revision || !snapshot.recommendation.digest) {
+    return [];
+  }
+  const takeOver: UIPlacementTakeOverTimeline = {
+    op: "take_over_timeline",
+    revision: snapshot.layout.revision,
+    recommendation_digest: snapshot.recommendation.digest,
+    keep_inactive_choices: opts.keepInactiveChoices,
+  };
+  return [takeOver, ...(opts.followUpOps ?? [])];
 }
 
 /** Build exact-scope `clear_timeline_override` operations for every recognized timeline override at `scope`. */

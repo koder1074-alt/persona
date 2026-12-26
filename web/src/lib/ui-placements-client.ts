@@ -9,8 +9,9 @@ import { privatePlacementOwner, publicPlacementOwner, publicPlacementSource } fr
 import { webUIPlacementScope, type UIPlacementFormFactor } from "./ui-placements-projection";
 import {
   uIPlacementManagerID, uIPlacementScope, type UIPlacementBucket, type UIPlacementLayout, type UIPlacementOp, type UIPlacementOwnerRef,
-  type UIPlacementPatch, type UIPlacementPresetID, type UIPlacementProtectedUndo, type UIPlacementReceipt, type UIPlacementRecommendation,
-  type UIPlacementResolvedBucket, type UIPlacementRevision, type UIPlacementScope, type UIPlacementTimelineBucket,
+  type UIPlacementPatch, type UIPlacementPlan, type UIPlacementPlanSource, type UIPlacementPresetID, type UIPlacementProtectedUndo,
+  type UIPlacementReceipt, type UIPlacementRecommendation, type UIPlacementResolvedBucket, type UIPlacementRevision, type UIPlacementScope,
+  type UIPlacementTimelineBucket,
 } from "./ui-placements-wire";
 
 export type PublicPlacements = {
@@ -25,10 +26,22 @@ export type PublicPlacements = {
 };
 export type PrivatePlacements = PublicPlacements;
 
+export type PublicPlacementCapabilities = {
+  readonly planV1: boolean;
+  readonly timelineV2: boolean;
+};
+
 export type PublicPlacementReadOnlyReason = "not_ready" | "unsupported" | "owner_unavailable" | "owner_changed";
 export type PrivatePlacementReadOnlyReason = PublicPlacementReadOnlyReason;
 type ReadOnly = PublicPlacementReadOnlyReason;
-type Conflict = "conflict" | "revision_conflict" | "recommendation_conflict" | "anchor_unavailable" | "outcome_unknown";
+type Conflict =
+  | "conflict"
+  | "revision_conflict"
+  | "recommendation_conflict"
+  | "plan_conflict"
+  | "anchor_unavailable"
+  | "payload_too_large"
+  | "outcome_unknown";
 
 export type PublicPlacementPatchResult =
   | { status: "saved"; revision: UIPlacementRevision }
@@ -78,6 +91,10 @@ function previewConflict(
   if (presetId && (revMismatch || digMismatch)) return conflict(revMismatch ? "revision_conflict" : "recommendation_conflict");
   for (const op of operations) {
     if (!("revision" in op)) continue;
+    if (op.op === "apply_plan") {
+      if (op.revision !== base.layout.revision || revMismatch) return conflict("plan_conflict");
+      continue;
+    }
     if (op.revision !== base.layout.revision || revMismatch) return conflict("revision_conflict");
     if ("recommendation_digest" in op && (op.recommendation_digest !== base.recommendation.digest || digMismatch)) {
       return conflict("recommendation_conflict");
@@ -208,7 +225,12 @@ function createPlacementStore(config: PlacementStoreConfig) {
         isAuthContextCurrent: () => isCurrent(connection),
       });
       if (!isCurrent(connection)) return blocked("owner_changed");
-      if (!boundLayout(receipt.layout, ownerKey(connection.owner)) || receipt.layout.revision === patch.revision) {
+      const isSingletonApplyPlan =
+        patch.operations.length === 1 && patch.operations[0]?.op === "apply_plan";
+      if (
+        !boundLayout(receipt.layout, ownerKey(connection.owner)) ||
+        (!isSingletonApplyPlan && receipt.layout.revision === patch.revision)
+      ) {
         return conflict("outcome_unknown");
       }
       // Acknowledgements can arrive out of order. Only GET publishes the canonical state used by the editor.
@@ -216,6 +238,9 @@ function createPlacementStore(config: PlacementStoreConfig) {
       return { status: "saved", revision: receipt.layout.revision };
     } catch (error) {
       if (!isCurrent(connection)) return blocked("owner_changed");
+      if (error instanceof ApiError && (error.status === 403 || error.code === "owner_mismatch")) {
+        return blocked("owner_changed");
+      }
       const ro = readOnlyFromError(error);
       if (ro) {
         connection.observation = ++observation;
@@ -320,6 +345,9 @@ const publicStore = createPlacementStore({
   pathFor: () => PUBLIC_PATH,
 });
 
+const PLAN_V1_FEATURE = "ui_placements_plan_v1";
+const TIMELINE_V2_FEATURE = "ui_placements_timeline_v2";
+
 let hubConnected = false;
 let hubScope: string | undefined;
 let hubReadable = false;
@@ -327,6 +355,31 @@ let usageOwner: UIPlacementOwnerRef | undefined;
 let usageSync: (() => void) | undefined;
 let assistantGeneration = 0;
 let lastManager = shownManager();
+let capabilities: PublicPlacementCapabilities = Object.freeze({ planV1: false, timelineV2: false });
+const capabilityListeners = new Set<() => void>();
+
+function setCapabilities(planV1: boolean, timelineV2: boolean) {
+  if (capabilities.planV1 === planV1 && capabilities.timelineV2 === timelineV2) return;
+  capabilities = Object.freeze({ planV1, timelineV2 });
+  capabilityListeners.forEach((listener) => listener());
+}
+
+function subscribePublicUIPlacementCapabilities(listener: () => void): () => void {
+  capabilityListeners.add(listener);
+  return () => { capabilityListeners.delete(listener); };
+}
+
+export function publicPlacementsCapabilities(): PublicPlacementCapabilities {
+  return capabilities;
+}
+
+export function usePublicUIPlacementsCapabilities(): PublicPlacementCapabilities {
+  return useSyncExternalStore(
+    subscribePublicUIPlacementCapabilities,
+    publicPlacementsCapabilities,
+    publicPlacementsCapabilities,
+  );
+}
 
 export function publicUsageOwner() { return usageOwner; }
 export function onUsageOwnerChange(fn: (() => void) | undefined) { usageSync = fn; }
@@ -393,6 +446,7 @@ onUIPlacementMessage((message) => {
     hubConnected = true;
     hubScope = owner?.hub_scope;
     hubReadable = readable;
+    setCapabilities(readable && features.includes(PLAN_V1_FEATURE), readable && features.includes(TIMELINE_V2_FEATURE));
     usageOwner = readable && features.includes("ui_placements_usage_v1") ? owner : undefined;
     usageSync?.();
     syncPrivateConnection(hello);
@@ -418,6 +472,7 @@ const resetHub = () => {
   hubConnected = false;
   hubScope = undefined;
   hubReadable = false;
+  setCapabilities(false, false);
   usageOwner = undefined;
   usageSync?.();
 };
@@ -447,6 +502,70 @@ export function publicPlacementsReadOnly(): PublicPlacementReadOnlyReason | unde
 
 export function subscribePublicUIPlacements(listener: () => void): () => void {
   return publicStore.subscribe(listener);
+}
+
+/**
+ * Fetch a stateless server-computed diff plan (`ui_placements_plan_v1`) for one scope against the current
+ * recommendation or a named preset. Preserves the active public GET negotiation parameters.
+ */
+export async function fetchPublicUIPlacementPlan(options: {
+  scope: UIPlacementScope;
+  source: UIPlacementPlanSource;
+  signal?: AbortSignal;
+}): Promise<UIPlacementPlan> {
+  const connection = publicStore.live;
+  if (!capabilities.planV1 || !connection || publicStore.readOnly) {
+    throw new ApiError(404, "UI placement plans are unavailable", { code: "unsupported" });
+  }
+  const params = new URLSearchParams(connection.view.startsWith("?") ? connection.view.slice(1) : "");
+  params.set("scope", options.scope);
+  params.set("source", options.source.kind);
+  if (options.source.kind === "preset" && options.source.preset_id) {
+    params.set("preset", options.source.preset_id);
+  }
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (connection.lifetime.signal.aborted || options.signal?.aborted) {
+    controller.abort();
+  } else {
+    connection.lifetime.signal.addEventListener("abort", abort, { once: true });
+    options.signal?.addEventListener("abort", abort, { once: true });
+  }
+  const key = ownerKey(connection.owner);
+  const current = () =>
+    !controller.signal.aborted &&
+    connection.credential === credentialOwner() &&
+    publicStore.live === connection;
+  try {
+    const plan = await api<UIPlacementPlan>(`${PUBLIC_PATH}/plan?${params.toString()}`, {
+      signal: controller.signal,
+      priority: "low",
+      skipManagerSelection: true,
+      isAuthContextCurrent: current,
+    });
+    const planOwner = publicPlacementOwner(plan?.owner);
+    const expectedPresetId = options.source.kind === "preset" ? options.source.preset_id : undefined;
+    if (
+      !plan ||
+      !planOwner ||
+      ownerKey(planOwner) !== key ||
+      typeof plan.revision !== "string" ||
+      plan.revision === "" ||
+      typeof plan.plan_digest !== "string" ||
+      plan.plan_digest === "" ||
+      plan.scope !== options.scope ||
+      plan.source?.kind !== options.source.kind ||
+      (plan.source.preset_id ?? undefined) !== expectedPresetId ||
+      !Array.isArray(plan.changes) ||
+      (plan.timeline_changes !== undefined && !Array.isArray(plan.timeline_changes))
+    ) {
+      throw new Error("Invalid public UI placement plan response");
+    }
+    return plan;
+  } finally {
+    connection.lifetime.signal.removeEventListener("abort", abort);
+    options.signal?.removeEventListener("abort", abort);
+  }
 }
 
 /** Submit the batch against the snapshot the editor used. A write acknowledgement identifies its commit. The
