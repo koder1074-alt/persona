@@ -744,7 +744,7 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 			return r, nil
 		}
 	}
-	if screencard.NativePermission(ix) && s.nativeCodexParent(ctx, ix) == "" {
+	if screencard.NativePermission(ix) && func() bool { parent, _ := s.nativeCodexRoute(ctx, ix); return parent == "" }() {
 		return s.waitInteraction(ctx, ix) // The observer cannot apply an autonomous or remembered answer.
 	}
 	if r, ok := s.tryAutonomousAgentCard(ctx, ix, confirms); ok {
@@ -1657,7 +1657,7 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 		}
 
 		// A custody-chain denial can bypass routing. Reject it before claiming an owner-only observer request.
-		if cur != nil && r.AnsweredBy == proto.AnsweredByAssistant && (cur.handedToOwner || cur.nativeCodex == nil && screencard.NativePermission(cur.ix)) {
+		if cur != nil && r.AnsweredBy == proto.AnsweredByAssistant && (cur.handedToOwner || cur.nativeCodex == nil && screencard.NativePermission(cur.ix) || expected != nil && expected.supervisorDecision && cur.nativeCodex != nil && !r.ValidSupervisorPermissionDecision(cur.nativeCodex.declineOkay)) {
 			earlyErr = errCardHandedToOwner
 			return
 		}

@@ -740,3 +740,26 @@ type Resolution struct {
 	// Values are the card's Fields as filled in on the phone, by key.
 	Values map[string]string `json:"values,omitempty"`
 }
+
+// ValidSupervisorPermissionDecision reports whether an attributed assistant
+// answer is a one-shot allow or a non-interrupting decline. In particular, a
+// cancel action is never a decline, and a decline is valid only when the
+// runtime explicitly offered that decision.
+func (r Resolution) ValidSupervisorPermissionDecision(declineSupported bool) bool {
+	if r.AnsweredBy != AnsweredByAssistant || r.Allow == nil || r.Always || r.AlwaysAllow != nil ||
+		r.Remembered || r.Cancel || r.Dismiss || r.Late || r.Feedback != "" || len(r.Values) != 0 ||
+		len(r.Answers) != 0 || len(r.Content) != 0 || len(r.Keys) != 0 || len(r.Options) != 0 ||
+		r.Option != "" || r.Text != "" || r.EditedText != "" || r.SelectedSender != "" || r.Approve != nil {
+		return false
+	}
+	switch r.Action {
+	case "":
+		return *r.Allow || declineSupported
+	case "accept":
+		return *r.Allow
+	case "decline":
+		return !*r.Allow && declineSupported
+	default:
+		return false
+	}
+}
