@@ -24,6 +24,8 @@ registerHooks({
 const {phonePlaceAtRoot,phonePanIntent,finishesPhonePan}=await import('../entry/src/main/ets/models/PhoneNavigation.ets');
 const {PhoneSearchIndex,PhoneChatMatch,mergeChatMatches,localChatMatches}=await import('../entry/src/main/ets/models/PhoneChatSearch.ets');
 const {phoneSearchExcerpt,searchHitRanges}=await import('../entry/src/main/ets/core/PhoneSearchExcerpt.ts');
+const {revealFocusedAgentDraft: revealAgentDraft}=await import('../entry/src/main/ets/core/AgentDraftFocus.ts');
+const {agentActionBottom,compactSessionTitlePadding}=await import('../entry/src/main/ets/core/AgentLaunchLayout.ts');
 const {
   buildFirstMessageText,
   newAgentPermissionDetailKey,
@@ -409,8 +411,9 @@ test('the focused New Agent draft follows the settled keyboard, content and text
   const callbacks=[], moves=[];
   const methods=['focusAgentDraft','agentFormWillScroll','revealFocusedAgentDraft','agentDraftAreaChanged'];
   const sources={DRAG:0,SCROLL_BAR:4,OTHER_USER_INPUT:3,SCROLLER:6};
-  const Form=new Function('setTimeout','ScrollSource','return '+stripTypeScriptTypes(
-    'class Form {\n'+methods.map(name=>formMethods.get(name)).join('\n')+'\n}'))(fn=>callbacks.push(fn),sources);
+  const focus = hostCallbacks => revealAgentDraft(hostCallbacks, fn => callbacks.push(fn));
+  const Form=new Function('setTimeout','ScrollSource','revealFocusedAgentDraft','return '+stripTypeScriptTypes(
+    'class Form {\n'+methods.map(name=>formMethods.get(name)).join('\n')+'\n}'))(fn=>callbacks.push(fn),sources,focus);
   const fields={'agent.task':[260,92],'agent.tab_name':[385,52]};
   let current=0,rendered=0,actionTop=460;
   const frames={
@@ -453,6 +456,17 @@ test('the focused New Agent draft follows the settled keyboard, content and text
   assert.match(messageField,/\.constraintSize\(\{minHeight:this\.agentSize\(94\.33,115\.67\)\}\)/);
   assert.doesNotMatch(messageField,/\.height\(|maxHeight:/,'long drafts still expand and scroll on their own');
   assert.match(formSource,/\.fontSize\(Tokens\.interfaceFontVp\(17,this\.environment\.fontScale\)\)\.placeholderFont\(\{size:Tokens\.interfaceFontVp\(17,this\.environment\.fontScale\)\}\)/);
+});
+
+test('compact session title reserves the 48vp minimum touch target at default and enlarged type', () => {
+  const base = { gap: 4, minTouch: 48, minSpace: 8, width: 360, horizontalPadding: 16,
+    pinnedCount: 1, hasScreenAction: false, swarm: false };
+  const defaults = compactSessionTitlePadding({ ...base, action: 44 });
+  assert.equal(defaults.left, 48);
+  assert.equal(defaults.right, 104);
+  const enlarged = compactSessionTitlePadding({ ...base, action: 57.7, gap: 6 });
+  assert.equal(enlarged.left, 63.7);
+  assert.equal(enlarged.right, 129.4);
 });
 
 function clientForForm(group, manager, calls) {
@@ -950,11 +964,13 @@ test('the phone start action belongs to the bottom of the scroll area, separate 
   assert.match(start,/bottom:this\.agentScrollClearance\(\)/);
   assert.match(start,/\.hitTestBehavior\(HitTestMode.Block\)\.enabled\(this\.canStartAgent\(\)\)/);
   assert.doesNotMatch(start,/\.overlay\(/);
-  const Form=new Function('PhoneStyle','Tokens','return '+stripTypeScriptTypes('class Form{'+
+  const Form=new Function('PhoneStyle','Tokens','agentActionBottom','return '+stripTypeScriptTypes('class Form{'+
     ['agentStartButtonHeight','agentActionBottom','agentScrollClearance'].map(key=>formMethods.get(key)).join('\n')+'}'))(
-    {formSize:(regular,large,scale)=>scale===1?regular:large},{gap:8});
+    {formSize:(regular,large,scale)=>scale===1?regular:large},{gap:8},agentActionBottom);
   const f=new Form();f.fullHeightPhone=()=>true;f.getUIContext=()=>({px2vp:n=>n/3});
   f.environment={keyboardHeightPx:0,safeBottomPx:2520,windowHeightPx:2622,fontScale:1};
+  f.agentActionBottom=()=>agentActionBottom(f.environment.keyboardHeightPx,f.environment.safeBottomPx,
+    f.environment.windowHeightPx,true,px=>px/3,8);
   f.launch={startFailure:'',agentErrorHeight:0};
   assert.equal(f.agentScrollClearance(),14+7+60+42);
   f.environment.fontScale=3.2;f.environment.keyboardHeightPx=810;f.launch.startFailure='maintenance';f.launch.agentErrorHeight=47;

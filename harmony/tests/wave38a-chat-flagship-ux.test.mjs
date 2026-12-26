@@ -762,7 +762,7 @@ test('9. Bug 1-3: markPinnedCardOpened route + client_msg_id, version tick reten
   const pinnedCardSrc = readEts('components/PinnedProgressCard.ets');
   assert.match(pinnedCardSrc, /export struct SummaryLine/);
   const cardsTraySrc = readEts('components/AssistantTrayPanel.ets');
-  assert.match(cardsTraySrc, /summaryEnvelopeItem\(this\.summaryProgressView\(\)!\)/);
+  assert.match(cardsTraySrc, /summaryEnvelopeItem\(this\.summaryProgressView\(\)\)/);
   assert.match(cardsTraySrc, /stripLeadingStatus:\s*true/);
   const modelSrc = readEts('core/PinnedProgressModel.ts');
   assert.match(modelSrc, /withoutLeadingStatusView\(view\.view\)/);

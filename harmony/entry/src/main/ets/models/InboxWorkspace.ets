@@ -1712,6 +1712,10 @@ export class InboxWorkspace {
     const current = (): boolean => request === this.listRequest && this.owns(owner, false);
     this.loading = true; this.error = '';
     try {
+      // An explicit refresh supersedes a still-running list read. Detach its dedupe
+      // entry so the new request is issued independently; the old promise remains
+      // fenced by `current()` and cannot settle the newer workspace state.
+      owner.repo.invalidateInFlightGets('/api/v1/inbox');
       const result = await owner.repo.call('/api/v1/inbox' + managerQuery(owner.managerId, Wire.payload(['sources'], ['all'])));
       if (!current()) return;
       this.listAsOf = Wire.text(result, 'as_of') || new Date().toISOString();
