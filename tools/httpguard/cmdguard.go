@@ -678,17 +678,36 @@ func (a *cmdGuardAnalyzer) inspectShellArgs(name string, args []ast.Expr, fallba
 		if cmdGuardBaseName(name) != "env" {
 			return
 		}
-		// env may carry its own options (-i, -u VAR, ...); the first static
-		// token that names a shell starts the shell's argument list.
-		for i, arg := range args {
-			tok, ok := a.staticString(cmdGuardUnparen(arg))
+		// env may carry its own options (-i, -u VAR, -C DIR, -S STRING) and
+		// NAME=value assignments (e.g. SHELL=/bin/bash). Skip all of them and
+		// classify only the first real command token. Later arguments belong
+		// to that command and must not be scanned for another shell word: an
+		// ssh remote command line can end in a token such as "cmd".
+		for i := 0; i < len(args); {
+			tok, ok := a.staticString(cmdGuardUnparen(args[i]))
 			if !ok {
+				// A non-static token cannot be an assignment or option; skip
+				// it best-effort and keep looking for a static command.
+				i++
 				continue
 			}
-			if f := cmdGuardShellFamilyOf(tok); f != cmdGuardShellNone {
-				family = f
+			switch {
+			case tok == "--":
+				i++
+			case strings.Contains(tok, "="):
+				// Environment assignment, e.g. SHELL=/bin/bash. Its basename
+				// must not be mistaken for the executable.
+				i++
+			case strings.HasPrefix(tok, "-"):
+				if cmdGuardEnvOptionConsumesValue(tok) {
+					i += 2 // option plus its separate value
+				} else {
+					i++
+				}
+			default:
+				family = cmdGuardShellFamilyOf(tok)
 				shellArgs = args[i+1:]
-				break
+				i = len(args)
 			}
 		}
 		if family == cmdGuardShellNone {
@@ -701,14 +720,9 @@ func (a *cmdGuardAnalyzer) inspectShellArgs(name string, args []ast.Expr, fallba
 		if !ok {
 			continue
 		}
-		nextIsScript, inline, found := cmdGuardCommandFlag(family, tok)
+		nextIsScript, found := cmdGuardCommandFlag(family, tok)
 		if !found {
 			continue
-		}
-		if inline != "" {
-			// The script is embedded in the flag token itself (e.g. -cscript);
-			// it is a compile-time literal and cannot carry a dynamic value.
-			return
 		}
 		if !nextIsScript || i+1 >= len(shellArgs) {
 			return
@@ -905,40 +919,69 @@ func cmdGuardShellFamilyOf(name string) cmdGuardShellFamily {
 	}
 }
 
-// cmdGuardCommandFlag reports whether token is the shell's script-argument
-// flag. nextIsScript means the following argument is the script; inline is the
-// script text embedded after the c character (e.g. -cscript).
-func cmdGuardCommandFlag(family cmdGuardShellFamily, token string) (nextIsScript bool, inline string, found bool) {
+// cmdGuardCommandFlag reports whether token is the shell's command-string
+// flag and whether the script is the following argument.
+func cmdGuardCommandFlag(family cmdGuardShellFamily, token string) (scriptIsNext bool, found bool) {
 	switch family {
 	case cmdGuardShellUnix:
 		if !strings.HasPrefix(token, "-") || strings.HasPrefix(token, "--") || len(token) < 2 {
-			return false, "", false
+			return false, false
 		}
 		rest := token[1:]
-		idx := strings.IndexByte(rest, 'c')
-		if idx < 0 {
-			return false, "", false
+		// A single-dash cluster of letters (e.g. -c, -lc, -ec, -ce, -cl,
+		// -cx) may combine c with other options. POSIX shells still take the
+		// command string from the next argument whenever the cluster contains
+		// c; the remainder after c is not an inline script. A token carrying
+		// '=' (e.g. an attached -o value) is not such a cluster.
+		if strings.Contains(rest, "=") || !cmdGuardAllLetters(rest) {
+			return false, false
 		}
-		if idx == len(rest)-1 {
-			return true, "", true
+		if strings.IndexByte(rest, 'c') < 0 {
+			return false, false
 		}
-		return false, rest[idx+1:], true
+		return true, true
 	case cmdGuardShellCmd:
 		t := strings.ToLower(token)
 		if t == "/c" || t == "//c" {
-			return true, "", true
+			return true, true
 		}
-		return false, "", false
+		return false, false
 	case cmdGuardShellPowerShell:
 		t := strings.ToLower(strings.TrimLeft(token, "-"))
 		switch t {
 		case "command", "encodedcommand", "c", "ec", "enc":
-			return true, "", true
+			return true, true
 		default:
-			return false, "", false
+			return false, false
 		}
 	default:
-		return false, "", false
+		return false, false
+	}
+}
+
+// cmdGuardAllLetters reports whether s consists solely of ASCII letters.
+func cmdGuardAllLetters(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+// cmdGuardEnvOptionConsumesValue reports whether the exact env option token
+// takes its value as the following argument. Attached forms (-uNAME, --unset=x)
+// are skipped as a single token instead.
+func cmdGuardEnvOptionConsumesValue(token string) bool {
+	switch token {
+	case "-u", "--unset", "-C", "--chdir", "-S", "--split-string":
+		return true
+	default:
+		return false
 	}
 }
 
