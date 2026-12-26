@@ -268,6 +268,41 @@ test('ChatExport formats Markdown headers, code blocks, timestamps, work steps, 
   assert.match(clipped.text, /```[\s\S]*_.*chars cut_/);
 });
 
+test('ChatExport truncateExportText tracks CommonMark nested, tilde, indented, and inline fences accurately', () => {
+  // 1. 4-backtick outer fence truncated after an inner 3-backtick opener (even line count) must close with 4 backticks.
+  const nestedInnerOpen = truncateExportText('````markdown\n```ts\nconst a = 1234567890;\n```\n````', 26, '{omitted} cut');
+  assert.equal(nestedInnerOpen.truncated, true);
+  assert.match(nestedInnerOpen.text, /\n````\n\n_\d+ cut_$/);
+
+  // 2. 4-backtick outer fence truncated after an inner 3-backtick closer (odd line count) must close with 4 backticks, not 3.
+  const nestedAfterInner = truncateExportText('````markdown\n```ts\nconst a = 1;\n```\ntrailing line that gets cut\n````', 48, '{omitted} cut');
+  assert.equal(nestedAfterInner.truncated, true);
+  assert.match(nestedAfterInner.text, /\n````\n\n_\d+ cut_$/);
+
+  // 3. Tilde fences (~~~ and ~~~~) must close with the matching tilde run on truncation.
+  const tilde3 = truncateExportText('~~~python\nprint(1234567890)\n~~~', 18, '{omitted} cut');
+  assert.equal(tilde3.truncated, true);
+  assert.match(tilde3.text, /\n~~~\n\n_\d+ cut_$/);
+
+  const tilde4 = truncateExportText('~~~~md\n~~~\nhello world\n~~~\n~~~~', 18, '{omitted} cut');
+  assert.equal(tilde4.truncated, true);
+  assert.match(tilde4.text, /\n~~~~\n\n_\d+ cut_$/);
+
+  // 4. Inline triple-backtick spans and 4-space indented lines must NOT trigger a stray closing fence.
+  const inlineCode = truncateExportText('```inline``` followed by extra words exceeding the limit', 20, '{omitted} cut');
+  assert.equal(inlineCode.truncated, true);
+  assert.equal(inlineCode.text.includes('\n```'), false);
+
+  const indented = truncateExportText('intro\n\n    ```not-a-fence\nmore indented lines exceeding the limit', 36, '{omitted} cut');
+  assert.equal(indented.truncated, true);
+  assert.equal(indented.text.includes('\n```'), false);
+
+  // 5. Standalone CR line endings are normalized so fence lines are detected cleanly.
+  const crOnly = truncateExportText('```ts\rconst value = 1234567890;\r```', 18, '{omitted} cut');
+  assert.equal(crOnly.truncated, true);
+  assert.match(crOnly.text, /\n```\n\n_\d+ cut_$/);
+});
+
 test('QuickCommandPalette exposes opt-in starred, archived, and export actions across locales', () => {
   const groups = buildQuickCommandGroups('', [], {
     showStarred: true,
