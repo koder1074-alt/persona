@@ -173,7 +173,7 @@
     section.append(label, trigger, panel, error);
 
     let targets = [], rows = [], active = -1;
-    let loading = false, selecting = false, disposed = false, version = 0;
+    let loading = false, selecting = false, disposed = false, version = 0, selectionVersion = 0;
     let refreshError = "";
     const view = doc.defaultView;
 
@@ -185,7 +185,7 @@
 
     function activate(index, scroll = false) {
       rows[active]?.element.removeAttribute("data-active");
-      active = index;
+      active = index >= 0 && index < rows.length ? index : -1;
       const current = rows[active]?.element;
       if (current) {
         current.setAttribute("data-active", "");
@@ -276,6 +276,8 @@
 
     function close(restoreFocus = false) {
       if (panel.hidden) return;
+      ++version;
+      loading = false;
       panel.hidden = true;
       activate(-1);
       trigger.setAttribute("aria-expanded", "false");
@@ -311,6 +313,7 @@
 
     async function choose(target) {
       if (panel.hidden || trigger.disabled || selecting || disposed) return;
+      const pick = ++selectionVersion;
       selecting = true;
       close(true);
       trigger.setAttribute("aria-disabled", "true");
@@ -318,10 +321,11 @@
       let reply;
       try { reply = await onSelect(target); } catch { /* Keep the current destination. */ }
       if (disposed) return;
-      if (reply?.ok) selected = reply.target;
-      else error.textContent = reply?.error || text("errorTargetUnavailable");
       selecting = false;
       trigger.removeAttribute("aria-disabled");
+      if (pick !== selectionVersion) return;
+      if (reply?.ok) selected = reply.target;
+      else error.textContent = reply?.error || text("errorTargetUnavailable");
       renderValue();
     }
 
@@ -369,7 +373,9 @@
     return {
       section,
       setSelected(target) {
+        ++selectionVersion;
         selected = target;
+        error.textContent = "";
         renderValue();
         if (!panel.hidden) renderResults();
       },
@@ -379,6 +385,8 @@
       },
       dispose() {
         close();
+        ++version;
+        ++selectionVersion;
         disposed = true;
       },
     };
