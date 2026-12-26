@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 // Images for Orca go to the user's cache, not the shared temp folder, and the ones Orca has long read are removed.
@@ -84,4 +85,86 @@ func TestPicturesReadsBackWhatIsThere(t *testing.T) {
 			t.Errorf("picture %d is %s, %d characters", i, got[i].Mime, len(got[i].Data))
 		}
 	}
+}
+
+func TestOrcaImagesHEICAndNormalizedMIMERoundTrip(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("LocalAppData", filepath.Join(home, "AppData", "Local"))
+
+	const (
+		heicRaw = "\x00\x00\x00\x18ftypheic\x00\x00\x00\x00heic"
+		heifRaw = "\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1"
+		jpgRaw  = "\xff\xd8\xff\xe0\x00\x10JFIF"
+	)
+	paths, err := Images([]proto.Image{
+		{Mime: "IMAGE/HEIC; charset=binary", Data: "data:image/heic;BASE64," + base64.StdEncoding.EncodeToString([]byte(heicRaw))},
+		{Mime: "image/heif", Data: base64.StdEncoding.EncodeToString([]byte(heifRaw))},
+		{Mime: "IMAGE/JPEG; quality=90", Data: base64.StdEncoding.EncodeToString([]byte(jpgRaw))},
+	})
+	if err != nil {
+		t.Fatalf("Images: %v", err)
+	}
+	if len(paths) != 3 {
+		t.Fatalf("got %d paths, want 3", len(paths))
+	}
+	wantExts := []string{".heic", ".heif", ".jpg"}
+	for i, wantExt := range wantExts {
+		if gotExt := filepath.Ext(paths[i]); gotExt != wantExt {
+			t.Errorf("paths[%d] = %q, ext = %q, want %q", i, paths[i], gotExt, wantExt)
+		}
+	}
+	pics := Pictures(paths)
+	if len(pics) != 3 {
+		t.Fatalf("Pictures round-trip returned %d images, want 3: %+v", len(pics), pics)
+	}
+	wantMimes := []string{"image/heic", "image/heif", "image/jpeg"}
+	for i, wantMime := range wantMimes {
+		if pics[i].Mime != wantMime {
+			t.Errorf("pics[%d].Mime = %q, want %q", i, pics[i].Mime, wantMime)
+		}
+	}
+}
+
+func TestRapidOrcaImagesRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("LocalAppData", filepath.Join(home, "AppData", "Local"))
+
+	type sample struct {
+		mimeVariants []string
+		wantExt      string
+		wantMime     string
+		raw          []byte
+	}
+	samples := []sample{
+		{[]string{"image/png", "IMAGE/PNG", "image/png; charset=binary"}, ".png", "image/png", []byte("\x89PNG\r\n\x1a\n12345")},
+		{[]string{"image/jpeg", "IMAGE/JPEG", "image/jpeg; q=90"}, ".jpg", "image/jpeg", []byte("\xff\xd8\xff\xe0\x00\x10JFIF")},
+		{[]string{"image/gif", "IMAGE/GIF"}, ".gif", "image/gif", []byte("GIF89a\x01\x00\x01\x00")},
+		{[]string{"image/webp", "IMAGE/WEBP; foo=bar"}, ".webp", "image/webp", []byte("RIFF\x10\x00\x00\x00WEBPVP8 ")},
+		{[]string{"image/heic", "IMAGE/HEIC", "image/heic; charset=binary"}, ".heic", "image/heic", []byte("\x00\x00\x00\x18ftypheic")},
+		{[]string{"image/heif", "IMAGE/HEIF"}, ".heif", "image/heif", []byte("\x00\x00\x00\x18ftypmif1")},
+	}
+	rapid.Check(t, func(rt *rapid.T) {
+		s := rapid.SampledFrom(samples).Draw(rt, "sample")
+		mimeStr := rapid.SampledFrom(s.mimeVariants).Draw(rt, "mime")
+		data := base64.StdEncoding.EncodeToString(s.raw)
+		if rapid.Bool().Draw(rt, "dataURL") {
+			sep := rapid.SampledFrom([]string{";base64,", ";BASE64,"}).Draw(rt, "sep")
+			data = "data:" + mimeStr + sep + data
+		}
+		paths, err := Images([]proto.Image{{Mime: mimeStr, Data: data}})
+		if err != nil {
+			rt.Fatalf("Images(%q): %v", mimeStr, err)
+		}
+		if len(paths) != 1 || filepath.Ext(paths[0]) != s.wantExt {
+			rt.Fatalf("Images(%q) paths=%v, want ext %q", mimeStr, paths, s.wantExt)
+		}
+		pics := Pictures(paths)
+		if len(pics) != 1 || pics[0].Mime != s.wantMime {
+			rt.Fatalf("Pictures(%v) = %+v, want mime %q", paths, pics, s.wantMime)
+		}
+	})
 }
