@@ -128,10 +128,10 @@ Declare `//persona:layer` in every new server package. Start with `python3 scrip
 
 ## Build and verify
 
-Check your changes once and run affected-area checks once at the end. Do not repeat passing checks or benchmark unless asked.
-Portable entries include `scripts/ci/server.sh`, `scripts/ci/web.sh`, `scripts/ci/android.sh`, `scripts/ci/apple.sh`,
-`scripts/ci/scripts.sh` and `scripts/ci/runtimes.sh`. Always run `python3 scripts/privacy_check.py`.
-For docs run path, section, wire and Go-path tests. See [commands and exceptions](docs/operations/development-workflow.md#build-and-verify).
+While developing, run only the tests your change is about. Before pushing, run `scripts/check-fast.sh` once. It picks the checks for
+your diff (privacy and docs included), queues heavy steps and prints rerun commands. For lanes it names but does not run, use
+`scripts/ci/<lane>.sh`. Add `-race` only for changed concurrency. Do not repeat passing checks or benchmark unless asked.
+See [commands and exceptions](docs/operations/development-workflow.md#build-and-verify).
 
 ## Most common pitfalls
 

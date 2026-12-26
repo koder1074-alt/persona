@@ -146,6 +146,25 @@ class CheckFastServerInputsTests(unittest.TestCase):
         self.assertEqual(["./internal/foo/...", "./internal/joined/..."], packages, out)
         self.assertNotIn("no fast check maps to", out)
 
+    def test_the_plan_says_when_the_postgres_tests_will_skip(self):
+        note = "INFO  server go tests that need Postgres skip here: PERSONA_TEST_DATABASE_URL is not set"
+        self.write("server/internal/bar/bar_test.go", "package bar\n\n// changed\n")
+        self.env.pop("PERSONA_TEST_DATABASE_URL", None)
+        out, _ = self.check_fast(args=("--dry-run",))
+        self.assertIn(note, out)
+        out, _ = self.check_fast(args=("--dry-run",), env={"PERSONA_TEST_DATABASE_URL": "postgres://db.example.com/x_test"})
+        self.assertNotIn(note, out)
+
+    def test_the_default_budgets_leave_room_to_compile_and_to_read_every_file(self):
+        # At 300 s and 120 s a busy machine timed out on main's own compile and on the scan, whatever changed (#42752).
+        self.write("scripts/privacy_check.py", "import sys\nsys.exit(1)\n")
+        self.write("server/internal/bar/bar_test.go", "package bar\n\n// changed\n")
+        for name in ("CHECK_FAST_TIMEOUT_GO_TEST", "CHECK_FAST_TIMEOUT_PRIVACY", "CHECK_FAST_TIMEOUT_OTHER"):
+            self.env.pop(name, None)
+        out, _ = self.check_fast(code=1)
+        self.assertIn("+ python3 scripts/privacy_check.py (timeout 600s)", out)
+        self.assertIn("server|test -count=1 -timeout 1190s ./internal/bar/...", self.go_log.read_text())
+
     def test_other_spec_files_stay_unmapped(self):
         self.write("spec/other/x.json", '{"changed": true}\n')
         out, packages = self.check_fast()

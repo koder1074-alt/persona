@@ -418,6 +418,9 @@ A hung test stops at a limit of its own, not at the binary's `-timeout`: `intern
 
 ## Affected checks
 
+This is the PR's gate. On your own machine use `scripts/check-fast.sh` ("Fast local checks" below): the gate needs Docker,
+reads committed changes only, tests every importer and takes no build slot.
+
 A PR does not need every lane: `scripts/ci/affected.sh` runs only what its diff against the merge base with
 `origin/main` reaches, and `scripts/ci/full.sh` runs every portable Linux lane for `main` after a merge and the
 nightly run. Each lane keeps about eight CPUs busy, so full.sh runs one lane per eight CPUs it may use at a time
@@ -1404,7 +1407,9 @@ example configs and services) and both watcher skills under `.claude/skills/`. T
 
 ## Fast local checks (`scripts/check-fast.sh`, #2849)
 
-Runs only relevant second-scale checks based on git changes, with independent checks in parallel; useful before committing:
+The one local entry for the tests a change affects: run it once before pushing (#42752). It picks checks from the git
+changes, uncommitted ones included, and runs independent checks in parallel. Script checks take seconds. Go steps take
+minutes when `main` has moved since the last run, because they compile first.
 
 ```sh
 ./scripts/check-fast.sh                  # compare changes from git merge-base HEAD <default branch> to worktree, select by path
@@ -1468,7 +1473,7 @@ Path mapping (a new mapping is a rule in check-fast's per-path table, `scripts/c
 
 A search the plan depends on (the `git grep` runs above) that fails, rather than finding nothing, stops check-fast with exit 2 before anything runs: the checks it would have found would otherwise be left out without a word (#11250). So does a diff without `python3` or the table, or a table that fails or names a check the script does not know (#11535).
 
-Any changes always run `scripts/privacy_check.py` first: local-only, no network, a few seconds. Every check has a timeout (npm ci 600 s, vitest 300 s, one go test group or go vet step 300 s, others 120 s; override with `CHECK_FAST_TIMEOUT_NPM_CI` / `CHECK_FAST_TIMEOUT_WEB_TEST` / `CHECK_FAST_TIMEOUT_GO_TEST` / `CHECK_FAST_TIMEOUT_OTHER`). The go and vitest steps first wait for a heavy build slot, outside their timeout ("Heavy build slots" above); gofmt takes none. Success/failure/timeout each prints a result and duration; the final summary lists passed/skipped (with reasons)/failed/timed-out checks and log directory. Exit: 0 if all pass or none needed; 1 for failure; 124 for timeout without failures (timeouts aren't passes; run full checks to confirm). Ctrl-C, SIGTERM and SIGHUP, sent to the script or to its whole process group (a closed terminal or tmux pane), stop every running check (and its child processes) before exiting with 130, 143 or 129, and keep the log directory. Missing toolchains skip relevant checks with reasons by default; under `--all`, missing core tools (node ≥ 22, go, python3) fail; bun is always optional. Requires GNU `timeout` (coreutils on macOS).
+Any changes always run `scripts/privacy_check.py`: local-only, no network, but it reads every tracked file. Every check has a timeout (npm ci 600 s, vitest 300 s, one go test group or go vet step 1200 s, the privacy scan 600 s, others 120 s; override with `CHECK_FAST_TIMEOUT_NPM_CI` / `CHECK_FAST_TIMEOUT_WEB_TEST` / `CHECK_FAST_TIMEOUT_GO_TEST` / `CHECK_FAST_TIMEOUT_PRIVACY` / `CHECK_FAST_TIMEOUT_OTHER`). Without `PERSONA_TEST_DATABASE_URL` the Go tests that need Postgres skip, and an `INFO` line says so. The go and vitest steps first wait for a heavy build slot, outside their timeout ("Heavy build slots" above); gofmt takes none. Success/failure/timeout each prints a result and duration; the final summary lists passed/skipped (with reasons)/failed/timed-out checks and log directory. Exit: 0 if all pass or none needed; 1 for failure; 124 for timeout without failures (timeouts aren't passes; run full checks to confirm). Ctrl-C, SIGTERM and SIGHUP, sent to the script or to its whole process group (a closed terminal or tmux pane), stop every running check (and its child processes) before exiting with 130, 143 or 129, and keep the log directory. Missing toolchains skip relevant checks with reasons by default; under `--all`, missing core tools (node ≥ 22, go, python3) fail; bun is always optional. Requires GNU `timeout` (coreutils on macOS).
 
 **Rerun lines and `--compare-main`** (#12733). Each failed or timed-out check in the summary ends with a `rerun:` line per failure, the command that reruns just that: the failing Go tests of each package (`(cd server && go test -count=1 -run '^(TestA|TestB)$' ./internal/assistant)`), the failing unittest ids (`(cd scripts/test && python3 -B -m unittest -q test_x.T.test_y)`), or the step's own command for anything else, such as the privacy scan or a ratchet. A timed-out check reruns whole.
 

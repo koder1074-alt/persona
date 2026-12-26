@@ -54,9 +54,17 @@ People and Agents follow the same steps, each with their own GitHub account. Tem
 <!-- moved-from: CLAUDE.md "Build and verify" -->
 ## Build and verify
 
-- Verification scope: run the checks for what you changed once, and the affected-area entries once at the end; do not
-  re-run passing checks or benchmark unless asked. Hard-to-reproduce bugs and risky migrations are exempt and may be
-  checked as much as needed.
+- While developing, run only the tests your change is about: `go test -run '^TestName$' ./internal/<package>`.
+- Before pushing, run `scripts/check-fast.sh` once, in the background if it may queue. It is the one local entry for the
+  tests a change affects. It includes uncommitted changes, shares the build cache between worktrees, splits the largest
+  packages, waits for a build slot and ends with one result line. Each failure has a `rerun:` command: fix it and run that
+  command, not the whole entry. `--compare-main` says whether `main` fails the same test.
+- Use `-race` only when the change touches goroutines, locks, channels or shared state, and only on the tests that reach
+  them. Run a whole package by hand only when the change affects all of it, such as a shared test helper. Prefix either
+  with `python3 scripts/heavy_slot.py run --kind go --`.
+- `scripts/ci/affected.sh` is the PR's gate, not a local entry: it needs Docker, reads only committed changes and never queues.
+- Do not re-run passing checks or benchmark unless asked. Hard-to-reproduce bugs and risky migrations are exempt and may
+  be checked as much as needed.
 - Run commands from the repository root unless a step specifies another directory.
 - Portable CI: `scripts/ci/server.sh`, `scripts/ci/web.sh`, `scripts/ci/android.sh`, `scripts/ci/apple.sh`, `scripts/ci/scripts.sh`;
   runtime/SDK checks: `scripts/ci/runtimes.sh`. Same scripts locally and on hosted runners, no private config or signing secrets.

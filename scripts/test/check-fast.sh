@@ -1,5 +1,6 @@
 #!/bin/bash
-# check-fast.sh — run only the local fast checks that a change needs (#2849).
+# check-fast.sh — the local entry for the checks a change needs (#2849, #42752): run it once before pushing.
+# scripts/ci/affected.sh is the PR's gate: it needs Docker, reads committed changes only and takes no slot.
 #
 #   scripts/check-fast.sh                 # diff merge-base(HEAD, default branch)..working tree, pick checks by path;
 #                                         # the default branch is origin/HEAD, else origin/main, else origin/master
@@ -108,7 +109,8 @@
 # build cache is that job's TIMEOUT and cannot hide a FAIL of the guard job's contract tests. A changed .go file under server/ or sdk/go/ runs scripts/ci/gofmt.py on the changed .go
 # files (job_go_fmt; --all checks both trees whole, as CI's Go formatting step does), a job that takes no go slot: it
 # compiles nothing, so it reports in seconds even while every go slot is busy.
-# scripts/privacy_check.py runs on every invocation that has changes (it is a seconds-long local scan, no network).
+# scripts/privacy_check.py runs on every invocation that has changes. It reads every tracked file (no network), which
+# takes a minute or more on a busy machine, so it has a timeout of its own.
 # The plan ends with an INFO line naming the CI lanes the change selects (python3 scripts/ci/paths.py --lanes-for, the
 # selection CI and the PR watcher read) that it runs no part of, such as android, core or desktop (#11026).
 #
@@ -159,7 +161,11 @@ ROOT=$PWD  # the directory each failed step ran in is recorded relative to it (r
 # Per-command timeouts in seconds (CLAUDE.md: every background step carries a timeout). Override for slow machines.
 TIMEOUT_NPM_CI="${CHECK_FAST_TIMEOUT_NPM_CI:-600}"
 TIMEOUT_WEB_TEST="${CHECK_FAST_TIMEOUT_WEB_TEST:-300}"
-TIMEOUT_GO_TEST="${CHECK_FAST_TIMEOUT_GO_TEST:-300}"
+# A go step's time is mostly compiling when main has moved since the last run: 300 s cut off go vet ./... and
+# go test ./internal/hub/... on a busy machine whatever the change was, and the guards' first command took 820 s there
+# (#42752). The gate gives such a run 1800 s.
+TIMEOUT_GO_TEST="${CHECK_FAST_TIMEOUT_GO_TEST:-1200}"
+TIMEOUT_PRIVACY="${CHECK_FAST_TIMEOUT_PRIVACY:-600}"
 TIMEOUT_OTHER="${CHECK_FAST_TIMEOUT_OTHER:-120}"
 
 usage() {
@@ -523,7 +529,7 @@ launch_all() {
 
 job_privacy() {
   [ "$HAVE_PY" -eq 1 ] || skip "python3 not found"
-  step "$TIMEOUT_OTHER" "python3 scripts/privacy_check.py" python3 scripts/privacy_check.py || return $?
+  step "$TIMEOUT_PRIVACY" "python3 scripts/privacy_check.py" python3 scripts/privacy_check.py || return $?
 }
 
 job_web() {  # $1 = ci when npm ci must run first; WEB_MODE (full or related) and WEB_PLAN pick the tests
@@ -1673,6 +1679,8 @@ else
   if [ "${#GO_GROUPS[@]}" -gt 0 ]; then
     if [ "$HAVE_GO" -eq 1 ]; then
       for _g in "${GO_GROUPS[@]}"; do schedule "server go test ./$_g/..." job_go "$_g"; done
+      [ -n "${PERSONA_TEST_DATABASE_URL:-}" ] ||
+        INFO+=("INFO  server go tests that need Postgres skip here: PERSONA_TEST_DATABASE_URL is not set (the PR gate runs them)")
     else
       INFO+=("SKIP  server go tests (${GO_GROUPS[*]}): go not found")
     fi
