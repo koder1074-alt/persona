@@ -85,8 +85,17 @@ func TestCodexFirstMessageFromTheApp(t *testing.T) {
 	n, f, cwd, _ := codexWaitHerdr(t)
 	home := filepath.Dir(cwd)
 	s := startWaiting(t, n)
+	held := sessionState{DispatchReadonly: true, EnforceReadonlyRuntime: "r1", BoundaryConstraints: &proto.BoundaryConstraints{NoGitPushMerge: true}, RemoteAgent: true}
+	n.state.put(startThread, held) // the thread's record is there first: becoming the row's keeps what it restricts
 	var mu sync.Mutex
 	var pasted string
+	var saved sessionState
+	n.state.persist = func(id string, v sessionState) {
+		if mu.Lock(); id == startThread {
+			saved = v
+		}
+		mu.Unlock()
+	}
 	f.after(func(c herdrCall) {
 		if str(c.Params["pane_id"]) != "w1:p2" {
 			return
@@ -122,6 +131,13 @@ func TestCodexFirstMessageFromTheApp(t *testing.T) {
 	if !ok || st.Launcher != "codex" || st.Cwd != cwd || st.Pane != "w1:p2" {
 		t.Errorf("thread's record %+v", st)
 	}
+	mu.Lock()
+	for _, v := range []sessionState{st, saved} {
+		if !v.DispatchReadonly || v.EnforceReadonlyRuntime != "r1" || !v.BoundaryConstraints.Equal(held.BoundaryConstraints) || !v.RemoteAgent {
+			t.Errorf("the thread's record lost a restriction of %+v: stored %+v, sent %+v", held, st, saved)
+		}
+	}
+	mu.Unlock()
 	for _, x := range listSessions(t, n) {
 		if x.PaneID == "w1:p2" && (x.SessionID != startThread || x.AwaitingFirstMessage) {
 			t.Errorf("listed %+v", x)

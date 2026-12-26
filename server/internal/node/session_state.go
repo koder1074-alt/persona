@@ -426,7 +426,6 @@ func (v *sessionState) keepLaunchMetadata(previous sessionState) {
 	if !v.contentTaintCleared {
 		v.ContentTaint = proto.MergeContentTaint(v.ContentTaint, previous.ContentTaint)
 	}
-	v.BoundaryConstraints = proto.MergeBoundaryConstraints(v.BoundaryConstraints, previous.BoundaryConstraints)
 	if v.Guest == nil && !v.Visitor {
 		v.Opening = nodeassistant.MergeOpening(previous.Opening, v.Opening)
 	} else {
@@ -472,7 +471,7 @@ func (s *stateFile) setBoundaryConstraints(id string, bc *proto.BoundaryConstrai
 	}
 	s.mutateOrPend(id, func() { s.pendingBoundary.Record(id, bc) }, func(v *sessionState) {
 		s.pendingBoundary.Delete(id)
-		v.BoundaryConstraints = proto.MergeBoundaryConstraints(v.BoundaryConstraints, bc)
+		v.BoundaryConstraints = bc.Clone() // storeLocked adds the record's own
 	})
 }
 
@@ -759,9 +758,6 @@ func (s *stateFile) updateRecordLocked(id string, initial *sessionState, change 
 	if !change(&v) {
 		return sessionState{}, nil, true
 	}
-	if ok && s.Sessions[id].Visitor {
-		v.Visitor = true
-	}
 	return s.storeLocked(id, v), s.persist, true
 }
 
@@ -933,8 +929,20 @@ func (s *stateFile) hasGuestRoomID(roomID string) (sessionState, bool) {
 	return sessionState{}, false
 }
 
-// storeLocked writes v, with what was pending for it, as session id's record (mu held), keeping guestRooms right.
-// It returns the record it stored: persist that one, not v.
+// keepRestrictions holds v to what old, the record it replaces, already restricts; only dropping the record ends that.
+func (v *sessionState) keepRestrictions(old sessionState) {
+	runtimeextras.PreserveReadonlyBinding(&v.DispatchReadonly, &v.EnforceReadonlyRuntime, &v.EnforceReadonlyOSSandbox, old.DispatchReadonly, old.EnforceReadonlyRuntime, old.EnforceReadonlyOSSandbox)
+	if !v.BoundaryConstraints.Equal(old.BoundaryConstraints) {
+		v.BoundaryConstraints = proto.MergeBoundaryConstraints(v.BoundaryConstraints, old.BoundaryConstraints)
+	}
+	v.RemoteAgent, v.Visitor, v.GuestKind = v.RemoteAgent || old.RemoteAgent, v.Visitor || old.Visitor, cmp.Or(specificGuestKind(v.GuestKind, old.GuestKind), v.GuestKind, old.GuestKind)
+	if old.Guest != nil && (v.Guest == nil || len(old.Guest) == 0) { // attestSessionGuest may give a live guest other tools
+		v.Guest = slices.Clone(old.Guest)
+	}
+}
+
+// storeLocked writes v, with what was pending for it and what the record already restricts, as session id's record (mu
+// held), keeping guestRooms right. It returns the record it stored: persist that one, not v.
 func (s *stateFile) storeLocked(id string, v sessionState) sessionState {
 	old := s.Sessions[id]
 	v.paneRun = nil
@@ -948,6 +956,7 @@ func (s *stateFile) storeLocked(id string, v sessionState) sessionState {
 		s.pendingTaint.Reconcile(id, &v.ContentTaint, &v.contentTaintCleared)
 	}
 	s.pendingBoundary.Reconcile(id, &v.BoundaryConstraints)
+	v.keepRestrictions(old)
 	s.Sessions[id] = v
 	return v
 }
@@ -1066,7 +1075,6 @@ func (s *stateFile) preserveLocked(id string, v sessionState) (sessionState, boo
 	if !v.contentTaintCleared {
 		s.pendingTaint.Reconcile(id, &v.ContentTaint, &v.contentTaintCleared)
 	}
-	s.pendingBoundary.Reconcile(id, &v.BoundaryConstraints)
 	if old, ok := s.Sessions[id]; ok {
 		v.mergeExisting(old)
 	} else if len(v.SegmentInputs) > 0 {
@@ -1075,7 +1083,6 @@ func (s *stateFile) preserveLocked(id string, v sessionState) (sessionState, boo
 	return v, true
 }
 func (v *sessionState) mergeExisting(old sessionState) {
-	runtimeextras.PreserveReadonlyBinding(&v.DispatchReadonly, &v.EnforceReadonlyRuntime, &v.EnforceReadonlyOSSandbox, old.DispatchReadonly, old.EnforceReadonlyRuntime, old.EnforceReadonlyOSSandbox)
 	if old.contentTaintCleared && !v.ContentTaint.Active() {
 		v.contentTaintCleared = true
 	}
@@ -1128,20 +1135,13 @@ func (v *sessionState) mergeExisting(old sessionState) {
 	if v.RanAt == 0 {
 		v.RanAt = old.RanAt // owned by recordRunning
 	}
-	if old.RemoteAgent {
-		v.RemoteAgent = true // latch-only security posture: never cleared by later writes
-	}
 	if old.RuntimeAssistant && v.Pane == "" {
 		v.RuntimeAssistant = true // latch-only runtime assistant identity unless replaced by a terminal pane
 	}
 	if old.Guest != nil {
-		v.Guest = slices.Clone(old.Guest) // latch-only security posture: never cleared or altered by later writes
+		v.Guest = slices.Clone(old.Guest) // a put does not alter the list either; attestSessionGuest may
 	}
-	if k := specificGuestKind(old.GuestKind, v.GuestKind); k != "" {
-		v.GuestKind = k
-	} else if old.GuestKind != "" {
-		v.GuestKind = old.GuestKind
-	}
+	v.GuestKind = cmp.Or(specificGuestKind(old.GuestKind, v.GuestKind), v.GuestKind)
 	if old.GuestWebRead != nil {
 		wr := *old.GuestWebRead
 		v.GuestWebRead = &wr

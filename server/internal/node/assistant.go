@@ -1456,7 +1456,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		// do not publish requested_model="" (launcher default) for an explicit model start.
 		n.state.updateOrCreate(id, sessionState{Launcher: launcher, Cwd: fileCwd, Model: execution.Model, ModelFingerprint: execution.Fingerprint, ModelEffort: execution.Effort, Visitor: visitor}, func(v *sessionState) bool {
 			v.Origin, v.OriginKnown = origin, originKnown
-			v.Visitor = v.Visitor || visitor
+			v.Visitor = visitor // a visitor's record stays one (storeLocked)
 			if router {
 				v.SessionProfile = string(assistantwire.SessionProfileRouter)
 			}
@@ -2974,7 +2974,7 @@ func (n *Node) persistAssistantSendMetadata(id, launcher, cwd string, execution 
 				st.ModelFromRecovery = fromRecovery
 			}
 		}
-		st.Origin, st.OriginKnown, st.Visitor = execution.Origin, execution.OriginKnown, st.Visitor || execution.Visitor
+		st.Origin, st.OriginKnown, st.Visitor = execution.Origin, execution.OriginKnown, execution.Visitor
 		st.ModelSource = execution.Source
 		st.IsMain, st.IsLeader, st.MainCompactWindow = execution.IsMain, execution.IsLeader, execution.MainCompactWindow
 		st.SupervisionInstructions = execution.SupervisionInstructions

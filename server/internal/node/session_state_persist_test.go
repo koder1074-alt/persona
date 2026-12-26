@@ -4,8 +4,12 @@ package node
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
+	"maps"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"pgregory.net/rapid"
 )
 
 // An older record whose persistence is blocked must not reach the durable store after a newer launcher switch. Every
@@ -242,4 +247,127 @@ func TestStatePersistenceSendsPendingRestrictions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// No write, by whatever path, loosens what a record already restricts (storeLocked); only revoking or deleting the
+// session ends that. A put, a load, a switch and its rollback also keep the rules they combine two records by.
+func TestStatePersistenceNeverLoosensRestrictions(t *testing.T) {
+	boundaries := []*proto.BoundaryConstraints{nil, {NoGitPushMerge: true}, {NoOutwardSend: true, DeniedTools: []string{"bash"}}, {NoFileWrites: true},
+		{WritableRoots: []string{"/w"}}, {WritableRoots: []string{"/w/a"}, DeniedTools: []string{"edit"}}, {WritableRoots: []string{"/x"}}}
+	rows := rapid.Custom(func(t *rapid.T) sessionState {
+		v := sessionState{Launcher: "claude", Cwd: "/w", DispatchReadonly: rapid.Bool().Draw(t, "readonly"), RemoteAgent: rapid.Bool().Draw(t, "remote"),
+			Visitor: rapid.Bool().Draw(t, "visitor"), BoundaryConstraints: rapid.SampledFrom(boundaries).Draw(t, "boundary"),
+			EnforceReadonlyRuntime: rapid.SampledFrom([]string{"", "r1", "r2"}).Draw(t, "runtime"),
+			Guest:                  rapid.SampledFrom([][]string{nil, {}, {"a"}, {"a", "b"}}).Draw(t, "guest"),
+			GuestKind:              rapid.SampledFrom([]string{"", "revoked", "guest", guestMeeting}).Draw(t, "kind")}
+		v.EnforceReadonlyOSSandbox = v.EnforceReadonlyRuntime != "" && rapid.Bool().Draw(t, "sandbox")
+		return v
+	})
+	writes := map[string]func(s *stateFile, id, other string, v sessionState){
+		"load":     func(s *stateFile, id, _ string, v sessionState) { s.merge(map[string]sessionState{id: v}) },
+		"put":      func(s *stateFile, id, _ string, v sessionState) { s.put(id, v) },
+		"put back": func(s *stateFile, id, _ string, v sessionState) { s.putBack(id, v, v.Visitor) },
+		"update": func(s *stateFile, id, _ string, v sessionState) {
+			s.update(id, func(r *sessionState) bool { *r = v; return true })
+		},
+		"create": func(s *stateFile, id, _ string, v sessionState) {
+			s.updateOrCreate(id, v, func(r *sessionState) bool { *r = v; return true })
+		},
+		"claim":           func(s *stateFile, id, _ string, _ sessionState) { s.claimVisitorThread(id, "/w", "codex") },
+		"boundary":        func(s *stateFile, id, _ string, v sessionState) { s.setBoundaryConstraints(id, v.BoundaryConstraints) },
+		"ultracode":       func(s *stateFile, id, _ string, _ sessionState) { s.setUltracode(id, ultracodeRecord{}) },
+		"adopt":           func(s *stateFile, id, _ string, v sessionState) { s.adoptSwitch(id, v) },
+		"restore":         func(s *stateFile, id, _ string, v sessionState) { s.restoreLaunch(id, v, true, "") },
+		"restore no past": func(s *stateFile, id, _ string, v sessionState) { s.restoreLaunch(id, v, false, "claude") },
+		"promote": func(s *stateFile, id, other string, _ sessionState) {
+			for _, persist := range s.stageCodexWaitPromotion(other, id, "w1:p1", false) {
+				persist()
+			}
+		},
+		"revoke": func(s *stateFile, id, _ string, v sessionState) { s.revokeGuest(id, v.GuestKind) },
+		"delete": func(s *stateFile, id, _ string, _ sessionState) { s.delete(id) },
+	}
+	rapid.Check(t, func(t *rapid.T) {
+		s, sent := newState(), map[string]sessionState{}
+		s.persist = func(id string, v sessionState) { sent[id] = v }
+		for range rapid.IntRange(1, 25).Draw(t, "steps") {
+			ids := rapid.Permutation([]string{"a", "b"}).Draw(t, "ids")
+			op, v := rapid.SampledFrom(slices.Sorted(maps.Keys(writes))).Draw(t, "op"), rows.Draw(t, "row")
+			before := map[string]sessionState{}
+			for _, id := range ids {
+				old, _ := s.get(id)
+				old.BoundaryConstraints = s.boundaryConstraints(id) // also what is pending for no record yet
+				before[id] = old
+			}
+			_, had := s.get(ids[0])
+			_, revoked := s.revokedGuestKind(ids[0])
+			clear(sent)
+			writes[op](s, ids[0], ids[1], v)
+			for _, id := range ids {
+				now, ok := s.get(id)
+				if !ok {
+					if before[id].Launcher != "" && op != "revoke" && op != "delete" {
+						t.Fatalf("%s dropped the record of %s", op, id)
+					}
+					continue
+				}
+				if loose := loosened(before[id], now); len(loose) > 0 {
+					t.Fatalf("%s of %+v loosened %v of %s: %+v, was %+v", op, v, loose, id, now, before[id])
+				}
+				if out, wrote := sent[id]; wrote && !reflect.DeepEqual(restrictionsOf(out), restrictionsOf(now)) {
+					t.Fatalf("%s sent %v, stored %v", op, restrictionsOf(out), restrictionsOf(now))
+				}
+			}
+			if now, _ := s.get(ids[0]); had && !revoked && slices.Contains([]string{"put", "load", "adopt", "restore"}, op) {
+				if want := combinedRestrictions(op, before[ids[0]], v); !reflect.DeepEqual(restrictionsOf(now), restrictionsOf(want)) {
+					t.Fatalf("%s of %+v over %+v: %v, want %v", op, v, before[ids[0]], restrictionsOf(now), restrictionsOf(want))
+				}
+			}
+		}
+	})
+}
+
+func restrictionsOf(v sessionState) []any {
+	return []any{v.DispatchReadonly, v.EnforceReadonlyRuntime, v.EnforceReadonlyOSSandbox, v.BoundaryConstraints, v.RemoteAgent, v.Visitor, v.Guest, v.GuestKind}
+}
+
+// loosened names the restrictions of old that v no longer holds.
+func loosened(old, v sessionState) (fields []string) {
+	for field, loose := range map[string]bool{
+		"DispatchReadonly":         old.DispatchReadonly && !v.DispatchReadonly,
+		"EnforceReadonlyRuntime":   old.EnforceReadonlyRuntime != "" && v.EnforceReadonlyRuntime != old.EnforceReadonlyRuntime,
+		"EnforceReadonlyOSSandbox": old.EnforceReadonlyRuntime != "" && !old.EnforceReadonlyOSSandbox && v.EnforceReadonlyOSSandbox,
+		"BoundaryConstraints":      !proto.MergeBoundaryConstraints(old.BoundaryConstraints, v.BoundaryConstraints).Equal(v.BoundaryConstraints),
+		"RemoteAgent":              old.RemoteAgent && !v.RemoteAgent,
+		"Visitor":                  old.Visitor && !v.Visitor,
+		"Guest":                    old.Guest != nil && (v.Guest == nil || len(old.Guest) == 0 && len(v.Guest) > 0),
+		"GuestKind":                old.GuestKind != "" && v.GuestKind == "" || specificGuestKind(old.GuestKind) != "" && specificGuestKind(v.GuestKind) == "",
+	} {
+		if loose {
+			fields = append(fields, field)
+		}
+	}
+	return fields
+}
+
+// combinedRestrictions is what op makes of the record cur and the other one, v.
+func combinedRestrictions(op string, cur, v sessionState) sessionState {
+	cur.DispatchReadonly = cur.DispatchReadonly || v.DispatchReadonly
+	cur.BoundaryConstraints = proto.MergeBoundaryConstraints(cur.BoundaryConstraints, v.BoundaryConstraints)
+	if cur.EnforceReadonlyRuntime == "" {
+		cur.EnforceReadonlyRuntime, cur.EnforceReadonlyOSSandbox = v.EnforceReadonlyRuntime, v.EnforceReadonlyOSSandbox
+	} else if v.EnforceReadonlyRuntime == cur.EnforceReadonlyRuntime {
+		cur.EnforceReadonlyOSSandbox = cur.EnforceReadonlyOSSandbox && v.EnforceReadonlyOSSandbox
+	}
+	cur.RemoteAgent = cur.RemoteAgent || op != "restore" && v.RemoteAgent
+	if op == "adopt" || op == "restore" {
+		return cur // the switch's own visitor and guest marks are not taken
+	}
+	cur.Visitor, cur.GuestKind = cur.Visitor || v.Visitor, cmp.Or(specificGuestKind(cur.GuestKind, v.GuestKind), cur.GuestKind, v.GuestKind)
+	if op == "load" && v.Guest != nil && len(v.Guest) == 0 {
+		cur.Guest, cur.GuestKind = v.Guest, cmp.Or(specificGuestKind(cur.GuestKind), "revoked")
+	} else if cur.Guest == nil {
+		cur.Guest = v.Guest
+	}
+	return cur
 }

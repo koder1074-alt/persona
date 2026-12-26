@@ -739,7 +739,7 @@ func (s *stateFile) stageCodexWaitPromotion(waitID, thread, pane string, manual 
 		next.Pane, next.OrcaTerminal = pane, nil
 		if next, ok := s.preserveLocked(thread, next); ok {
 			s.indexStartAlias(thread, next.LaunchTranscript)
-			s.storeLocked(thread, next)
+			next = s.storeLocked(thread, next)
 			if persist != nil {
 				out = append(out, func() { persist(thread, next) })
 			}
@@ -747,7 +747,7 @@ func (s *stateFile) stageCodexWaitPromotion(waitID, thread, pane string, manual 
 	}
 	if had && old.Pane != "" {
 		old.Pane, old.OrcaTerminal = "", nil
-		s.storeLocked(waitID, old)
+		old = s.storeLocked(waitID, old)
 		if persist != nil {
 			out = append(out, func() { persist(waitID, old) })
 		}

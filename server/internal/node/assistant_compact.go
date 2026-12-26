@@ -277,7 +277,7 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		if st.Origin != execution.Origin || st.OriginKnown != execution.OriginKnown || (!st.Visitor && execution.Visitor) {
 			// Tool selection reads session state during spawn. Record the explicit decision before the process can start.
 			n.state.updateOrCreate(id, sessionState{Launcher: launcher, Cwd: cwd, Visitor: execution.Visitor}, func(v *sessionState) bool {
-				v.Origin, v.OriginKnown, v.Visitor = execution.Origin, execution.OriginKnown, v.Visitor || execution.Visitor
+				v.Origin, v.OriginKnown, v.Visitor = execution.Origin, execution.OriginKnown, execution.Visitor
 				v.Cwd = cmp.Or(v.Cwd, cwd)
 				return true
 			})
