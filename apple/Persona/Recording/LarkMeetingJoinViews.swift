@@ -173,6 +173,11 @@ struct LarkMeetingJoinSheet: View {
             case .needsGrant(let pending, let link, let asking, let opened):
                 grantRow(pending: pending, link: link, asking: asking, opened: opened)
 
+            case .manualGrant(let grant):
+                // Render through the same grant row so its existing buttons carry the manual actions;
+                // `pending` keeps the secondary button slot, and the row switches labels/URLs for manual.
+                grantRow(pending: true, link: grant.consoleURL, asking: false, opened: false, manual: grant)
+
             case .unavailable:
                 Text("Calendar meetings aren't available on this server. Enter a meeting number or link below.")
                     .font(Theme.Font.secondary)
@@ -204,33 +209,58 @@ struct LarkMeetingJoinSheet: View {
         }
     }
 
-    @ViewBuilder private func grantRow(pending: Bool, link: URL?, asking: Bool, opened: Bool) -> some View {
+    @ViewBuilder private func grantRow(pending: Bool, link: URL?, asking: Bool, opened: Bool,
+                                       manual: LarkManualCalendarGrant? = nil) -> some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             HStack(alignment: .top, spacing: Theme.Space.m) {
                 Group {
-                    if pending {
+                    if manual != nil || !pending {
+                        IconTile(Theme.Icon.calendarEvent, tint: Theme.accent)
+                    } else {
                         ProgressView()
                             .scaledFrame(width: Theme.Size.well, height: Theme.Size.well)
-                    } else {
-                        IconTile(Theme.Icon.calendarEvent, tint: Theme.accent)
                     }
                 }
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                    Text(pending
-                         ? String(localized: "Waiting for Feishu authorization…")
-                         : String(localized: "See your Feishu meetings"))
+                    Text(manual != nil
+                         ? String(localized: "Add this callback address in Feishu first [Lark Calendar Grant]")
+                         : (pending
+                            ? String(localized: "Waiting for Feishu authorization…")
+                            : String(localized: "See your Feishu meetings")))
                         .font(Theme.Font.bodyStrong)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(pending
-                         ? String(localized: "Allow calendar access in Feishu. Your meetings will appear here automatically.")
-                         : String(localized: "Allow Persona to read your Feishu calendar so you can pick an upcoming meeting."))
+                    Text(manual != nil
+                         ? String(localized: "Persona can't add the return address automatically. Add the address below under Redirect URLs in Feishu app settings, then continue. [Lark Calendar Grant]")
+                         : (pending
+                            ? String(localized: "Allow calendar access in Feishu. Your meetings will appear here automatically.")
+                            : String(localized: "Allow Persona to read your Feishu calendar so you can pick an upcoming meeting.")))
                         .font(Theme.Font.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let message = manual?.message, !message.isEmpty {
+                        Text(message)
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if let manual, let redirectURI = manual.redirectURI {
+                Text(redirectURI)
+                    .font(Theme.Font.code)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(Theme.Space.s)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.Fill.well, in: RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous))
+                    .accessibilityIdentifier("lark-calendar-manual-redirect")
+                Text("Long-press the address to select and copy it. [Lark Calendar Grant]")
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
             }
 
             if pending {
@@ -239,7 +269,9 @@ struct LarkMeetingJoinSheet: View {
                     // in-app; the device-code page still opens in Safari and the hub polls it.
                     Button {
                         Haptics.tap()
-                        if joinModel.grantUsesBrowser(link) {
+                        if manual != nil {
+                            openURL(link)
+                        } else if joinModel.grantUsesBrowser(link) {
                             Task { await joinModel.openGrantBrowser() }
                         } else {
                             joinModel.markGrantLinkOpened()
@@ -248,36 +280,49 @@ struct LarkMeetingJoinSheet: View {
                     } label: {
                         HStack(spacing: Theme.Space.xs) {
                             ThemedIcon(Theme.Icon.openExternal)
-                            Text(opened
-                                 ? String(localized: "Open Feishu Again")
-                                 : String(localized: "Open Feishu"))
+                            Text(manual != nil
+                                 ? String(localized: "Open Feishu App Settings [Lark Calendar Grant]")
+                                 : (opened
+                                    ? String(localized: "Open Feishu Again")
+                                    : String(localized: "Open Feishu")))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                         }
                         .font(Theme.Font.secondaryStrong)
-                        .foregroundStyle(opened ? Theme.accent : Theme.onSolid)
+                        .foregroundStyle(manual != nil || !opened ? Theme.onSolid : Theme.accent)
                     }
-                    .themedButton(prominent: !opened)
+                    .themedButton(prominent: manual != nil ? false : !opened)
                     .buttonStyle(.borderless)
-                    .accessibilityIdentifier("lark-grant-open")
+                    .accessibilityIdentifier(manual != nil ? "lark-calendar-manual-console" : "lark-grant-open")
                 }
-            } else {
-                Button {
-                    Haptics.tap()
-                    Task { await joinModel.requestCalendarGrant() }
-                } label: {
-                    HStack(spacing: Theme.Space.s) {
-                        Text("Allow [Lark Calendar Grant]").lineLimit(1).minimumScaleFactor(0.8)
-                        if asking { ProgressView() }
-                    }
-                    .font(Theme.Font.secondaryStrong)
-                    .foregroundStyle(Theme.onSolid)
-                }
-                .themedButton(prominent: true)
-                .buttonStyle(.borderless)
-                .disabled(asking)
-                .accessibilityIdentifier("lark-grant-allow")
             }
+
+            Button {
+                Haptics.tap()
+                if manual != nil {
+                    Task { await joinModel.continueManualGrant() }
+                } else {
+                    Task { await joinModel.requestCalendarGrant() }
+                }
+            } label: {
+                HStack(spacing: Theme.Space.s) {
+                    Text(manual != nil
+                         ? (manual?.authorizeURL != nil
+                            ? String(localized: "I've added it, open Feishu [Lark Calendar Grant]")
+                            : String(localized: "Get a New Link [Lark Calendar Grant]"))
+                         : "Allow [Lark Calendar Grant]")
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                    if asking { ProgressView() }
+                }
+                .font(Theme.Font.secondaryStrong)
+                .foregroundStyle(Theme.onSolid)
+            }
+            .themedButton(prominent: true)
+            .buttonStyle(.borderless)
+            .disabled(asking)
+            // The secondary Open button owns the pending state; keep this primary slot hidden there.
+            .hiddenIf(pending && manual == nil)
+            .accessibilityIdentifier(manual != nil ? "lark-calendar-manual-continue" : "lark-grant-allow")
 
             if let error = joinModel.grantError {
                 Label {
@@ -880,6 +925,19 @@ struct LarkMeetingJoinLifecycle: ViewModifier {
                     onOpenRecording(target.id, target.name)
                 }
             }
+    }
+}
+
+private extension View {
+    /// Hides the view without removing its source control from the layout builder; the grant row keeps one
+    /// primary button slot across the pending and manual-grant states.
+    @ViewBuilder
+    func hiddenIf(_ shouldHide: Bool) -> some View {
+        if shouldHide {
+            hidden()
+        } else {
+            self
+        }
     }
 }
 #endif
