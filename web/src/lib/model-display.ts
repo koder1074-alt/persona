@@ -66,6 +66,8 @@ const named = (id: string | undefined) => joined(modelDisplayName(id).toLowerCas
 
 const joined = (s: string, seps: RegExp) => s.split(seps).filter(Boolean).join("-");
 
+const SNAPSHOT_DATE = /-(?:\d{8}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?$/;
+
 function core(id: string): string {
   let s = cutWindow(id)[0];
   s = s.slice(s.lastIndexOf("/") + 1);
@@ -75,7 +77,7 @@ function core(id: string): string {
   const vertex = s.lastIndexOf("@");
   if (vertex > 0) s = s.slice(0, vertex);
   s = s.replace(/-v\d+:\d+$/, "");
-  return s.replace(/-\d{8}(?:-\d{1,2})?$/, (m, offset: number) => (offset > 0 ? "" : m));
+  return s.replace(SNAPSHOT_DATE, (m, offset: number) => (offset > 0 ? "" : m));
 }
 
 function cutWindow(s: string): [string, string] {

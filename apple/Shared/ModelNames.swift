@@ -286,16 +286,26 @@ nonisolated enum ModelNames {
                 let prefix = s[..<lastDash]
                 if let prevDash = prefix.lastIndex(of: "-"), prevDash > prefix.startIndex {
                     let datePart = prefix[prefix.index(after: prevDash)...]
-                    if datePart.count == 8, isASCIIDigits(datePart) {
+                    if isSnapshotDate(datePart) {
                         return String(prefix[..<prevDash])
                     }
                 }
             }
-            if tail.count == 8, isASCIIDigits(tail) {
+            if isSnapshotDate(tail) {
                 return String(s[..<lastDash])
             }
         }
         return s
+    }
+
+    private static func isSnapshotDate<S: StringProtocol>(_ s: S) -> Bool {
+        guard isASCIIDigits(s) else { return false }
+        if s.count == 8 { return true }
+        guard s.count == 6 else { return false }
+        let bytes = Array(s.utf8)
+        let month = Int(bytes[2] - UInt8(ascii: "0")) * 10 + Int(bytes[3] - UInt8(ascii: "0"))
+        let day = Int(bytes[4] - UInt8(ascii: "0")) * 10 + Int(bytes[5] - UInt8(ascii: "0"))
+        return (1...12).contains(month) && (1...31).contains(day)
     }
 
     private static func withoutANSI(_ s: String) -> String {

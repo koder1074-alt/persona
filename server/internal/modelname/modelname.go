@@ -337,8 +337,8 @@ func joined(s, seps string) string {
 }
 
 // core is id without what only says where or how it runs: the window marker, a route ("vendor/model"), a gateway's
-// "latest" tilde, Bedrock's "us.anthropic." and "-v1:0", Vertex's "@date", a trailing date stamp ("-20250929", with a
-// build counter "-20261124-1").
+// "latest" tilde, Bedrock's "us.anthropic." and "-v1:0", Vertex's "@date", a trailing date stamp ("-20250929",
+// "-261118", with an optional build counter "-20261124-1" or "-261124-1").
 func core(s string) string {
 	s, _ = cutWindow(s)
 	if i := strings.LastIndexByte(s, '/'); i >= 0 {
@@ -419,19 +419,34 @@ func cutBedrockVersion(s string) string {
 	return s[:v]
 }
 
-// cutDate drops a trailing "-YYYYMMDD", or "-YYYYMMDD-N" with a one- or two-digit build counter, when something is
-// left before it.
+// cutDate drops a trailing "-YYYYMMDD" or valid "-YYMMDD" (MM in 01..12, DD in 01..31), optionally followed by a
+// one- or two-digit "-N" build counter, when something is left before it.
 func cutDate(s string) string {
 	t := s
 	if i := strings.LastIndexByte(t, '-'); i > 0 && len(t)-i-1 <= 2 && digits(t[i+1:]) {
-		if j := strings.LastIndexByte(t[:i], '-'); j > 0 && i-j-1 == 8 && digits(t[j+1:i]) {
+		if j := strings.LastIndexByte(t[:i], '-'); j > 0 && isSnapshotDate(t[j+1:i]) {
 			return t[:j]
 		}
 	}
-	if i := strings.LastIndexByte(t, '-'); i > 0 && len(t)-i-1 == 8 && digits(t[i+1:]) {
+	if i := strings.LastIndexByte(t, '-'); i > 0 && isSnapshotDate(t[i+1:]) {
 		return t[:i]
 	}
 	return s
+}
+
+func isSnapshotDate(s string) bool {
+	if !digits(s) {
+		return false
+	}
+	if len(s) == 8 {
+		return true
+	}
+	if len(s) != 6 {
+		return false
+	}
+	month := int(s[2]-'0')*10 + int(s[3]-'0')
+	day := int(s[4]-'0')*10 + int(s[5]-'0')
+	return month >= 1 && month <= 12 && day >= 1 && day <= 31
 }
 
 // claude names Claude's ids: "claude-opus-5-5" → "Opus 5.5", "claude-3-5-sonnet" → "Sonnet 3.5", a tier alias

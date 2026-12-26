@@ -17,7 +17,7 @@ object ModelNames {
         RegexOption.IGNORE_CASE,
     )
     private val bedrockVersionRe = Regex("""-v\d+:\d+$""")
-    private val snapshotDateRe = Regex("""-\d{8}(?:-\d{1,2})?$""")
+    private val snapshotDateRe = Regex("""-(?:\d{8}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?$""")
     private val whitespaceRe = Regex("""\s+""")
     private val lowerWordRe = Regex("""^[a-z0-9.]+$""")
     private val sepRe = Regex("""[-_:]+""")

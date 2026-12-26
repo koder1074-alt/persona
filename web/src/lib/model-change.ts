@@ -21,14 +21,15 @@ export interface ModelChange {
 
 /** A model id without what only says where it runs or which snapshot it is, its case kept: a gateway's vendor path
  *  ("vendor/glm-5.1"), Bedrock's region and vendor prefix and version suffix ("us.anthropic.…-v1:0"), Vertex's
- *  "@<date>", a trailing "-YYYYMMDD". A context-size suffix ("[1m]") stays: it names another model to compare with. */
+ *  "@<date>", a trailing "-YYYYMMDD" or valid "-YYMMDD" (with optional "-N" build counter). A context-size suffix
+ *  ("[1m]") stays: it names another model to compare with. */
 export function bareModel(id: string): string {
   let s = id.trim();
   s = s.slice(s.lastIndexOf("/") + 1);
   s = s.replace(/^(?:[a-z]+\.)?anthropic\./i, "");
   s = s.replace(/@[^@]*$/, "");
   s = s.replace(/-v\d+:\d+(?=(?:\[[^\]]*\])?$)/i, ""); // only with the colon: "deepseek-v3" is a model
-  s = s.replace(/-\d{8}(?=(?:\[[^\]]*\])?$)/, "");
+  s = s.replace(/-(?:\d{8}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?(?=(?:\[[^\]]*\])?$)/, (m, offset: number) => (offset > 0 ? "" : m));
   return s || id.trim();
 }
 

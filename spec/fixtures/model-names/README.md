@@ -4,8 +4,11 @@ How every client names a model (#26534): the name a person reads for a model id,
 and whether the model that answered is the one picked.
 
 - `display`: `[id, name, context]`. `name` is the id as people read it, without where it runs (a gateway's route,
-  Bedrock's region and vendor, Vertex's `@date`, a snapshot's date stamp) and without its context-window marker;
-  `context` is what that marker says (`"1M"`), `""` when there is none. Requests always carry the raw id. A name given
+  Bedrock's region and vendor, Vertex's `@date`, a snapshot's 8-digit `-YYYYMMDD` or valid 6-digit `-YYMMDD` date stamp,
+  each with an optional 1–2 digit `-N` build counter) and without its context-window marker;
+  `context` is what that marker says (`"1M"`), `""` when there is none. A 6-digit stamp is stripped only when a non-empty
+  model prefix precedes it and its month (`01`..`12`) and day (`01`..`31`) are valid, so non-date numeric suffixes such
+  as `model-999999` or `model-123456` stay intact. Requests always carry the raw id. A name given
   instead of an id (Claude Code's confirmation, a stored switch: "`seed Lite`", "Opus (1M context)") is read without
   its wrapping, and a name's "(1M context)" is its context.
 - `same`: `[picked, answered, same]`. Whether a reply written by `answered` (what the transcript or gateway reported)

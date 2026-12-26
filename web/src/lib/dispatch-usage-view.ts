@@ -197,16 +197,18 @@ export function sortTasksByNet(tasks: OutcomeTask[]): OutcomeTask[] {
   });
 }
 
+const DISPATCH_SNAPSHOT_DATE = /(?:[-_]?\d{8}|[-_]\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?$/i;
+
 /**
  * Short human-readable model label for dense rows: strip provider/relay prefixes (`relay/model_api/`, `codex/`,
- * `ade/`, `relay/ark/`), a trailing YYYYMMDD date stamp and the trailing `-test` environment tag. The full wire
- * id is retained in the row's `title` tooltip and the detail dialog. Examples:
+ * `ade/`, `relay/ark/`), a trailing YYYYMMDD or valid YYMMDD date stamp and the trailing `-test` environment tag. The
+ * full wire id is retained in the row's `title` tooltip and the detail dialog. Examples:
  * `relay/model_api/seed-serving-dev-test-20261128` → `seed-serving-dev`; `codex/gpt-6.3-astra` → `gpt-6.3-astra`.
  */
 export function shortModelName(model: string): string {
   const last = model.split("/").pop() ?? model;
   return last
-    .replace(/[-_]?\d{8}(?:-\d+)?$/i, "")
+    .replace(DISPATCH_SNAPSHOT_DATE, (m, offset: number) => (offset > 0 ? "" : m))
     .replace(/[-_](?:test|testing)$/i, "")
     .trim() || last;
 }
@@ -268,7 +270,10 @@ function servedMatchesRequest(requested: string, served: string): boolean {
   const b = bareModel(served);
   if (a === b) return true;
   // The hub folds date suffixes and a served provider may carry a variant suffix.
-  const stem = (s: string) => s.replace(/[-_]?\d{8}(-\d+)?$/, "").replace(/[-_]?(latest|preview|experimental)$/, "");
+  const stem = (s: string) =>
+    s
+      .replace(DISPATCH_SNAPSHOT_DATE, (m, offset: number) => (offset > 0 ? "" : m))
+      .replace(/[-_]?(latest|preview|experimental)$/, "");
   return stem(a) === stem(b);
 }
 

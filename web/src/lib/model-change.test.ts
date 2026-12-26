@@ -46,6 +46,16 @@ describe("bareModel", () => {
     ["publishers/anthropic/models/claude-sonnet-4-5@20250929", "claude-sonnet-4-5"],
     ["vendor/GLM-5.1", "GLM-5.1"],
     ["claude-opus-5-5-20260101[1m]", "claude-opus-5-5[1m]"],
+    ["gemini-4-neon-261118", "gemini-4-neon"],
+    ["gemini-4-neon-261118[1m]", "gemini-4-neon[1m]"],
+    ["vendor/seed-lite-261124-1", "seed-lite"],
+    ["vendor/model-alpha-261124-1[1m]", "model-alpha[1m]"],
+    ["model-999999", "model-999999"],
+    ["model-123456", "model-123456"],
+    ["model-260015", "model-260015"],
+    ["model-261301", "model-261301"],
+    ["261118", "261118"],
+    ["-261118", "-261118"],
     ["deepseek-v3", "deepseek-v3"], // a version in the name is the model's, not Bedrock's suffix
     ["gpt-6.1-sol", "gpt-6.1-sol"],
   ])("%s → %s", (id, bare) => expect(bareModel(id)).toBe(bare));

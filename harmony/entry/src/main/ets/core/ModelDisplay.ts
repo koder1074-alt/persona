@@ -16,6 +16,8 @@ export function modelContextSize(raw: string): string {
   return match && match.index > 0 ? (match[1] || match[2]).toUpperCase() : '';
 }
 
+const snapshotDateSuffix = /-(?:\d{8}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?$/;
+
 function core(value: string): string {
   if (!value || (value.startsWith('<') && value.endsWith('>'))) return '';
   let name = value.replace(windowSuffix, '').trim().replace(/\/+$/, '');
@@ -23,7 +25,7 @@ function core(value: string): string {
   const vertex = name.lastIndexOf('@');
   if (vertex > 0) name = name.slice(0, vertex);
   name = name.replace(/-v\d+:\d+$/i, '');
-  return name.replace(/-\d{8}(?:-\d{1,2})?$/, '') || name;
+  return name.replace(snapshotDateSuffix, (m: string, offset: number) => (offset > 0 ? '' : m)) || name;
 }
 
 function upperFirst(value: string): string {

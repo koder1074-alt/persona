@@ -51,6 +51,14 @@ describe("the reply's model label", () => {
     expect(html).not.toContain("text-orange");
   });
 
+  it("names a 6-digit dated snapshot quietly without a false mismatch warning while keeping raw id on hover", () => {
+    const dated = "gemini-4-neon-261118";
+    const html = draw(exchange(1, dated), "gemini-4-neon");
+    expect(html).toContain("Gemini 4 Neon");
+    expect(html).toContain(`title="${dated}"`);
+    expect(html).not.toContain('data-reply-model="off"');
+  });
+
   it("says plainly when the model that answered is not the one picked", () => {
     const model = { answered: ROUTED, picked: "seed-ultrafast[1m]", off: true };
     expect(replyModelText(model)).toBe(t("chat-lines.reply_off", { answered: "Seed Serving Dev Test", picked: "Seed Ultrafast" }));
