@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -404,6 +404,114 @@ test('normal turn completion while DB stays RUNNING persists stale mark across r
   await fx.node.peer.call('session.send', { session_id: SESSION, text: 'Follow-up after restart', restart_worker: true })
   await until('follow-up completed after stale RUNNING', () => fx.runtime.idle() && fx.row()?.last_text === 'Follow-up delivered.', SLOW)
 })
+
+// A turn that settled goes on, and its request ends without another reply in the record: nothing else comes that could
+// settle it. With the short waits of these tests, the record of the reply settles it before the stream has brought the words,
+// and those are what goes on. shipped: with the waits that a real companion has before it settles a turn (seconds after the
+// reply was streamed, ten minutes without it), it settles behind the command, and a tool call goes on.
+async function answeredTurn(t, { late = true, background = false, shipped = false, end = {}, resolve } = {}) {
+  const fx = await setupSession(t, {
+    ...shipped && { runtimeOpts: { quietSettleMs: undefined, bgWaitGraceMs: undefined } },
+    triggerStale: 'none',
+    summaryStatus: 'CASCADE_RUN_STATUS_IDLE',
+    promptPlan: [
+      { exportOnly: true, reply: 'Read it.', lateReplyOn: 'late', moreOn: 'more', holdUntil: 'release', stopReason: 'end_turn', ...end },
+      { export: true, reply: 'And the next.', stopReason: 'end_turn' },
+    ],
+  })
+  const prompts = () => fx.calls().filter((c) => c.method === 'session/prompt')
+  if (resolve) fx.node.resolve = resolve
+  await fx.node.peer.call('session.send', { session_id: SESSION, text: 'Read the file' })
+  await until('the message is with agy', () => prompts().length === 1, SLOW)
+  const at = new Date().toISOString(), step = (type, fields) => ({ type, status: 'DONE', created_at: at, ...fields })
+  appendFileSync(join(fx.brainDir, '.system_generated/logs/transcript_full.jsonl'), [
+    step('USER_INPUT', { content: 'Read the file' }),
+    ...background ? [
+      step('PLANNER_RESPONSE', { content: 'It runs in the background.', tool_calls: [{ name: 'run_command', args: { CommandLine: 'make check' } }] }),
+      step('GENERIC', { status: 'RUNNING', content: `Created At: ${at}\nTool is running as a background task with task id: ${RAW}/task-6\nTask Description: make check` }),
+    ] : [],
+    step('PLANNER_RESPONSE', { content: 'Read it.' }),
+  ].map((s, n) => JSON.stringify({ ...s, step_index: baseRecords.length + n })).join('\n') + '\n')
+  if (shipped) writeFileSync(join(fx.home, 'late'), '')
+  await until('the turn settles', () => fx.row()?.last_text === 'Read it.' && fx.row()?.status !== 'working', SLOW)
+  assert.equal(fx.runtime.idle(), false, 'the request is still open')
+  if (late) {
+    writeFileSync(join(fx.home, shipped ? 'more' : 'late'), '')
+    await until('it looks at work again', () => fx.row()?.status === 'working', SLOW)
+  }
+  return { fx, prompts, release: () => writeFileSync(join(fx.home, 'release'), '') }
+}
+const shown = ({ status, last_text, turn_error, turn_error_kind, turn_error_code, background }) =>
+  ({ status, last_text, turn_error, turn_error_kind, turn_error_code, background: background?.map((task) => task.id) })
+
+for (const background of [false, true]) {
+  test(`the end of the request ends a turn that late words made look at work again${background ? ', and a command goes on in the background' : ''}`, async (t) => {
+    const rows = []
+    for (const late of [false, true]) {
+      await t.test(late ? 'late words' : 'none', async (t) => {
+        const { fx, release } = await answeredTurn(t, { late, background })
+        release()
+        await until('the turn ends with its request', () => fx.runtime.idle() && fx.row()?.status !== 'working', SLOW)
+        rows.push(shown(fx.row()))
+      })
+    }
+    const row = { status: 'done', last_text: 'Read it.', turn_error: undefined, turn_error_kind: undefined, turn_error_code: undefined,
+      background: background ? [`${RAW}/task-6`] : undefined }
+    assert.deepEqual(rows, [row, row])
+  })
+}
+
+test('with the settle waits of a real companion, a turn that settled behind a command and then used a tool ends with its request', async (t) => {
+  const { fx, prompts, release } = await answeredTurn(t, { shipped: true, background: true })
+  assert.equal((await fx.node.peer.call('session.send', { session_id: SESSION, text: 'And the next one' }))?.queued, true)
+  release()
+  await until('the message goes out', () => prompts().length === 2, SLOW)
+  await until('it is answered, and the command goes on', () => fx.row()?.last_text === 'And the next.' && fx.row().background?.length === 1, SLOW)
+})
+
+test('a message that waits for such a turn goes out when the request ends', async (t) => {
+  const { fx, prompts, release } = await answeredTurn(t)
+  assert.equal((await fx.node.peer.call('session.send', { session_id: SESSION, text: 'And the next one' }))?.queued, true)
+  release()
+  await until('it is sent then', () => prompts().length === 2, SLOW)
+  await until('it is answered', () => fx.runtime.idle() && fx.row()?.last_text === 'And the next.', SLOW)
+})
+
+test('a message for another model does not cut off such a turn', async (t) => {
+  const { fx, prompts, release } = await answeredTurn(t)
+  assert.equal((await fx.node.peer.call('session.send', { session_id: SESSION, text: 'And the next one', model: 'test-model' }))?.queued, true)
+  await new Promise((ok) => setTimeout(ok, 400)) // longer than an idle request is left open for it
+  assert.deepEqual([fx.calls().filter((c) => c.method === 'session/cancel').length, prompts().length, fx.row()?.status], [0, 1, 'working'])
+  release()
+  await until('it is answered', () => fx.runtime.idle() && fx.row()?.last_text === 'And the next.', SLOW)
+})
+
+test('what such a turn was refused meanwhile is said to agy when its request ends', async (t) => {
+  const { fx, prompts, release } = await answeredTurn(t, { end: { lateAsk: true },
+    resolve: () => ({ allow: false, message: 'Use the saved report instead.', reason: 'readonly_write', answered_by: 'assistant' }) })
+  await until('the refusal is given', () => fx.calls().some((c) => c.id === 'late-perm'), SLOW)
+  release()
+  await until('it is said', () => prompts().length === 2, SLOW)
+  assert.match(prompts()[1].params.prompt[0].text, /Use the saved report instead\./)
+})
+
+for (const [name, [end, row]] of Object.entries({
+  'fails': [{ endError: 'The model stopped.' }, { status: 'idle', turn_error: 'The model stopped.' }],
+  'is lost with its process': [{ endExit: true }, { status: 'idle', turn_error: 'agy acp exited (1)', turn_error_kind: 'transient' }],
+  'streams an error as its last words': [{ lateText: '⚠ Agent execution terminated due to error.' },
+    { status: 'idle', turn_error: 'Agent execution terminated due to error.', turn_error_kind: 'user' }],
+  'is stopped by agy': [{ stopReason: 'cancelled' }, { status: 'idle' }],
+  'is stopped by the user': [{ stopReason: 'cancelled' }, { status: 'idle' }],
+})) {
+  test(`such a turn is not done when its request ${name}`, async (t) => {
+    const { fx, release } = await answeredTurn(t, { end })
+    if (name.endsWith('user')) await fx.node.peer.call('session.interrupt', { session_id: SESSION })
+    else release()
+    await until('the turn ends', () => fx.runtime.idle() && fx.row()?.status !== 'working', SLOW)
+    const { last_text: words, background, ...rest } = shown(fx.row())
+    assert.deepEqual([words, rest], ['Read it.', { status: undefined, turn_error: undefined, turn_error_kind: undefined, turn_error_code: undefined, ...row }])
+  })
+}
 
 test('dead crashed turn owner immediately unlocks stuck RUNNING on restart while a live child worker stays protected', async (t) => {
   const fx = await setupSession(t, {

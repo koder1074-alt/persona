@@ -44,6 +44,10 @@ export class PromptSession {
   #settle?: (observe: boolean) => void;
   #finish?: () => void;
   #waiting?: () => boolean;
+  /** The last open request of the foreground has ended, and how. Undefined while one is open or was dropped unanswered: agy
+   *  may still work on that. */
+  ended?: Outcome;
+  #dropped = false;
 
   constructor(acp: PromptTransport, sessionId: string) {
     this.acp = acp;
@@ -104,6 +108,10 @@ export class PromptSession {
         pending.delete(request);
         if (this.#observer === request) {
           this.#observer = undefined;
+          // A stop and the loss of the process are the whole session's, whichever request says so.
+          if (!this.#dropped || reply?.stopReason === "cancelled" || failure !== undefined && this.acp.proc !== this.#child) {
+            this.ended = { result: reply, failure };
+          }
           this.wake();
         }
         if (request.detached) return;
@@ -146,7 +154,12 @@ export class PromptSession {
     };
     this.#settle = observe => {
       // Keep one native receipt for the open session. Only this foreground owns the other requests.
-      if (observe) this.#observer ??= [...pending].find(request => request.sent);
+      if (observe) {
+        const sent = [...pending].filter(request => request.sent);
+        this.#observer ??= sent[0];
+        this.#dropped = sent.length !== 1 || sent[0] !== this.#observer;
+        this.ended = undefined;
+      }
       for (const request of pending) {
         request.detached = true;
         if (request !== this.#observer) request.controller.abort();
@@ -181,15 +194,17 @@ export class PromptSession {
     timeoutMs: number;
     expired: (entry: Entry) => void;
   }): Promise<Entry | undefined> {
-    let waiting: Entry | undefined;
+    let waiting: Entry | undefined, settled: boolean | undefined;
     let deadline = 0;
     while (!options.abandoned()) {
-      const entry = head();
-      if (options.ready() && (!this.open || entry && options.compatible(entry))) return entry;
-      if (entry !== waiting) {
+      const entry = head(), ready = options.ready();
+      // The end of its request ends the turn, also one that late words of its reply made look at work again.
+      if (this.open ? ready && entry && options.compatible(entry) : ready || this.ended) return entry;
+      if (entry !== waiting || ready && !settled && !deadline) { // anew once the foreground has settled
         waiting = entry;
         deadline = entry ? performance.now() + options.timeoutMs : 0;
       }
+      settled = ready;
       if (entry && deadline && performance.now() >= deadline) {
         options.expired(entry);
         deadline = 0;

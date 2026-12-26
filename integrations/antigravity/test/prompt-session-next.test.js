@@ -297,3 +297,71 @@ test('bare 404 checks ownership and tool evidence at the ACP write, after the pr
     assert.deepEqual(retries.promptRetries.get('s1').map(m => m.recovery), ['stop'])
   }
 })
+
+test('next returns once the request has ended, whatever the foreground says by then', { timeout: 1_500 }, async () => {
+  for (const queued of [undefined, { id: 'waiting', compatible: true }]) {
+    const { session, close } = await openPromptSession()
+    let returned = false
+    const next = session.next(() => queued, {
+      abandoned: () => false,
+      ready: () => false, // it looks at work again
+      compatible: () => true,
+      timeoutMs: 60_000,
+      expired: () => assert.fail('nothing expired'),
+    }).then((entry) => { returned = true; return entry })
+    session.wake()
+    await new Promise((ok) => setImmediate(ok))
+    assert.equal(returned, false, 'the request is open')
+    close()
+    assert.equal(await next, queued)
+  }
+})
+
+// The first message's request stays open, a second one joins that turn or the next, the record settles it and it goes on.
+for (const [name, { join, answer, first, lost, returns, ended }] of Object.entries({
+  'the second message is still open: agy may work on it': { join: true, first: { stopReason: 'end_turn' }, returns: false },
+  'a second message of the same turn was answered before': { answer: true, first: { stopReason: 'end_turn' }, returns: true, ended: { result: { stopReason: 'end_turn' }, failure: undefined } },
+  'a second message of the same turn is still open': { first: { stopReason: 'end_turn' }, returns: false },
+  'agy stops the whole session': { join: true, first: { stopReason: 'cancelled' }, returns: true, ended: { result: { stopReason: 'cancelled' }, failure: undefined } },
+  'its process is lost': { join: true, lost: true, returns: true, ended: { result: undefined, failure: 'gone' } },
+})) {
+  test(`the first request ends, ${name}`, { timeout: 1_500 }, async () => {
+    const requests = []
+    const acp = { proc: {}, prompt: (_id, _blocks, options) => { options.onSent?.(); return new Promise((resolve, reject) => { requests.push({ resolve, reject }) }) } }
+    const session = new PromptSession(acp, 's1')
+    let steer
+    const run = (continuing) => session.run([{ type: 'text', text: 'hold' }], { cancelled: () => false, continuing, stopSteering: () => {}, drain: () => false,
+      startSteering: (send) => { steer = send } })
+    let running = run(false)
+    if (join) {
+      session.settle()
+      assert.deepEqual(await running, { semantic: true })
+      running = run(true)
+    } else steer([{ type: 'text', text: 'one more' }], { onSent() {} })
+    if (answer) {
+      requests[1].resolve({ stopReason: 'end_turn' })
+      await new Promise((ok) => setImmediate(ok))
+    }
+    session.settle()
+    assert.deepEqual(await running, { semantic: true })
+    let returned = false
+    void session.next(() => undefined, { abandoned: () => false, ready: () => false, compatible: () => true, timeoutMs: 60_000, expired: () => {} })
+      .then(() => { returned = true })
+    if (lost) { acp.proc = undefined; requests[0].reject('gone') } else requests[0].resolve(first)
+    await new Promise((ok) => setImmediate(ok))
+    assert.deepEqual([returned, session.ended], [returns, ended])
+  })
+}
+
+test('a message waits anew for an idle request once the foreground has settled', { timeout: 1_500 }, async () => {
+  const { session, close } = await openPromptSession()
+  let ready = false, abandoned = false
+  const expired = [], first = { id: 'incompatible' }
+  const next = session.next(() => first, {
+    abandoned: () => abandoned, ready: () => ready, compatible: () => false, timeoutMs: 20,
+    expired: () => { expired.push(ready); if (ready) abandoned = true; else setImmediate(() => { ready = true; session.wake() }) },
+  })
+  assert.equal(await next, undefined)
+  assert.deepEqual(expired, [false, true])
+  close()
+})

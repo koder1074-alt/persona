@@ -512,10 +512,29 @@ input.on('line', (line) => {
     else if (plan.holdUntil) {
       // a reply that runs until the test lets it end (or cancels it)
       heldPrompt = finish
+      let late = plan.lateReplyOn, more = plan.moreOn
       const wait = () => {
         if (heldPrompt !== finish) return
+        if (late && existsSync(`${directory}/${late}`)) { // the stream brings the reply after the record
+          late = undefined
+          update({ sessionUpdate: 'agent_message_chunk', content: { text: plan.lateText ?? plan.reply } })
+          if (plan.lateAsk) {
+            pendingPermission = { permId: 'late-perm', promptId: null, sessionId }
+            send({ id: 'late-perm', method: 'session/request_permission', params: {
+              sessionId, toolCall: { toolCallId: 'late-tool', name: 'run_command', rawInput: { CommandLine: 'echo late' } },
+              options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
+            } })
+          }
+        }
+        if (more && existsSync(`${directory}/${more}`)) { // it goes on after its reply
+          more = undefined
+          update({ sessionUpdate: 'tool_call', toolCallId: 'one-more', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } })
+          update({ sessionUpdate: 'tool_call_update', toolCallId: 'one-more', status: 'completed' })
+        }
         if (existsSync(`${directory}/${plan.holdUntil}`)) {
           heldPrompt = undefined
+          if (plan.endExit) process.exit(1)
+          if (plan.endError) return send({ id: req.id, error: { code: -32000, message: plan.endError } })
           finish()
           return
         }
