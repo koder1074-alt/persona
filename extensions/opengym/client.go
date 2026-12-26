@@ -212,8 +212,13 @@ func redirectError(err error) error {
 
 func newClient(getenv func(string) (string, bool)) *http.Client {
 	return &http.Client{
-		Timeout:   requestTimeout,
-		Transport: &http.Transport{Proxy: proxyFor(getenv), ResponseHeaderTimeout: requestTimeout, MaxIdleConnsPerHost: 2},
+		Timeout: requestTimeout,
+		Transport: &http.Transport{
+			Proxy:                 proxyFor(getenv),
+			ResponseHeaderTimeout: requestTimeout,
+			TLSHandshakeTimeout:   10 * time.Second,
+			MaxIdleConnsPerHost:   2,
+		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return redirectError(openGymRedirectCheck(req, via))
 		},

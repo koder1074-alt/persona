@@ -9,6 +9,15 @@ import (
 	"testing"
 )
 
+func TestTLSGuardBaselinePathConstant(t *testing.T) {
+	if TLSBaselineFilename != "insecure_tls_baseline.json" {
+		t.Fatalf("filename = %q", TLSBaselineFilename)
+	}
+	if want := "tools/httpguard/insecure_tls_baseline.json"; TLSGuardBaselinePath != want {
+		t.Fatalf("path = %q, want %q", TLSGuardBaselinePath, want)
+	}
+}
+
 // TestExtensionsNoNewInsecureTLS scans the real extensions/ tree and enforces
 // the shrink-only baseline. Set UPDATE_TLSGUARD_BASELINE=1 to regenerate the
 // baseline; new files and raised counts are refused.
@@ -53,7 +62,7 @@ func TestExtensionsNoNewInsecureTLS(t *testing.T) {
 		checked, len(findings), len(CountByFile(findings)))
 
 	// If a git base ref already carries the baseline, verify it only shrank.
-	if prev, ok := loadTLSBaselineAtBase(t, repoRoot); ok {
+	if prev, ok := loadTLSGuardBaselineAtBase(t, repoRoot); ok {
 		for _, problem := range EvaluateBaselineDelta(prev.Files, baseline.Files) {
 			t.Error(problem)
 		}
@@ -64,13 +73,14 @@ func TestExtensionsNoNewInsecureTLS(t *testing.T) {
 	}
 }
 
-func loadTLSBaselineAtBase(t *testing.T, repoRoot string) (Baseline, bool) {
+func loadTLSGuardBaselineAtBase(t *testing.T, repoRoot string) (Baseline, bool) {
 	t.Helper()
 	baseRef := strings.TrimSpace(os.Getenv("CI_BASE_SHA"))
 	if baseRef == "" {
 		return Baseline{}, false
 	}
-	cmd := exec.Command("git", "-C", repoRoot, "show", baseRef+":tools/httpguard/"+TLSBaselineFilename)
+	// Use the full repository-relative path constant for `git show`.
+	cmd := exec.Command("git", "-C", repoRoot, "show", baseRef+":"+TLSGuardBaselinePath)
 	out, err := cmd.Output()
 	if err != nil {
 		// Baseline did not exist at baseRef (the PR introducing the ratchet).
@@ -86,7 +96,7 @@ func loadTLSBaselineAtBase(t *testing.T, repoRoot string) (Baseline, bool) {
 	return b, true
 }
 
-func TestPlantedInsecureTLSConfig(t *testing.T) {
+func TestTLSGuardPlantedInsecureConfig(t *testing.T) {
 	cases := []struct {
 		name      string
 		src       string
@@ -168,6 +178,18 @@ func f() {
 			wantText:  "cfg.InsecureSkipVerify = true",
 		},
 		{
+			name: "parameter pointer field assignment",
+			src: `package p
+import "crypto/tls"
+func f(cfg *tls.Config) {
+	cfg.InsecureSkipVerify = true
+}
+`,
+			wantCount: 1,
+			wantKinds: []FindingKind{KindTLSInsecureSkipVerify},
+			wantText:  "cfg.InsecureSkipVerify = true",
+		},
+		{
 			name: "declared pointer variable field assignment",
 			src: `package p
 import "crypto/tls"
@@ -195,18 +217,6 @@ func f() {
 			wantText:  "cfg.InsecureSkipVerify = true",
 		},
 		{
-			name: "parameter pointer field assignment",
-			src: `package p
-import "crypto/tls"
-func f(cfg *tls.Config) {
-	cfg.InsecureSkipVerify = true
-}
-`,
-			wantCount: 1,
-			wantKinds: []FindingKind{KindTLSInsecureSkipVerify},
-			wantText:  "cfg.InsecureSkipVerify = true",
-		},
-		{
 			name: "named result field assignment",
 			src: `package p
 import "crypto/tls"
@@ -218,6 +228,37 @@ func f() (cfg *tls.Config) {
 			wantCount: 1,
 			wantKinds: []FindingKind{KindTLSInsecureSkipVerify},
 			wantText:  "cfg.InsecureSkipVerify = true",
+		},
+		{
+			name: "transport TLSClientConfig selector chain assignment",
+			src: `package p
+import (
+	"crypto/tls"
+	"net/http"
+)
+func f(tr *http.Transport) {
+	tr.TLSClientConfig.InsecureSkipVerify = true
+}
+var _ = tls.VersionTLS12
+`,
+			wantCount: 1,
+			wantKinds: []FindingKind{KindTLSInsecureSkipVerify},
+			wantText:  "tr.TLSClientConfig.InsecureSkipVerify = true",
+		},
+		{
+			name: "transport whole TLSClientConfig literal assignment",
+			src: `package p
+import (
+	"crypto/tls"
+	"net/http"
+)
+func f(tr *http.Transport) {
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+}
+`,
+			wantCount: 1,
+			wantKinds: []FindingKind{KindTLSInsecureSkipVerify},
+			wantText:  "InsecureSkipVerify: true",
 		},
 		{
 			name: "min version TLS10 literal",
@@ -244,6 +285,18 @@ func f() {
 			wantText:  "MaxVersion",
 		},
 		{
+			name: "ssl30 literal name",
+			src: `package p
+import "crypto/tls"
+func f() {
+	_ = &tls.Config{MinVersion: tls.VersionSSL30}
+}
+`,
+			wantCount: 1,
+			wantKinds: []FindingKind{KindTLSWeakVersion},
+			wantText:  "VersionSSL30",
+		},
+		{
 			name: "aliased weak version constant",
 			src: `package p
 import ctls "crypto/tls"
@@ -254,6 +307,18 @@ func f() {
 			wantCount: 1,
 			wantKinds: []FindingKind{KindTLSWeakVersion},
 			wantText:  "VersionTLS10",
+		},
+		{
+			name: "numeric SSL30 literal",
+			src: `package p
+import "crypto/tls"
+func f() {
+	_ = &tls.Config{MinVersion: 0x0300}
+}
+`,
+			wantCount: 1,
+			wantKinds: []FindingKind{KindTLSWeakVersion},
+			wantText:  "0x0300",
 		},
 		{
 			name: "numeric TLS10 literal",
@@ -336,7 +401,7 @@ func f() {
 	}
 }
 
-func TestPlantedSafeTLSConfig(t *testing.T) {
+func TestTLSGuardSafeConfigs(t *testing.T) {
 	cases := []struct {
 		name string
 		src  string
@@ -395,6 +460,67 @@ func f(cfg *tls.Config) {
 `,
 		},
 		{
+			name: "VerifyPeerCertificate in literal pins peer",
+			src: `package p
+import (
+	"crypto/tls"
+	"crypto/x509"
+)
+func f() {
+	_ = &tls.Config{
+		InsecureSkipVerify: true,
+		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error { return nil },
+	}
+}
+`,
+		},
+		{
+			name: "VerifyConnection in literal pins peer",
+			src: `package p
+import "crypto/tls"
+func f() {
+	_ = &tls.Config{
+		InsecureSkipVerify: true,
+		VerifyConnection: func(tls.ConnectionState) error { return nil },
+	}
+}
+`,
+		},
+		{
+			name: "callback assigned unconditionally in same block",
+			src: `package p
+import "crypto/tls"
+func f(pin func(...interface{}) error) {
+	cfg := &tls.Config{}
+	cfg.InsecureSkipVerify = true
+	cfg.VerifyPeerCertificate = pin
+}
+`,
+		},
+		{
+			name: "literal then unconditional callback assignment",
+			src: `package p
+import "crypto/tls"
+func f(pin func(...interface{}) error) {
+	cfg := &tls.Config{InsecureSkipVerify: true}
+	cfg.VerifyPeerCertificate = pin
+}
+`,
+		},
+		{
+			name: "transport TLSClientConfig callback assignment",
+			src: `package p
+import (
+	"crypto/tls"
+	"net/http"
+)
+func f(tr *http.Transport, pin func(...interface{}) error) {
+	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	tr.TLSClientConfig.VerifyPeerCertificate = pin
+}
+`,
+		},
+		{
 			name: "custom struct with same field",
 			src: `package p
 import "crypto/tls"
@@ -419,6 +545,20 @@ func g() {
 `,
 		},
 		{
+			name: "unrelated package selector",
+			src: `package p
+import "crypto/tls"
+type other struct{}
+func (other) Config() struct{ InsecureSkipVerify bool } {
+	return struct{ InsecureSkipVerify bool }{}
+}
+func f(o other) {
+	o.Config().InsecureSkipVerify = true
+	_ = &tls.Config{MaxVersion: tls.VersionTLS13}
+}
+`,
+		},
+		{
 			name: "variable reassigned away from tls.Config",
 			src: `package p
 import "crypto/tls"
@@ -431,25 +571,31 @@ func f() {
 `,
 		},
 		{
+			name: "package selector shadowing import",
+			src: `package p
+import "crypto/tls"
+func f() {
+	tls := 1
+	_ = tls.Config{InsecureSkipVerify: true}
+}
+`,
+		},
+		{
+			name: "dot import Config shadowed by local",
+			src: `package p
+import . "crypto/tls"
+func f() {
+	Config := 1
+	_ = Config{InsecureSkipVerify: true}
+}
+`,
+		},
+		{
 			name: "comments and strings only",
 			src: `package p
 import "crypto/tls"
 // tls.Config{InsecureSkipVerify: true} is forbidden.
 const doc = "tls.Config{InsecureSkipVerify: true}"
-`,
-		},
-		{
-			name: "unrelated package selector",
-			src: `package p
-import "crypto/tls"
-type other struct{}
-func (other) Config() struct{ InsecureSkipVerify bool } {
-	return struct{ InsecureSkipVerify bool }{}
-}
-func f(o other) {
-	o.Config().InsecureSkipVerify = true
-	_ = &tls.Config{MaxVersion: tls.VersionTLS13}
-}
 `,
 		},
 	}
@@ -467,7 +613,216 @@ func f(o other) {
 	}
 }
 
-func TestTLSFunctionStateIsolation(t *testing.T) {
+func TestTLSGuardHalfBranchCallbackStillDetected(t *testing.T) {
+	src := `package p
+import "crypto/tls"
+func f(enabled bool, pin func(...interface{}) error) {
+	cfg := &tls.Config{}
+	cfg.InsecureSkipVerify = true
+	if enabled {
+		cfg.VerifyPeerCertificate = pin
+	}
+}
+`
+	findings, err := ScanTLSFile("extensions/planted/half.go", []byte(src))
+	if err != nil {
+		t.Fatalf("ScanTLSFile: %v", err)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("expected exactly 1 finding for half-branch callback, got %v", findings)
+	}
+}
+
+func TestTLSGuardBlockControlFlow(t *testing.T) {
+	cases := []struct {
+		name      string
+		src       string
+		wantCount int
+	}{
+		{
+			name: "unrelated block between insecure set and callback stays clean",
+			src: `package p
+import "crypto/tls"
+func f(debug bool, fn func(...interface{}) error) {
+	cfg := &tls.Config{InsecureSkipVerify: true}
+	if debug {
+		_ = 1
+	}
+	cfg.VerifyPeerCertificate = fn
+}
+`,
+			wantCount: 0,
+		},
+		{
+			name: "early return without callback is reported",
+			src: `package p
+import "crypto/tls"
+func f(fast bool, fn func(...interface{}) error) *tls.Config {
+	cfg := &tls.Config{InsecureSkipVerify: true}
+	if fast {
+		return cfg
+	}
+	cfg.VerifyPeerCertificate = fn
+	return cfg
+}
+`,
+			wantCount: 1,
+		},
+		{
+			name: "callback cleared inside a branch is propagated",
+			src: `package p
+import "crypto/tls"
+func f(drop bool, fn func(...interface{}) error) {
+	cfg := &tls.Config{InsecureSkipVerify: true, VerifyPeerCertificate: fn}
+	if drop {
+		cfg.VerifyPeerCertificate = nil
+	}
+}
+`,
+			wantCount: 1,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			findings, err := ScanTLSFile("extensions/planted/flow.go", []byte(tc.src))
+			if err != nil {
+				t.Fatalf("ScanTLSFile: %v", err)
+			}
+			if len(findings) != tc.wantCount {
+				t.Fatalf("want %d finding(s), got %v", tc.wantCount, findings)
+			}
+		})
+	}
+}
+
+func TestTLSGuardNonIdentifierChainKeysDoNotCollide(t *testing.T) {
+	src := `package p
+import (
+	"crypto/tls"
+	"net/http"
+)
+func getA() *http.Transport { return nil }
+func getB() *http.Transport { return nil }
+func f(fn func(...interface{}) error) {
+	getA().TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+	getB().TLSClientConfig.VerifyPeerCertificate = fn
+}
+`
+	findings, err := ScanTLSFile("extensions/planted/chain.go", []byte(src))
+	if err != nil {
+		t.Fatalf("ScanTLSFile: %v", err)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("want exactly the getA literal finding, got %v", findings)
+	}
+	if !strings.Contains(findings[0].Detail, "InsecureSkipVerify: true") {
+		t.Fatalf("unexpected finding: %v", findings[0])
+	}
+}
+
+func TestTLSGuardLoopHeaderScopeDoesNotLeak(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "for init shadows outer non-TLS variable only inside loop",
+			src: `package p
+import "crypto/tls"
+type fake struct{ InsecureSkipVerify bool }
+func f() {
+	var cfg fake
+	for cfg := (&tls.Config{}); false; {
+		_ = cfg
+	}
+	cfg.InsecureSkipVerify = true
+}
+`,
+		},
+		{
+			name: "range variables do not leak into outer scope",
+			src: `package p
+import "crypto/tls"
+type fake struct{ InsecureSkipVerify bool }
+func f() {
+	var cfg fake
+	for _, cfg := range []int{1} {
+		_ = cfg
+	}
+	cfg.InsecureSkipVerify = true
+}
+`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			findings, err := ScanTLSFile("extensions/planted/loop.go", []byte(tc.src))
+			if err != nil {
+				t.Fatalf("ScanTLSFile: %v", err)
+			}
+			if len(findings) != 0 {
+				t.Fatalf("expected 0 findings after loop scope closed, got %v", findings)
+			}
+		})
+	}
+}
+
+func TestTLSGuardCallbackClearedWithNilDetected(t *testing.T) {
+	src := `package p
+import "crypto/tls"
+func f(pin func(...interface{}) error) {
+	cfg := &tls.Config{InsecureSkipVerify: true, VerifyPeerCertificate: pin}
+	cfg.VerifyPeerCertificate = nil
+}
+`
+	findings, err := ScanTLSFile("extensions/planted/cleared.go", []byte(src))
+	if err != nil {
+		t.Fatalf("ScanTLSFile: %v", err)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("expected 1 finding after callback cleared, got %v", findings)
+	}
+}
+
+func TestTLSGuardReassignmentResetsCallback(t *testing.T) {
+	// A fresh Config must not inherit the previous verification callback.
+	src := `package p
+import "crypto/tls"
+func f(pin func(...interface{}) error) {
+	cfg := &tls.Config{InsecureSkipVerify: true, VerifyPeerCertificate: pin}
+	cfg = &tls.Config{}
+	cfg.InsecureSkipVerify = true
+}
+`
+	findings, err := ScanTLSFile("extensions/planted/reassign.go", []byte(src))
+	if err != nil {
+		t.Fatalf("ScanTLSFile: %v", err)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("expected exactly 1 finding after reassignment, got %v", findings)
+	}
+	if findings[0].Line != 6 {
+		t.Fatalf("finding line = %d, want the post-reassignment assignment line 6: %v", findings[0].Line, findings)
+	}
+
+	// Replacing an already-unsafe config flushes the old risk before reset.
+	unsafeThenClean := `package p
+import "crypto/tls"
+func f() {
+	cfg := &tls.Config{InsecureSkipVerify: true}
+	cfg = &tls.Config{}
+}
+`
+	findings, err = ScanTLSFile("extensions/planted/reassign2.go", []byte(unsafeThenClean))
+	if err != nil {
+		t.Fatalf("ScanTLSFile: %v", err)
+	}
+	if len(findings) != 1 {
+		t.Fatalf("expected the old risk flushed once, got %v", findings)
+	}
+}
+
+func TestTLSGuardFunctionStateIsolation(t *testing.T) {
 	src := `package p
 import "crypto/tls"
 
@@ -515,7 +870,7 @@ func outerWithClosure() {
 	}
 }
 
-func TestTLSSkipsTestFilesAndTestData(t *testing.T) {
+func TestTLSGuardSkipsTestFilesAndTestData(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "extensions", "demo")
 	testdata := filepath.Join(dir, "testdata")
@@ -551,7 +906,7 @@ var cfg = &tls.Config{InsecureSkipVerify: true}
 	}
 }
 
-func TestTLSBaselineRatchet(t *testing.T) {
+func TestTLSGuardBaselineRatchet(t *testing.T) {
 	baseline := map[string]int{
 		"extensions/a/client.go": 1,
 		"extensions/b/site.go":   2,
