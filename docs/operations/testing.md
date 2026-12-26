@@ -1688,7 +1688,9 @@ The separate history gate needs curl, awk, the complete Git history and the stab
 `HISTORY`. It builds each tag, checks the release rows and legacy ledgers, tests the official installer and
 compares each upgraded schema to a fresh one. It refuses binary overrides and skipped Go tests.
 Run both commands for [Bridge Stable acceptance](hub-update.md#bridge-stable-release-readiness-checklist).
-Choose a short, executable `TMPDIR` with room for the binaries, snapshots and databases.
+Choose a short, executable `TMPDIR` with room for the binaries, snapshots and databases. Before building, the drill
+refuses a folder that would push a Persona socket path over Linux's 107-byte limit, and prints the path and its length.
+A herdr installed on the computer is hidden from the sandbox, so the Node runs without a terminal host.
 
 The scenarios verify ordinary upgrade and rollback without controlled backups, empty-database startup using the
 same target schema as a `1→4` cutover, controlled cutover and redacted `hub_update` events, automatic rollback
