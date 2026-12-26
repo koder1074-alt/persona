@@ -152,3 +152,68 @@ func TestSourceKeyGroupsIPv6ByPrefix(t *testing.T) {
 		t.Fatalf("mapped ipv4 source key = %q", got)
 	}
 }
+
+func TestStateLimiterBackwardClockNonPositiveRateAndDuplicateKeys(t *testing.T) {
+	var l StateLimiter
+	base := time.Unix(1700000000, 0)
+	rate := NewRate(60, 5) // 1/s, burst 5
+
+	if _, ok := l.Take(base, NewRateKey("a", rate)); !ok {
+		t.Fatal("initial take unexpectedly denied")
+	}
+	// A 60-second backward clock step must not drive bucket credits negative.
+	steppedBack := base.Add(-60 * time.Second)
+	for i := range 4 {
+		if retry, ok := l.Take(steppedBack, NewRateKey("a", rate)); !ok {
+			t.Fatalf("burst take %d after backward clock step denied (retry=%v)", i, retry)
+		}
+	}
+	if retry, ok := l.Take(steppedBack, NewRateKey("a", rate)); ok || retry != time.Second {
+		t.Fatalf("exhausted bucket after backward step: ok=%v retry=%v, want false and 1s", ok, retry)
+	}
+	if _, ok := l.Take(steppedBack.Add(time.Second), NewRateKey("a", rate)); !ok {
+		t.Fatal("bucket did not refill 1s after backward clock step")
+	}
+
+	// Non-positive refill rate must never overflow retry duration to negative.
+	var zeroRate StateLimiter
+	if retry, ok := zeroRate.Take(base, NewRateKey("z", NewRate(0, 0))); ok || retry <= 0 {
+		t.Fatalf("zero-rate take = (retry=%v, ok=%v), want positive retry and false", retry, ok)
+	}
+
+	// Duplicate keys in a single Take call must both consume credit atomically.
+	var dup StateLimiter
+	burst1 := NewRate(60, 1)
+	if _, ok := dup.Take(base, NewRateKey("same", burst1), NewRateKey("same", burst1)); ok {
+		t.Fatal("duplicate key with burst=1 succeeded on two spends in one Take")
+	}
+	if _, ok := dup.Take(base, NewRateKey("same", burst1)); !ok {
+		t.Fatal("failed duplicate-key Take mutated the bucket")
+	}
+}
+
+func TestLimiterReleaseCallbacksAreIdempotent(t *testing.T) {
+	var ingress Ingress
+	limits := NewIngressLimits(60, 60)
+	now := time.Unix(1700000000, 0)
+	rel, ok := ingress.Enter("203.0.113.10:1234", "tok", true, limits, now)
+	if !ok {
+		t.Fatal("ingress Enter denied")
+	}
+	rel()
+	rel()
+	if ingress.active != 0 {
+		t.Fatalf("ingress.active after duplicate release = %d, want 0", ingress.active)
+	}
+
+	var state StateLimiter
+	srel, ok := state.Enter()
+	if !ok {
+		t.Fatal("state Enter denied")
+	}
+	srel()
+	srel()
+	if state.active != 0 {
+		t.Fatalf("state.active after duplicate release = %d, want 0", state.active)
+	}
+}
