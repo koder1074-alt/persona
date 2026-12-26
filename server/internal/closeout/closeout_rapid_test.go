@@ -1173,16 +1173,25 @@ func TestRapidDeliveryBlockFencesAndExplicitlyNA(t *testing.T) {
 				t.Fatalf("DeliveryBlock leaked fenced closeout: got %q", got)
 			}
 		case 2:
-			// Stray prose closeout line followed by a 4-space/tab indented example must never leak the example.
-			ind := rapid.SampledFrom([]string{"    ", "\t"}).Draw(t, "example_indent")
+			// Stray prose closeout line or standalone indented (4-column tab-stop) example must never leak.
+			ind := rapid.SampledFrom([]string{"    ", "\t", " \t", "  \t", "   \t"}).Draw(t, "example_indent")
+			fenced := rapid.Bool().Draw(t, "example_fenced")
 			stray := rapid.SampledFrom([]string{
+				"",
 				`<closeout bad="1"> prose`,
 				`<closeout status="done"> prose`,
 			}).Draw(t, "stray")
 			indentedExample := ind + strings.ReplaceAll(realBlock, "\n", "\n"+ind)
-			text := strings.ReplaceAll(stray+"\n\n"+indentedExample, "\n", eol)
+			if fenced {
+				indentedExample = ind + fence + "xml\n" + indentedExample + "\n" + ind + fence
+			}
+			body := indentedExample
+			if stray != "" {
+				body = stray + "\n\n" + indentedExample
+			}
+			text := strings.ReplaceAll(body, "\n", eol)
 			if got := DeliveryBlock(text); got != "" {
-				t.Fatalf("DeliveryBlock leaked indented example after %q: got %q", stray, got)
+				t.Fatalf("DeliveryBlock leaked indented example (ind=%q fenced=%v stray=%q): got %q", ind, fenced, stray, got)
 			}
 		case 3:
 			// ExplicitlyNA must accept trimmed n/a pairs and reject missing, duplicate, non-n/a, or invalid attrs.

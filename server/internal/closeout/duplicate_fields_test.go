@@ -100,6 +100,36 @@ func TestDeliveryBlockCommonMarkFencesAndIndentedExamples(t *testing.T) {
 			text: "```go test``` ok\r\n\r\n<closeout status=\"done\" merged=\"yes\" deployed=\"yes\">\r\ndid: Fixed the bug.\r\n</closeout>\r\n<oai-mem-citation>meta</oai-mem-citation>\r\n",
 			want: realBlock,
 		},
+		{
+			name: "mixed 1-space-then-tab indented unclosed fenced closeout example is ignored",
+			text: "Example:\n\n \t```xml\n \t<closeout status=\"done\" merged=\"yes\" deployed=\"yes\">\n \tdid: example\n \t</closeout>",
+			want: "",
+		},
+		{
+			name: "mixed 1-space-then-tab indented fenced closeout example is ignored",
+			text: "Example:\n\n \t```\n \t<closeout status=\"done\" merged=\"yes\" deployed=\"yes\">\n \tdid: example\n \t</closeout>\n \t```",
+			want: "",
+		},
+		{
+			name: "mixed 2-spaces-then-tab indented bare closeout example is ignored",
+			text: "Example:\n\n  \t<closeout status=\"done\" merged=\"yes\" deployed=\"yes\">\n  \tdid: example\n  \t</closeout>",
+			want: "",
+		},
+		{
+			name: "mixed 3-spaces-then-tab indented bare example after real closeout preserves real closeout",
+			text: realBlock + "\n\n   \t<closeout status=\"blocked\">\n   \twaiting: fake\n   \t</closeout>",
+			want: realBlock,
+		},
+		{
+			name: "mixed 3-spaces-then-tab indented fenced example before real closeout does not hide real block",
+			text: "Example:\n\n   \t```xml\n   \t<closeout status=\"blocked\">\n   \twaiting: fake\n   \t</closeout>\n   \t```\n\n" + realBlock,
+			want: realBlock,
+		},
+		{
+			name: "mixed space-tab indented body line inside real closeout is preserved",
+			text: "Summary.\n\n<closeout status=\"done\" merged=\"yes\" deployed=\"yes\">\n  \tdid: Fixed the bug.\n</closeout>",
+			want: realBlock,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := DeliveryBlock(tc.text); got != tc.want {

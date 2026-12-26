@@ -36,7 +36,7 @@ func DeliveryBlock(text string) string {
 			fenceChar, fenceLen = ch, n
 			continue
 		}
-		indented := strings.HasPrefix(rawLine, "    ") || strings.HasPrefix(rawLine, "\t")
+		indented := isIndentedCodeLine(rawLine)
 		if strings.HasPrefix(trimmed, ">") || indented && (!inCloseout || strings.HasPrefix(trimmed, "<closeout")) {
 			if indented && strings.HasPrefix(trimmed, "<closeout") {
 				inCloseout = false
@@ -90,4 +90,24 @@ func startsCloseoutOpen(trimmed string) bool {
 	}
 	_, ok := parseCloseoutAttrs(attrs)
 	return ok
+}
+
+// isIndentedCodeLine reports whether rawLine has at least 4 columns of leading
+// indentation under CommonMark's 4-column tab stops (e.g. "    ", "\t", " \t", "  \t", "   \t").
+func isIndentedCodeLine(rawLine string) bool {
+	col := 0
+	for i := 0; i < len(rawLine); i++ {
+		switch rawLine[i] {
+		case ' ':
+			col++
+		case '\t':
+			col += 4 - col%4
+		default:
+			return false
+		}
+		if col >= 4 {
+			return true
+		}
+	}
+	return false
 }
