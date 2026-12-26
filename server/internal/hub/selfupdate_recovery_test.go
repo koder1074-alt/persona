@@ -18,7 +18,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram/upgradetest"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
@@ -491,7 +493,8 @@ func TestInstallGoesBackWhenAControlledSwitchCannotStart(t *testing.T) {
 				m.HubPreflight = json.RawMessage(`{"format":1,"hub_from_generation":1}`)
 			}), "release")
 			u := h.upd
-			releaseAdmissionDatabases(t, h, db.ManagerMigrationTrack()) // a controlled switch needs the Manager in a database of its own
+			releaseAdmissionDatabases(t, h, db.MigrationTrack{})
+			upgradetest.OwnManager(t, os.Getenv(dbtest.Env), h.cfg.dir) // a controlled switch needs the Manager in a database of its own
 			r, err := u.check(t.Context())
 			requireNoError(t, err)
 			t.Cleanup(func() { os.Chmod(u.dir, 0o700) })

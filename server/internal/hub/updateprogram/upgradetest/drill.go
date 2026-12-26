@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
+	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/operations/backup"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/update"
@@ -75,6 +76,17 @@ func Database(t *testing.T, base string, set db.Sets, options ...db.OpenOption) 
 		t.Fatal(err)
 	}
 	return dsn, identity
+}
+
+// OwnManager creates a Manager database at the published layout and records it as the Manager's own in the installation
+// at dir. It returns the database's URL.
+func OwnManager(t *testing.T, base, dir string) string {
+	t.Helper()
+	url, _ := Database(t, base, db.ManagerSet)
+	if err := managerconf.WriteOwnDatabase(dir, managerconf.OwnDatabase{URL: url, Container: "fixture", Moved: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	return url
 }
 
 func ReadManifest(t *testing.T, root string) (drillManifest, string) {
