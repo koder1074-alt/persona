@@ -386,3 +386,243 @@ func TestControllerUnhydratedFailClosedAutoHealAndSameRevExpiryFilter(t *testing
 		t.Fatal("List(includeAll=false) with full result must mark controller hydrated")
 	}
 }
+
+type fallbackStopLossStore struct {
+	mu       sync.Mutex
+	failSnap bool
+	rev      int64
+	items    map[proto.StopLossDirectiveID]proto.StopLossDirective
+}
+
+func (f *fallbackStopLossStore) ActivateStopLossDirective(_ context.Context, req proto.StopLossDirective, _ int64) (proto.StopLossDirective, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rev++
+	req.Revision = f.rev
+	req.State = proto.StopLossStateActive
+	if f.items == nil {
+		f.items = map[proto.StopLossDirectiveID]proto.StopLossDirective{}
+	}
+	f.items[req.ID] = req
+	return req, nil
+}
+
+func (f *fallbackStopLossStore) ClearStopLossDirective(_ context.Context, id proto.StopLossDirectiveID, clearedBy string) (proto.StopLossDirective, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cur, ok := f.items[id]
+	if !ok {
+		return proto.StopLossDirective{}, false, nil
+	}
+	f.rev++
+	cur.Revision = f.rev
+	cur.State = proto.StopLossStateCleared
+	cur.ClearedBy = clearedBy
+	f.items[id] = cur
+	return cur, true, nil
+}
+
+func (f *fallbackStopLossStore) activeLocked() []proto.StopLossDirective {
+	var out []proto.StopLossDirective
+	for _, d := range f.items {
+		if d.State == proto.StopLossStateActive {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func (f *fallbackStopLossStore) ActiveStopLossSnapshot(_ context.Context) (proto.StopLossSnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failSnap {
+		return proto.StopLossSnapshot{}, errors.New("db snapshot unavailable")
+	}
+	return proto.StopLossSnapshot{Revision: f.rev, Directives: f.activeLocked()}, nil
+}
+
+func (f *fallbackStopLossStore) ListStopLossDirectives(_ context.Context, _ bool, _ int) ([]proto.StopLossDirective, int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failSnap {
+		return nil, 0, errors.New("db list unavailable")
+	}
+	return f.activeLocked(), f.rev, nil
+}
+
+func (f *fallbackStopLossStore) ExpireStopLossDirectives(_ context.Context) (int64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failSnap {
+		return 0, errors.New("db expire unavailable")
+	}
+	return 0, nil
+}
+
+func TestControllerFallbackSnapshotReplacedBySameRevisionAuthoritativeRead(t *testing.T) {
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	t.Run("unhydrated Activate fallback healed by same-revision Hydrate", func(t *testing.T) {
+		st := &fallbackStopLossStore{
+			failSnap: true,
+			rev:      5,
+			items: map[proto.StopLossDirectiveID]proto.StopLossDirective{
+				"sl-existing": {
+					ID: "sl-existing", Scope: proto.StopLossScopeMachine, Target: "box-preexisting",
+					Action: proto.StopLossActionCancel, State: proto.StopLossStateActive, Revision: 5,
+				},
+			},
+		}
+		ctrl := NewController(st, WithClock(func() time.Time { return now }))
+
+		// Activate persists sl-new at rev 6, but ActiveStopLossSnapshot fails -> partial fallback.
+		created, fallbackSnap, err := ctrl.Activate(t.Context(), proto.StopLossDirective{
+			ID: "sl-new", Scope: proto.StopLossScopeMachine, Target: "box-new", Action: proto.StopLossActionDrain,
+		}, 0)
+		if err != nil || created.Revision != 6 || fallbackSnap.Revision != 6 {
+			t.Fatalf("Activate fallback: created=%+v snap=%+v err=%v", created, fallbackSnap, err)
+		}
+		if ctrl.IsHydrated() {
+			t.Fatal("unhydrated controller must stay unhydrated after fallback Activate")
+		}
+
+		// A stale Hydrate (rev 5 < fallback rev 6) must neither regress fallback nor falsely mark hydrated.
+		st.mu.Lock()
+		st.failSnap = false
+		st.rev = 5
+		st.mu.Unlock()
+		if _, err := ctrl.Hydrate(t.Context()); err != nil {
+			t.Fatalf("stale Hydrate: %v", err)
+		}
+		if ctrl.IsHydrated() {
+			t.Fatal("stale Hydrate rejected against non-authoritative fallback must not mark controller hydrated")
+		}
+
+		// Store recovers: Hydrate returns authoritative rev 6 containing both sl-existing and sl-new.
+		st.mu.Lock()
+		st.rev = 6
+		st.mu.Unlock()
+		snap, err := ctrl.Hydrate(t.Context())
+		if err != nil {
+			t.Fatalf("Hydrate after recovery: %v", err)
+		}
+		if !ctrl.IsHydrated() {
+			t.Fatal("authoritative same-revision Hydrate must mark controller hydrated")
+		}
+		if len(snap.Directives) != 2 {
+			t.Fatalf("Hydrate same-rev Directives = %+v, want both sl-existing and sl-new", snap.Directives)
+		}
+		if _, cancel := ctrl.ShouldCancelActive(NewTarget().WithMachine("box-preexisting")); !cancel {
+			t.Fatal("pre-existing directive was lost after same-revision Hydrate")
+		}
+		if err := ctrl.CheckNewStart(NewTarget().WithMachine("box-new")); !IsBlocked(err) {
+			t.Fatalf("new directive should stay enforced, got %v", err)
+		}
+	})
+
+	t.Run("hydrated Activate fallback auto-heals on Expire without failing closed", func(t *testing.T) {
+		st := &fallbackStopLossStore{
+			rev: 4,
+			items: map[proto.StopLossDirectiveID]proto.StopLossDirective{
+				"sl-init": {
+					ID: "sl-init", Scope: proto.StopLossScopeMachine, Target: "box-init",
+					Action: proto.StopLossActionDrain, State: proto.StopLossStateActive, Revision: 4,
+				},
+			},
+		}
+		ctrl := NewController(st, WithClock(func() time.Time { return now }))
+		if _, err := ctrl.Hydrate(t.Context()); err != nil {
+			t.Fatalf("initial Hydrate: %v", err)
+		}
+
+		// Peer activates sl-peer at rev 5 while this controller only knows rev 4.
+		st.mu.Lock()
+		st.rev = 5
+		st.items["sl-peer"] = proto.StopLossDirective{
+			ID: "sl-peer", Scope: proto.StopLossScopeMachine, Target: "box-peer",
+			Action: proto.StopLossActionCancel, State: proto.StopLossStateActive, Revision: 5,
+		}
+		st.failSnap = true
+		st.mu.Unlock()
+
+		// Local Activate hits snapshot read error at rev 6.
+		if _, _, err := ctrl.Activate(t.Context(), proto.StopLossDirective{
+			ID: "sl-local", Scope: proto.StopLossScopeMachine, Target: "box-local", Action: proto.StopLossActionDrain,
+		}, 0); err != nil {
+			t.Fatalf("Activate: %v", err)
+		}
+		// Already-hydrated controller must NOT falsely fail closed on unrelated targets.
+		if !ctrl.IsHydrated() {
+			t.Fatal("already-hydrated controller must remain hydrated during snapshot read blip")
+		}
+		if err := ctrl.CheckNewStart(NewTarget().WithMachine("box-unrelated")); err != nil {
+			t.Fatalf("unrelated machine blocked after fallback Activate: %v", err)
+		}
+
+		// Store recovers: Expire (with n == 0) must re-hydrate non-authoritative cache and restore sl-peer.
+		st.mu.Lock()
+		st.failSnap = false
+		st.mu.Unlock()
+		if _, snap, err := ctrl.Expire(t.Context()); err != nil || len(snap.Directives) != 3 {
+			t.Fatalf("Expire auto-heal: snap=%+v err=%v, want 3 directives", snap, err)
+		}
+		if _, cancel := ctrl.ShouldCancelActive(NewTarget().WithMachine("box-peer")); !cancel {
+			t.Fatal("peer directive sl-peer not restored after Expire auto-heal")
+		}
+	})
+
+	t.Run("Clear fallback healed by same-revision Hydrate and rejects older revision", func(t *testing.T) {
+		st := &fallbackStopLossStore{
+			rev: 4,
+			items: map[proto.StopLossDirectiveID]proto.StopLossDirective{
+				"sl-drop": {
+					ID: "sl-drop", Scope: proto.StopLossScopeMachine, Target: "box-drop",
+					Action: proto.StopLossActionDrain, State: proto.StopLossStateActive, Revision: 4,
+				},
+			},
+		}
+		ctrl := NewController(st, WithClock(func() time.Time { return now }))
+		if _, err := ctrl.Hydrate(t.Context()); err != nil {
+			t.Fatalf("initial Hydrate: %v", err)
+		}
+
+		// Peer adds sl-peer at rev 5, then local Clear clears sl-drop at rev 6 while snapshot read fails.
+		st.mu.Lock()
+		st.rev = 5
+		st.items["sl-peer"] = proto.StopLossDirective{
+			ID: "sl-peer", Scope: proto.StopLossScopeMachine, Target: "box-peer",
+			Action: proto.StopLossActionCancel, State: proto.StopLossStateActive, Revision: 5,
+		}
+		st.failSnap = true
+		st.mu.Unlock()
+
+		if _, _, found, err := ctrl.Clear(t.Context(), "sl-drop", "operator"); err != nil || !found {
+			t.Fatalf("Clear fallback: found=%v err=%v", found, err)
+		}
+
+		// Strictly older authoritative snapshot (rev 5 < rev 6) must still be rejected.
+		st.mu.Lock()
+		st.failSnap = false
+		st.rev = 5
+		st.mu.Unlock()
+		olderOut, err := ctrl.Hydrate(t.Context())
+		if err != nil {
+			t.Fatalf("stale-rev Hydrate: %v", err)
+		}
+		if olderOut.Revision != 6 || len(olderOut.Directives) != 0 {
+			t.Fatalf("older authoritative snapshot regressed fallback: %+v", olderOut)
+		}
+
+		// Authoritative rev 6 snapshot restores sl-peer while keeping sl-drop cleared.
+		st.mu.Lock()
+		st.rev = 6
+		st.mu.Unlock()
+		healed, err := ctrl.Hydrate(t.Context())
+		if err != nil {
+			t.Fatalf("Hydrate after Clear fallback: %v", err)
+		}
+		if healed.Revision != 6 || len(healed.Directives) != 1 || healed.Directives[0].ID != "sl-peer" {
+			t.Fatalf("healed snapshot = %+v, want [sl-peer] at rev 6", healed)
+		}
+	})
+}
