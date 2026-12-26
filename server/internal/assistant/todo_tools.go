@@ -160,6 +160,7 @@ func (s *Service) toolTodoListFor(ctx context.Context, self string, args json.Ra
 		return "No to-dos match.", nil
 	}
 	var b strings.Builder
+	lifecycle := askround.OpenLifecycle(ctx, s)
 	fmt.Fprintf(&b, "%d to-do(s), times in %s:\n", len(list), loc)
 	for i, t := range list {
 		if i == a.Limit {
@@ -167,7 +168,7 @@ func (s *Service) toolTodoListFor(ctx context.Context, self string, args json.Ra
 			break
 		}
 		b.WriteString("- " + todoLine(t, now, loc) + "\n")
-		b.WriteString(askround.TodoListLifecycleNote(t.ID, string(t.LifecycleState)))
+		b.WriteString(askround.TodoListLifecycleNote(t.ID, lifecycle[t.ID].State()))
 		if n := oneLine(t.Notes); n != "" {
 			b.WriteString("  notes: " + clip(n, 160) + "\n")
 		}
@@ -209,7 +210,8 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 	fmt.Fprintf(&b, "created %s, updated %s\n", t.CreatedAt.In(loc).Format(toolTimeLayout), t.UpdatedAt.In(loc).Format(toolTimeLayout))
 	if isAskTodo(t.ID) {
 		a, ok := s.askTodoOf(ctx, t.ID)
-		b.WriteString(askround.AskTodoGetText(a, ok, string(t.LifecycleState), t.ExpiresAt, loc, toolTimeLayout))
+		b.WriteString(askround.AskTodoGetText(a, ok, askround.OpenLifecycle(ctx, s)[t.ID], loc, toolTimeLayout))
+		b.WriteString(a.CheckNote(machine, self, isOutwardReader(ctx)))
 	}
 	if t.Audience != "" {
 		fmt.Fprintf(&b, "audience: %s\n", t.Audience)
@@ -613,6 +615,8 @@ func (s *Service) toolTodoCreate(ctx context.Context, machine, self string, args
 func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		ID                  string             `json:"id"`
+		AskValid            json.RawMessage    `json:"ask_valid"`
+		AskUnknown          json.RawMessage    `json:"ask_unknown"`
 		Title               json.RawMessage    `json:"title"`
 		Notes               json.RawMessage    `json:"notes"`
 		Due                 json.RawMessage    `json:"due"`
@@ -723,7 +727,8 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 	}
 	e.PartOf, e.After = links.PartOf, links.After
 	changed = changed || !pieces.empty()
-	if !changed && !a.TransferSupervision && a.OutwardReply == nil {
+	checking := a.AskValid != nil || a.AskUnknown != nil
+	if !checking && !changed && !a.TransferSupervision && a.OutwardReply == nil {
 		return "", errors.New(tododir.NotSaved(tododir.UnknownArgs(args, a)) + "nothing to change: give title, notes, due, remind, priority, project, audience, direction_id, conversation_id, waiting_kind, waiting_on, part_of, after, transfer_supervision or outward_reply")
 	}
 	if err := taskapp.ValidateWaitingEdit(t.WaitingKind, t.WaitingOn, e); err != nil {
@@ -745,6 +750,14 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 	}
 	if ok, outcome, err := s.confirmOutbound(ctx, machine, self, "todo_update", "", t.Title, args); err != nil || !ok {
 		return todoNotAllowed(outcome, err)
+	}
+	if checking {
+		if expected != nil || isOutwardReader(ctx) {
+			return "", errors.New("only a direct check from the asking conversation is allowed")
+		}
+		s.todos.writing.Lock()
+		defer s.todos.writing.Unlock()
+		return askround.RecordCheck(ctx, s, &s.askTodos, machine, self, t.ID, args, now, s.snapshotStale)
 	}
 	if e.Priority != nil && t.OwnerRequested && tododir.PriorityDemoted(*e.Priority) && s.verifiedOwnerRequestTurn(ctx, machine, self) {
 		override := true

@@ -101,11 +101,7 @@ func snapshotFailedStartsWithConfig(failed []Todo, all []listedTodo, now time.Ti
 // snapshot lines; a pruned ask record is listed as an ordinary to-do but closing it needs confirmation.
 func (s *Service) askedInSnapshot(ctx context.Context) map[string]bool {
 	lines, _ := s.snapshotAskedLines(ctx, 0, false)
-	out := make(map[string]bool, len(lines))
-	for _, a := range lines {
-		out[a.TodoID] = true
-	}
-	return out
+	return livesnapshot.AskedIDs(lines)
 }
 
 // snapshotTasks are the open todos plus recent conversation tasks that have ended, the highest-priority first: all of

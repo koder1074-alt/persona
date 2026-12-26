@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,9 +11,13 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/testkit"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The asking conversation's side of #18759, end to end through the exported Service API: an expired ask_user becomes a
@@ -391,6 +396,91 @@ func TestAskTodoVisibleInTodoListAndTodoGetForAsker(t *testing.T) {
 	for _, want := range []string{"ask conversation: c1x1x1", "ask source:"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("todo_get ask metadata missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestAskTodoSourceCheckIsPrivateAndLeavesOwnerControl(t *testing.T) {
+	e := newAskerEnv(t)
+	id := e.askTodoOf(askDeadlineArgs)
+	call := func(session, name, field string, wantErr bool) string {
+		t.Helper()
+		r := e.s.Tool(context.Background(), assistant.ToolCall{Name: name, MachineID: "server", SessionID: session, Arguments: json.RawMessage(`{"id":"` + id + `"` + field + `}`)})
+		if r.IsError != wantErr || len(r.Content) == 0 {
+			t.Fatalf("%s %s: %+v", name, field, r)
+		}
+		return r.Content[0].Text
+	}
+	call("m1", "todo_update", `,"ask_valid":"not mine"`, true)
+	for _, bad := range []string{`,"ask_valid":" "`, `,"ask_unknown":null`, `,"ask_valid":"yes","ask_unknown":"no"`, `,"ask_valid":"yes","notes":"overwrite"`} {
+		call("c1x1x1", "todo_update", bad, true)
+	}
+	call("c1x1x1", "todo_update", `,"ask_unknown":"source unavailable"`, false)
+	if got := call("c1x1x1", "todo_get", "", false); !strings.Contains(got, `unknown, "source unavailable"`) {
+		t.Fatalf("missing unknown outcome: %s", got)
+	}
+	call("c1x1x1", "todo_update", `,"ask_valid":"review remains open"`, false)
+	if got := call("c1x1x1", "todo_get", "", false); !strings.Contains(got, `valid, "review remains open"`) || !strings.Contains(got, "owner confirmation required") {
+		t.Fatalf("lost result or approval: %s", got)
+	}
+	if got := call("m1", "todo_get", "", false); strings.Contains(got, "review remains open") {
+		t.Fatal("check basis leaked to another conversation")
+	}
+	if !e.todoOpen(id) || len(e.hub.told("c1x1x1")) != 0 {
+		t.Fatal("recording a check settled or relayed the question")
+	}
+}
+
+// A manager upgrade can start with a full backlog and a recent lifecycle
+// sweep on every row, but without a single source assessment.
+func TestAskTodoBacklogFromBeforeUpgrade(t *testing.T) {
+	e := newAskerDBEnv(t)
+	st := e.st.(*repositorystore.Store)
+	now := time.Now().UTC()
+	var book []askround.AskTodo
+	for i := range 11 {
+		id := fmt.Sprintf("todo_ask_%012x", i+1)
+		at := now.Add(-time.Duration(129-i*8) * time.Hour)
+		question := fmt.Sprintf("Review release %d?", i+1)
+		if err := st.CreateTodo(t.Context(), db.TodoRow{ID: id, Title: question, CreatedAt: at, UpdatedAt: at, LifecycleState: db.ItemLifecycleNeedsRecheck, LastReviewedAt: &now}); err != nil {
+			t.Fatal(err)
+		}
+		book = append(book, askround.AskTodo{TodoID: wireids.TodoID(id), MachineID: "server", SessionID: "c1x1x1", AskedAt: at, Questions: []string{question}, CardSource: "decision_outward", Protected: true})
+	}
+	if err := st.PutSetting(t.Context(), askround.Key, book); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for turn := 0; turn < 3; turn++ {
+		body := e.snapshot("c1x1x1")
+		_, checks, ok := strings.Cut(body, "Recheck your questions this turn:")
+		if !ok {
+			t.Fatalf("turn %d lost its checks: %s", turn, body)
+		}
+		ids, _, _ := strings.Cut(checks, ".")
+		for _, id := range strings.Fields(ids) {
+			if seen[id] {
+				t.Fatalf("repeated checked question: %s", id)
+			}
+			seen[id] = true
+			args, _ := json.Marshal(map[string]string{"id": id, "ask_unknown": "source currently unavailable"})
+			res := e.s.Tool(t.Context(), assistant.ToolCall{Name: "todo_update", MachineID: "server", SessionID: "c1x1x1", Arguments: args})
+			if res.IsError {
+				t.Fatalf("record check: %+v", res)
+			}
+		}
+		e = e.again()
+	}
+	if len(seen) != len(book) {
+		t.Fatalf("checked only %d of %d questions", len(seen), len(book))
+	}
+	if body := e.snapshot("c1x1x1"); strings.Contains(body, "Recheck your questions this turn:") {
+		t.Fatalf("recorded checks did not survive restart: %s", body)
+	}
+	for id := range seen {
+		row, err := st.GetTodo(t.Context(), id)
+		if err != nil || row.DoneAt != nil || row.LifecycleState != db.ItemLifecycleNeedsRecheck {
+			t.Fatalf("source assessment changed lifecycle: %+v, %v", row, err)
 		}
 	}
 }

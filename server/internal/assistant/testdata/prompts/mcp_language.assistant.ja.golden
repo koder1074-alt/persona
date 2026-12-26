@@ -5654,7 +5654,7 @@
   },
   {
     "name": "todo_update",
-    "description": "Set supplied fields; \"\" clears text fields (clearing waiting_kind clears waiting_on); [] clears after. Use todo_complete/reopen. outward_reply records only (HTTPS source, permalink, text, RFC3339; promise overrides; due_at 24h).\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Edit fields (\"\" clears, waiting_kind clears waiting_on; [] clears after). outward_reply: log HTTPS reply, RFC3339, 24h unless promised. Own asks: only id + ask_valid/ask_unknown evidence.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -5662,6 +5662,12 @@
       ],
       "properties": {
         "id": {
+          "type": "string"
+        },
+        "ask_valid": {
+          "type": "string"
+        },
+        "ask_unknown": {
           "type": "string"
         },
         "title": {
@@ -5712,8 +5718,7 @@
           "maxLength": 500
         },
         "part_of": {
-          "type": "string",
-          "description": "Parent ID."
+          "type": "string"
         },
         "after": {
           "type": "array",

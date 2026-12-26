@@ -4,6 +4,9 @@ import (
 	"slices"
 )
 
+// AskRecheckSlots limits how many source checks an asking turn requests.
+const AskRecheckSlots = 4
+
 // SelectSnapshotAsked bounds the ask_user question lines a snapshot shows: the oldest NeedsRecheck
 // questions first (up to four) so an old ask cannot fall out of the asker's view merely because newer
 // ones hid it, then the newest asks up to max. It returns the chosen lines sorted oldest-first and the
@@ -16,7 +19,7 @@ func SelectSnapshotAsked(all []SnapshotAsked, max int) ([]SnapshotAsked, int) {
 		return lines, total
 	}
 	picked := make([]bool, len(lines))
-	oldestSlots := min(4, max)
+	oldestSlots := min(AskRecheckSlots, max)
 	for i := 0; i < len(lines) && oldestSlots > 0; i++ {
 		if lines[i].NeedsRecheck {
 			picked[i], oldestSlots = true, oldestSlots-1
@@ -40,4 +43,16 @@ func SelectSnapshotAsked(all []SnapshotAsked, max int) ([]SnapshotAsked, int) {
 		}
 	}
 	return out, total
+}
+
+// AskChecks keeps the selected IDs actionable even when the snapshot budget
+// folds the questions into a count. Other askers' rows never become requests.
+func (s Snapshot) AskChecks() []string {
+	var ids []string
+	for _, a := range s.Asked {
+		if a.Mine && a.NeedsRecheck {
+			ids = append(ids, a.TodoID)
+		}
+	}
+	return ids
 }

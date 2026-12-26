@@ -245,6 +245,7 @@ type contextState struct {
 	turnRecall          memrecall.TurnRecallLedger
 	standing            memoryapp.Pins
 	phone               livesnapshot.PhoneActivity
+	asked               livesnapshot.AskRotation
 	profiles            sync.Map // session id → the prompt profile notePromptProfile last logged for it
 	// usage: the merged usage accounts read with snap (usageKnown: there is a fleet to ask), turned into the model
 	// allowance line at each message's own time (livesnapshot/quota.go), so its countdowns are never as old as the read.
@@ -337,8 +338,7 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 	loc := zoneOf(cfg.Timezone)
 	out.Now = time.Now().In(loc)
 	out.Language = answerLanguage(s.hello(ctx).Locale)
-	out.Asked, out.AskedTotal = prompts.SelectSnapshotAsked(out.Asked, askSnapshotMax)
-	out.Asked = livesnapshot.MarkAskedBy(out.Asked, machine, self)
+	cs.asked.Select(&out, machine, self, askSnapshotMax)
 	recentConv := cmp.Or(self, scope)
 	if recentConv == "" && (main || mainKnown) {
 		recentConv = cfg.Main
@@ -497,7 +497,8 @@ func (s *Service) takeSnapshot(done chan struct{}) {
 	snap.OpenTodosLoaded = snap.OpenTodos != nil
 	snap.Approvals = s.snapshotApprovals(ctx, web)
 	snap.Unaccepted, snap.UnacceptedTotal = s.snapshotUnaccepted(ctx, loc)
-	snap.Asked, snap.AskedTotal = s.snapshotAskedWithTotal(ctx)
+	snap.Asked, snap.AskedTotal = s.snapshotAskedLines(ctx, 0, true)
+	s.live.asked.Retain(snap.Asked)
 	snap.FollowingEnabled = s.inboxConfig(ctx).Agent.Enabled && s.inboxReady(ctx) == nil
 	if snap.FollowingEnabled {
 		snap.Following, snap.FollowingTotal = s.snapshotFollowing(ctx, loc)

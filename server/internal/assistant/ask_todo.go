@@ -350,30 +350,14 @@ func (s *Service) userWroteSince(ctx context.Context, machine, session string, a
 	return s.fleet.engagement[[2]string{machine, session}].LastUserMsgAt.After(at)
 }
 
-// snapshotAsked are the open to-dos that came from questions, for the live snapshot, the oldest first.
-func (s *Service) snapshotAsked(ctx context.Context) []prompts.SnapshotAsked {
-	lines, _ := s.snapshotAskedLines(ctx, askSnapshotMax, true)
-	return lines
-}
-
-// snapshotAskedWithTotal is every open ask question and its total, for the shared snapshot cache; each
-// viewer applies privacy filtering before selecting bounded slots so hidden askers cannot hide others.
-func (s *Service) snapshotAskedWithTotal(ctx context.Context) ([]prompts.SnapshotAsked, int) {
-	return s.snapshotAskedLines(ctx, 0, true)
-}
-
 // snapshotAskedLines returns up to max snapshot lines (0: every eligible open question) and the total.
-func (s *Service) snapshotAskedLines(ctx context.Context, max int, withUserSince bool) ([]prompts.SnapshotAsked, int) {
+func (s *Service) snapshotAskedLines(ctx context.Context, max int, withChecks bool) ([]prompts.SnapshotAsked, int) {
 	now := time.Now()
 	return askround.SnapshotAskTodoBook(ctx, s, &s.askTodos, s.location(ctx), now, max,
-		func(id string) bool { t, ok := s.todoNow(id); return ok && t.DoneAt == nil },
+		func(id string) bool { t, ok := s.todoNow(id); return ok && t.DoneAt == nil && t.CancelledAt == nil },
 		func(a askTodo) bool {
-			return withUserSince && s.userWroteSince(ctx, string(a.MachineID), string(a.SessionID), a.AskedAt)
-		},
-		func(a askTodo) bool {
-			t, ok := s.todoNow(string(a.TodoID))
-			return ok && askround.SnapshotNeedsRecheck(string(t.LifecycleState), a.AskedAt, now)
-		})
+			return withChecks && s.userWroteSince(ctx, string(a.MachineID), string(a.SessionID), a.AskedAt)
+		}, withChecks)
 }
 
 // askerCloseHost is the asking conversation's own close's Host (#18759): the Service's book, to-do and relay calls,
