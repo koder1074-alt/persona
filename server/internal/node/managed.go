@@ -444,9 +444,7 @@ func agentExecutableOnDisk(bin string) string {
 		filepath.Join(home, ".volta", "bin", bin),
 	)
 	for _, dir := range nvmVersionsDirs(home) {
-		paths, _ := filepath.Glob(filepath.Join(dir, "*", "bin", bin))
-		slices.Reverse(paths)
-		candidates = append(candidates, paths...)
+		candidates = append(candidates, nvmBinPaths(dir, bin)...)
 	}
 	for _, np := range commonNodePaths() {
 		candidates = append(candidates, filepath.Join(filepath.Dir(np), bin))
