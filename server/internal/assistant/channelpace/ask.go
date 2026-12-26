@@ -115,7 +115,10 @@ func AnswerAsk(ctx context.Context, b AskBook, binding Binding, m channel.Messag
 	var a *channel.Ask
 	for _, x := range b.Asks() {
 		switch away := !x.AwayAt.IsZero(); {
-		case x.Channel != id || (x.Later || away) && !channel.ReadsAsAnswer(x, text):
+		case x.Channel != id:
+		case x.Refused != "" && !away && !channel.ReadsAsAnswer(x, text):
+			a = nil // an ordinary message: the owner saw this card last, so the words are for no question from before it
+		case (x.Later || away) && !channel.ReadsAsAnswer(x, text):
 		case away && len(m.Images)+len(m.Files) > 0:
 			a = nil // the conversation gets it, with what it carries: it was not meant for an earlier question either
 		default:
