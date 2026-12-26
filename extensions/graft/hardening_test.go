@@ -126,6 +126,52 @@ func TestCommentDraftPreservationAndBounds(t *testing.T) {
 	}}); err == nil {
 		t.Fatal("confirm-comment accepted empty DraftID")
 	}
+
+	// DraftID length is bounded to 64 so "ui-comment:" + DraftID (<= 75 bytes) stays within store's 128-byte limit.
+	if _, err := readState(&ext.UIRequest{UIParams: wire.UIParams{
+		State: ext.EncodeState(pageState{Mode: "review-comment", Owner: "acme", Repo: "app", PRID: 28348, DraftID: strings.Repeat("d", 65), Body: "too long draft id"}),
+	}}); err == nil {
+		t.Fatal("readState accepted 65-char DraftID")
+	}
+	draft64 := strings.Repeat("d", 64)
+	if _, err := readState(&ext.UIRequest{UIParams: wire.UIParams{
+		State: ext.EncodeState(pageState{Mode: "review-comment", Owner: "acme", Repo: "app", PRID: 28348, DraftID: draft64, Body: "boundary draft id"}),
+	}}); err != nil {
+		t.Fatalf("readState rejected 64-char DraftID: %v", err)
+	}
+	if _, err := a.action(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{
+		Locale: "en", UIVersion: 6, Action: "confirm-comment",
+		State: ext.EncodeState(pageState{Mode: "review-comment", Owner: "acme", Repo: "app", PRID: 28348, DraftID: draft64, Body: "boundary draft id"}),
+	}}); err != nil {
+		t.Fatalf("confirm-comment rejected 64-char DraftID: %v", err)
+	}
+	storeDir := strings.TrimSuffix(a.receipts.path, "/write-receipts.json")
+	reloaded, err := openWriteStore(storeDir)
+	if err != nil {
+		t.Fatalf("openWriteStore failed after 64-char DraftID commit: %v", err)
+	}
+	if _, ok := reloaded.entries["ui-comment:"+draft64]; !ok {
+		t.Fatalf("reloaded store missing ui-comment:<64-char> entry")
+	}
+
+	// writeStore.commit enforces the same 1..128 byte request_id bound as openWriteStore without writing.
+	emptyStoreDir := t.TempDir()
+	emptyStore, err := openWriteStore(emptyStoreDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, badID := range []string{"", strings.Repeat("r", 129)} {
+		called := false
+		if _, err := emptyStore.commit(badID, "k", func() (string, error) {
+			called = true
+			return "ok", nil
+		}); err == nil || called {
+			t.Fatalf("commit(%d) succeeded or invoked fn: err=%v called=%v", len(badID), err, called)
+		}
+		if _, err := os.Stat(emptyStore.path); !os.IsNotExist(err) {
+			t.Fatalf("commit(%d) must not create receipt file, stat err=%v", len(badID), err)
+		}
+	}
 }
 
 func TestReceiptLedgerBoundedUnder256MaxLengthComments(t *testing.T) {

@@ -55,7 +55,18 @@ func openWriteStore(dir string) (*writeStore, error) {
 	return s, nil
 }
 
+func isDefinitiveRejection(err error) bool {
+	return errors.Is(err, errReadOnly) ||
+		errors.Is(err, errForbidden) ||
+		errors.Is(err, errToken) ||
+		errors.Is(err, errNotFound) ||
+		errors.Is(err, errRejected)
+}
+
 func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, error) {
+	if len(id) == 0 || len(id) > 128 {
+		return "", errors.New("invalid request_id")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if old, ok := s.entries[id]; ok {
@@ -77,9 +88,13 @@ func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, 
 	}
 	text, err := fn()
 	if err != nil {
-		if errors.Is(err, errReadOnly) || errors.Is(err, errForbidden) || errors.Is(err, errToken) {
+		if isDefinitiveRejection(err) {
+			prev := s.entries[id]
 			delete(s.entries, id)
-			_ = s.write()
+			if werr := s.write(); werr != nil {
+				s.entries[id] = prev
+				return "", fmt.Errorf("Graft rejected the operation (%w), and receipt cleanup failed: %v", err, werr)
+			}
 			return "", err
 		}
 		return "", fmt.Errorf("Graft change outcome is unknown; inspect it before retrying: %w", err)

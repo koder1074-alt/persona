@@ -73,7 +73,29 @@ func newFakeGraft(t *testing.T) *fakeGraft {
 					"base_ref":      "main",
 					"mergeable":     "clean",
 					"delivery_gate": map[string]any{"kind": "ready"},
-					"author":        "alice",
+					"merge_proof": map[string]any{
+						"base_oid":       "10ea288e1f710f71a2443e6a73a206fffcacfceb",
+						"head_oid":       "da43225cda0f8d7493f8e25007be525dedc3438d",
+						"merge_tree_oid": "ceaf469863ff10745979911844df22a426498e33",
+						"policy_hash":    "b756b9e2f764770a",
+					},
+					"author": "alice",
+				},
+				{
+					"number":        "28349",
+					"canonical_url": "https://github.com/nwverse/persona/pull/28349",
+					"title":         "fix(sync): resolve overlapping lock order",
+					"state":         "open",
+					"head_ref":      "fix/sync-lock",
+					"base_ref":      "main",
+					"mergeable":     "conflict",
+					"delivery_gate": map[string]any{"kind": "blocked", "reason": "merge conflict"},
+					"merge_proof": map[string]any{
+						"base_oid":    "10ea288e1f710f71a2443e6a73a206fffcacfceb",
+						"head_oid":    "ab12cd34ef5678901234567890abcdef12345678",
+						"policy_hash": "b756b9e2f764770a",
+					},
+					"author": "bob",
 				},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/persona/repos/acme/app/pulls/28348":
@@ -174,7 +196,14 @@ func TestReadToolsAndStatus(t *testing.T) {
 		args string
 		want []string
 	}{
-		{"graft_prs", `{"owner":"acme","repo":"app"}`, []string{"PR #28348", "mergeable: clean", "gate: ready"}},
+		{"graft_prs", `{"owner":"acme","repo":"app"}`, []string{
+			"PR #28348",
+			"mergeable: clean",
+			"gate: ready",
+			"Merge proof: base=10ea288e1f71 head=da43225cda0f merge_tree=ceaf469863ff policy=b756b9e2f764770a",
+			"PR #28349",
+			"Merge proof: base=10ea288e1f71 head=ab12cd34ef56 policy=b756b9e2f764770a",
+		}},
 		{"graft_pr", `{"owner":"acme","repo":"app","number":28348}`, []string{"Merge proof: base=10ea288e1f71", "merge_tree=ceaf469863ff", "Blast modules:", "Looks clean.", "https://github.com/nwverse/persona/pull/28348"}},
 		{"graft_radar", `{"owner":"acme","repo":"app"}`, []string{"Conflict radar for acme/app", "#28348 <-> #39756 [MERGE_CONFLICT]", "Hotspot contention (1)", "Budget alert"}},
 		{"graft_shadow_report", `{"owner":"acme","repo":"app"}`, []string{"observation_basis: passive_shadow_correlation", "all_followups=34.6%", "causal_early_interception: 0.0% (0/500)"}},
@@ -187,6 +216,9 @@ func TestReadToolsAndStatus(t *testing.T) {
 			if !strings.Contains(out, want) {
 				t.Fatalf("%s output missing %q:\n%s", tc.name, want, out)
 			}
+		}
+		if tc.name == "graft_prs" && strings.Contains(out, "merge_tree= ") {
+			t.Fatalf("graft_prs emitted empty merge_tree_oid:\n%s", out)
 		}
 	}
 	if f.lastAgent != userAgent {

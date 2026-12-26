@@ -169,6 +169,20 @@ func gateLabel(g *deliveryGate) string {
 	return g.Kind
 }
 
+func formatMergeProof(p *mergeProof) string {
+	if p == nil {
+		return ""
+	}
+	parts := []string{"base=" + shortOID(p.BaseOID), "head=" + shortOID(p.HeadOID)}
+	if p.MergeTreeOID != "" {
+		parts = append(parts, "merge_tree="+shortOID(p.MergeTreeOID))
+	}
+	if p.PolicyHash != "" {
+		parts = append(parts, "policy="+clipText(p.PolicyHash, 64))
+	}
+	return "  Merge proof: " + strings.Join(parts, " ") + "\n"
+}
+
 func formatPR(item pullRequest, comments []comment, detail bool) string {
 	var b strings.Builder
 	draftMark := ""
@@ -178,12 +192,8 @@ func formatPR(item pullRequest, comments []comment, detail bool) string {
 	fmt.Fprintf(&b, "- PR #%d%s: %s\n  State: %s | mergeable: %s | gate: %s | author: %s | %s -> %s\n",
 		int64(item.Number), draftMark, clipText(item.Title, 500), item.State, item.Mergeable,
 		gateLabel(item.DeliveryGate), clipText(item.Author, 128), clipText(item.HeadRef, 200), clipText(item.BaseRef, 200))
+	b.WriteString(formatMergeProof(item.MergeProof))
 	if detail {
-		if item.MergeProof != nil {
-			fmt.Fprintf(&b, "  Merge proof: base=%s head=%s merge_tree=%s policy=%s\n",
-				shortOID(item.MergeProof.BaseOID), shortOID(item.MergeProof.HeadOID),
-				shortOID(item.MergeProof.MergeTreeOID), clipText(item.MergeProof.PolicyHash, 64))
-		}
 		if len(item.BlastModules) > 0 {
 			fmt.Fprintf(&b, "  Blast modules: %s\n", clipText(strings.Join(item.BlastModules, ", "), 600))
 		}

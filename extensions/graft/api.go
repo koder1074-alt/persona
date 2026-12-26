@@ -21,6 +21,7 @@ var (
 	errUnavailable = errors.New("Graft could not be reached; try again later")
 	errNotFound    = errors.New("Graft could not find that pull request or repository")
 	errRateLimited = errors.New("Graft rate limit reached; try again later")
+	errRejected    = errors.New("Graft rejected the operation; check the fields and permissions")
 )
 
 const userAgent = "persona-extension-graft/0.1"
@@ -103,7 +104,7 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	case http.StatusTooManyRequests:
 		return errRateLimited
 	case http.StatusBadRequest, http.StatusUnprocessableEntity:
-		return errors.New("Graft rejected the operation; check the fields and permissions")
+		return errRejected
 	default:
 		return fmt.Errorf("Graft returned HTTP %d", res.StatusCode)
 	}

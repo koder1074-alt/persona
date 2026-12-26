@@ -35,7 +35,7 @@ func validMode(mode string) bool {
 func readState(r *ext.UIRequest) (pageState, error) {
 	var st pageState
 	if err := r.DecodeState(&st); err != nil || !validMode(st.Mode) || st.PRID < 0 ||
-		len(st.Owner) > 128 || len(st.Repo) > 128 || len(st.DraftID) > 128 || len([]rune(st.Body)) > maxCommentChars {
+		len(st.Owner) > 128 || len(st.Repo) > 128 || len(st.DraftID) > 64 || len([]rune(st.Body)) > maxCommentChars {
 		return pageState{}, errors.New("invalid page state")
 	}
 	return st, nil
