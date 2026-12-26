@@ -3078,6 +3078,34 @@ stop ([Control-plane evolution](../architecture/control-plane-evolution.md), "Do
   it refuses unless the checkout's root package is `main`'s. A root file or field that lands on `main` between that
   run and the ratchet's merge is in neither, and fails `main`: run it again on the rebased branch right before merging.
 
+## The node root package
+
+Package `node`, `server/internal/node` without its subpackages, keeps the connection and the coordination between
+domains (#33387). Each domain owns its state in a package of its own. Moving a file out while its state stays behind
+does not count, so the ratchets measure state, not only files:
+
+- **State fields**: `TestNodeGlobalsOnlyShrinks` (`server/internal/archguard/node_globals_ratchet_test.go`) counts the
+  maps, slices and locks in every struct the root declares, so wrapping a `Node` field in another root struct changes
+  nothing. The same baseline, `server/internal/archguard/testdata/node_globals.txt`, holds the root's mutable package
+  variables.
+- **Interfaces back to the root**: `TestNodeInterfaceWidthOnlyShrinks` (`server/internal/archguard/node_interface_test.go`)
+  holds each interface that a package under `server/internal/node` declares and another package could implement to its
+  line in `node_interface_width.txt`. The number is the whole method set, embedded interfaces included. An interface no
+  line knows takes at most 10 methods. Which ones the root implements is not decided from the syntax, so a package's own
+  ports are held too.
+- **Borrowed locks and untyped state**: `TestNodeInterfaceEscapesOnlyShrink` refuses a method in those interfaces that
+  takes or releases a lock, has a `sync` lock in its signature or returns `any`, except the ones listed in
+  `node_interface_escapes.txt`. The list only loses lines.
+- **Catch-all packages**: `nodekit` and `runtimeextras` hold no domain. Their non-test files are counted in
+  `node_globals.txt` and only fall.
+
+With `CI_BASE_SHA` every count is also held to the merge base. `python3 scripts/ci/lower_baselines.py --only
+node-root,node-globals,node-interface-width,node-interface-escapes` lowers the baselines; nothing raises them.
+
+**New code goes into the domain package that owns its state**, such as `secgate` for permission gates,
+`agentexec/<runtime>` for one runtime, `sessionexec` for sessions or `machineops` for machine operations. When no package
+owns it yet, name the owner in the issue first. Never the root, `nodekit` or `runtimeextras`.
+
 ## Key flows
 
 ### Starting a session
