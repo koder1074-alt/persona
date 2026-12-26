@@ -300,7 +300,7 @@ export struct ConversationLayoutSettings {
     return this.overallWritable() && read.protectedUndo.revision === read.layout.revision;
   }
 
-  @Monitor('formFactor', 'model.publicPlacementRead')
+  @Monitor('formFactor', 'model.publicPlacementRead', 'serverRecommendationPlan')
   closeOverallOnRevisionChange(): void {
     if (!this.overallOpen) return;
     const read = this.model.publicPlacementRead;
@@ -361,8 +361,13 @@ export struct ConversationLayoutSettings {
       await this.confirmTimelineTakeover();
       return;
     }
+    if (this.overallApplying) return;
     const plan = this.overallRecommendationPlan;
-    if (!plan || this.overallApplying || this.overallSelected.length === 0) {
+    if (!plan || plan.revision !== this.overallRevision || plan.plan_digest !== this.overallPlanDigest) {
+      this.overallOpen = false;
+      return;
+    }
+    if (this.overallSelected.length === 0) {
       this.overallError = 'conversation_layout_recommendation_empty';
       return;
     }

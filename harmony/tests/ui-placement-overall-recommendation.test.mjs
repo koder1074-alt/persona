@@ -20,6 +20,7 @@ const {
   formatPlanValueLabel,
   groupPlanChangesByRegion,
   overallRecommendationDismissKey,
+  planTotalChangeCount,
 } = await import('../entry/src/main/ets/core/UIPlacementProjection.ts');
 const { conversationPlacementRows } = await import('../entry/src/main/ets/core/ConversationPlacements.ts');
 const {
@@ -391,6 +392,11 @@ test('#42223 contract: plan fetch forwards timeline=1, no-op apply_plan receipt 
 
 function loadConversationLayoutSettingsForPlanDisplay() {
   const source = readFileSync(new URL('../entry/src/main/ets/components/ConversationLayoutSettings.ets', import.meta.url), 'utf8');
+  const monitors = new Map();
+  for (const match of source.matchAll(/@Monitor\(([^\n]*)\)\s*\n\s*(?:private\s+)?(\w+)\s*\(/g)) {
+    const watched = [...match[1].matchAll(/'([^']+)'/g)].map(item => item[1]);
+    monitors.set(match[2], watched);
+  }
   const plain = source.slice(source.indexOf('const secondaryGroups'))
     .replace(/^  (?:@Builder (\w+)|build)\([^\n]*\) \{[\s\S]*?^  \}$/gm, '')
     .replace(/@Monitor\([^\n]*\)/g, '')
@@ -457,16 +463,16 @@ function loadConversationLayoutSettingsForPlanDisplay() {
     timelinePositionEditPatch: noop,
     timelineTakeoverStillCurrent: () => false,
     applyServerPlanPatch: noop,
-    defaultSelectedPlanKeys: () => new Set(),
+    defaultSelectedPlanKeys,
     formatPlanValue,
     formatPlanValueLabel,
     groupPlanChangesByRegion: () => [],
     harmonyPlacementScope: (formFactor) => 'harmony:' + formFactor,
-    overallRecommendationDismissKey: () => '',
+    overallRecommendationDismissKey,
     placementEditorWritable: () => true,
     placementMovePatch: noop,
     planOverrideCount: () => 0,
-    planTotalChangeCount: () => 0,
+    planTotalChangeCount,
     presetApplicableKeys: () => [],
     presetChangeCount: () => 0,
     presetGlobalChangeCount: () => 0,
@@ -481,10 +487,12 @@ function loadConversationLayoutSettingsForPlanDisplay() {
     nativeSheetInset: () => 0,
   };
 
-  return new Function(
+  const SettingsClass = new Function(
     ...Object.keys(bindings),
     stripTypeScriptTypes(plain, { mode: 'transform' }) + '\nreturn ConversationLayoutSettings;',
   )(...Object.values(bindings));
+  SettingsClass.__monitors = monitors;
+  return SettingsClass;
 }
 
 test('order plan changes render localized control names joined by middle dot instead of raw IDs', () => {
@@ -591,4 +599,84 @@ test('order plan changes render localized control names joined by middle dot ins
     }),
     'Current: 1 · Recommended: 2',
   );
+});
+
+test('recommendation sheet closes and blocks submit when plan_digest changes at the same layout revision', async () => {
+  const SettingsClass = loadConversationLayoutSettingsForPlanDisplay();
+  const notifyMonitors = (page, changedProp) => {
+    for (const [method, watched] of SettingsClass.__monitors.entries()) {
+      if (watched.includes(changedProp)) page[method]();
+    }
+  };
+
+  const planA = recommendationPlan({ revision: 'rev-1', plan_digest: 'plan-digest-A' });
+  const planB = recommendationPlan({ revision: 'rev-1', plan_digest: 'plan-digest-B' });
+  const appliedCalls = [];
+  let resolveNextPlan;
+
+  const page = new SettingsClass();
+  page.active = true;
+  page.formFactor = 'compact';
+  page.model = {
+    connected: true,
+    viewerRole: 'full',
+    publicPlacementRead: { ...readResponse('rev-1'), planSupported: true },
+    publicPlacementEditorStatus: 'ready',
+    scope: () => 'example-hub',
+    connectionGeneration: () => 1,
+    fetchUIPlacementPlan: (_formFactor, source) => {
+      if (source.kind === 'recommendation') {
+        return new Promise((resolve) => { resolveNextPlan = resolve; });
+      }
+      return Promise.resolve(undefined);
+    },
+    applyOverallRecommendation: async (plan, selected) => {
+      appliedCalls.push({ plan, selected: [...selected] });
+      return 'applied';
+    },
+  };
+  page.serverRecommendationPlan = planA;
+
+  // Open the sheet on planA (rev-1, plan-digest-A).
+  page.onExpand();
+  assert.equal(page.overallOpen, true);
+  assert.deepEqual(page.overallSelected, ['opaque-k-new', 'opaque-k-update', 'opaque-t-new']);
+
+  // Recommendation-only refresh arrives with the SAME layout revision 'rev-1'.
+  page.model.publicPlacementRead = {
+    layout: { owner: OWNER, revision: 'rev-1', baseline: [], overrides: [] },
+    recommendation: { digest: 'digest-2', baseline: [] },
+    planSupported: true,
+  };
+  notifyMonitors(page, 'model.publicPlacementRead');
+  // Before the replacement plan resolves, planA is still loaded so the sheet has not yet seen plan-digest-B.
+  assert.equal(page.overallOpen, true);
+
+  // Replacement planB arrives asynchronously with the SAME revision 'rev-1' and a NEW plan_digest.
+  resolveNextPlan(planB);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(page.serverRecommendationPlan, planB);
+  notifyMonitors(page, 'serverRecommendationPlan');
+
+  // 1) Monitor must close the open sheet when serverRecommendationPlan updates to a new plan_digest.
+  assert.equal(page.overallOpen, false, 'sheet must close when serverRecommendationPlan plan_digest changes at the same revision');
+
+  // 2) Even if onConfirm races before the monitor closes the sheet, it must close without submitting.
+  page.serverRecommendationPlan = planA;
+  page.onExpand();
+  assert.equal(page.overallOpen, true);
+  page.serverRecommendationPlan = planB;
+  await page.onConfirm();
+  assert.equal(page.overallOpen, false, 'onConfirm must close the sheet when plan_digest no longer matches the opened preview');
+  assert.equal(appliedCalls.length, 0, 'onConfirm must not submit when plan_digest changed at the same revision');
+
+  // 3) Matching revision and plan_digest still submits normally.
+  page.serverRecommendationPlan = planB;
+  page.onExpand();
+  assert.equal(page.overallOpen, true);
+  await page.onConfirm();
+  assert.equal(appliedCalls.length, 1);
+  assert.equal(appliedCalls[0].plan.plan_digest, 'plan-digest-B');
+  assert.equal(page.overallOpen, false);
 });
