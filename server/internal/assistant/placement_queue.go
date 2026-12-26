@@ -445,15 +445,6 @@ func (s *Service) sweepPendingPlacement(ctx context.Context) time.Duration {
 	now := s.placementNow()
 	activeLease := s.hasActivePlacementLease(now)
 	nextWake := placementIdleSweep
-	updateWake := func(d time.Duration) {
-		if d < 0 {
-			d = 0
-		}
-		if d < nextWake {
-			nextWake = d
-		}
-	}
-
 	type placementEntry struct {
 		plan *TaskPlan
 		idx  int
@@ -480,50 +471,57 @@ func (s *Service) sweepPendingPlacement(ctx context.Context) time.Duration {
 		})
 	}
 	for _, e := range entries {
-		p, i, pt := e.plan, e.idx, e.pt
-		q := pt.Queue
-		todo, ok := s.todoNow(pt.TodoID)
-		if !ok || todo.DoneAt != nil || todo.Cancelled() || db.TodoPutOff(todo.SomedayUntil) {
-			if err := s.patchPlanTask(cctx, p.ID, i, func(t *PlanTask) {
-				if t.Queue != nil && t.Queue.Key == pendingPlacementQueueKey {
-					t.Queue = nil
-				}
-			}); err != nil {
-				s.logf("task %s: placement queue: clear ended task: %v", pt.TodoID, err)
+		func() {
+			p, i, pt := e.plan, e.idx, e.pt
+			q := pt.Queue
+			todo, ok := s.todoNow(pt.TodoID)
+			if !ok || todo.DoneAt != nil || todo.Cancelled() || db.TodoPutOff(todo.SomedayUntil) {
+				placementrank.WithWriteContext(ctx, func(wctx context.Context) {
+					if err := s.patchPlanTask(wctx, p.ID, i, func(t *PlanTask) {
+						if t.Queue != nil && t.Queue.Key == pendingPlacementQueueKey {
+							t.Queue = nil
+						}
+					}); err != nil {
+						s.logf("task %s: placement queue: clear ended task: %v", pt.TodoID, err)
+					}
+				})
+				return
 			}
-			continue
-		}
-		if now.Sub(q.QueuedAt) >= admissionQueueMaxWait {
-			s.failQueuedStart(cctx, p, i, pt, q)
-			continue
-		}
-		pw := q.Placement
-		if pw == nil {
-			pw = &taskPlacementWait{Version: 1, BatchID: p.ID, BatchSize: 1, EnqueuedAt: q.QueuedAt, FallbackAt: q.NextAt}
-		}
-		if !pw.DeferUntil.IsZero() && pw.DeferUntil.After(now) {
-			updateWake(pw.DeferUntil.Sub(now))
-			updateWake(admissionQueueMaxWait - now.Sub(q.QueuedAt))
-			continue
-		}
-		visible := s.placementVisibleToExtensions(cctx, pt.TodoID)
-		if activeLease && visible && !pw.DeferUntil.IsZero() && !pw.Notified {
-			s.emitPlacementPending(p.ID, pt.TodoID, max(pw.BatchSize, 1))
-			_ = s.patchPlanTask(cctx, p.ID, i, func(t *PlanTask) {
-				if t.Queue != nil && t.Queue.Key == pendingPlacementQueueKey && t.Queue.Placement != nil && t.Queue.Placement.Version == pw.Version {
-					t.Queue.Placement.Notified = true
-				}
-			})
-		}
-		fallbackDue := !pw.FallbackAt.After(now) || (q.Attempt == 0 && (!visible || !activeLease))
-		if !fallbackDue {
-			updateWake(pw.FallbackAt.Sub(now))
-			updateWake(admissionQueueMaxWait - now.Sub(q.QueuedAt))
-			continue
-		}
-		s.runPlacementFallback(cctx, p, i, pt, pw.Version, now)
-		updateWake(pendingPlacementRetryInterval)
-		updateWake(admissionQueueMaxWait - now.Sub(q.QueuedAt))
+			if now.Sub(q.QueuedAt) >= admissionQueueMaxWait {
+				placementrank.WithFailWriteContext(ctx, func(wctx context.Context) {
+					s.failQueuedStart(wctx, p, i, pt, q)
+				})
+				return
+			}
+			pw := cmp.Or(q.Placement, &taskPlacementWait{Version: 1, BatchID: p.ID, BatchSize: 1, EnqueuedAt: q.QueuedAt, FallbackAt: q.NextAt})
+			if !pw.DeferUntil.IsZero() && pw.DeferUntil.After(now) {
+				nextWake = placementrank.ClampWake(nextWake, pw.DeferUntil.Sub(now))
+				nextWake = placementrank.ClampWake(nextWake, admissionQueueMaxWait-now.Sub(q.QueuedAt))
+				return
+			}
+			pctx, cancelProbe := placementrank.ProbeContext(ctx)
+			defer cancelProbe()
+			visible := s.placementVisibleToExtensions(pctx, pt.TodoID)
+			if activeLease && visible && !pw.DeferUntil.IsZero() && !pw.Notified {
+				placementrank.WithWriteContext(pctx, func(wctx context.Context) {
+					s.emitPlacementPending(p.ID, pt.TodoID, max(pw.BatchSize, 1))
+					_ = s.patchPlanTask(wctx, p.ID, i, func(t *PlanTask) {
+						if t.Queue != nil && t.Queue.Key == pendingPlacementQueueKey && t.Queue.Placement != nil && t.Queue.Placement.Version == pw.Version {
+							t.Queue.Placement.Notified = true
+						}
+					})
+				})
+			}
+			fallbackDue := !pw.FallbackAt.After(now) || (q.Attempt == 0 && (!visible || !activeLease))
+			if !fallbackDue {
+				nextWake = placementrank.ClampWake(nextWake, pw.FallbackAt.Sub(now))
+				nextWake = placementrank.ClampWake(nextWake, admissionQueueMaxWait-now.Sub(q.QueuedAt))
+				return
+			}
+			s.runPlacementFallback(pctx, p, i, pt, pw.Version, now)
+			nextWake = placementrank.ClampWake(nextWake, pendingPlacementRetryInterval)
+			nextWake = placementrank.ClampWake(nextWake, admissionQueueMaxWait-now.Sub(q.QueuedAt))
+		}()
 	}
 	return nextWake
 }
@@ -601,9 +599,10 @@ func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int
 	}
 
 	retryAt := now.Add(pendingPlacementRetryInterval)
-	attempt := 0
-	updated := false
-	if err := s.patchPlanTask(ctx, p.ID, idx, func(t *PlanTask) {
+	attempt, updated := 0, false
+	writeCtx, cancelWrite := placementrank.WriteContext(ctx)
+	defer cancelWrite()
+	if err := s.patchPlanTask(writeCtx, p.ID, idx, func(t *PlanTask) {
 		if t.TodoID != pt.TodoID || t.Queue == nil || t.Queue.Key != pendingPlacementQueueKey {
 			return
 		}
