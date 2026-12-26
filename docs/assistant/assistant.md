@@ -2439,8 +2439,15 @@ explicit user-facing actions still follow the usual visibility rules.
   formatting and links remain available. Its work keeps the usual collapsed summary. Intermediate narration,
   generated quiet-heartbeat acknowledgements and empty turns stay folded. A successful silent finish keeps its round
   folded unless an explicit user-visible action promoted it. The owner can also enable **Fold routine relay replies**
-  in Assistant settings. With both folding switches on, a routine `conversation_send` reply in the main chat skips
-  the ordinary finished notification; the reply itself stays on the timeline (#38608). A direct answer or an explicitly promoted
+  in Assistant settings. Routine `conversation_send` replies in the main chat skip the ordinary finished notification
+  according to an internal per-assistant push flag (`routine_relay_push_quiet`, #37328) rather than reading
+  `main_background_folded` directly: on startup, when that internal flag is absent, the manager populates it once from
+  the pre-migration effective condition (`fold_routine_relay_replies && main_background_folded`, with absent fold
+  treated as on) using a revision-checked settings write, without rewriting `fold_routine_relay_replies`. Subsequent
+  changes to `fold_routine_relay_replies` through `PUT /api/v1/assistant` or `persona_settings` (including batch,
+  templates, restore and rollback) update the internal push flag in step, while changing `main_background_folded` or
+  Interface Layout no longer changes push delivery; `main_background_to_notifications` keeps its own strict-main path.
+  The reply itself stays on the timeline (#38608). A direct answer or an explicitly promoted
   report still gets its ordinary treatment even if another conversation has already sent its next input. The manager
   checks the completed turn for Claude, Codex and runtime chats. Errors, interrupted turns and work waiting on the
   owner keep their alerts. Leaders and scheduled rounds keep their usual reply display. Delivery and hop/answer

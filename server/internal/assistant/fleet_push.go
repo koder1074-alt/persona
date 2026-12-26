@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/donealert"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/trackdispatch"
 	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -314,7 +315,7 @@ func (s *Service) quietBackgroundReply(machine string, sess proto.Session) bool 
 	cfg := s.settings(ctx)
 	isMain := sess.SessionID != "" && sess.SessionID == cfg.Main
 	strictMain := isMain && cfg.mainBackgroundToNotifications()
-	foldRelay := isMain && ((cfg.foldRoutineRelayReplies() && quietOn(cfg.MainBackgroundFolded)) || strictMain)
+	foldRelay := isMain && (settings.RoutineRelayPushQuietEffective(cfg.RoutineRelayPushQuiet, cfg.FoldRoutineRelayReplies, cfg.MainBackgroundFolded) || strictMain)
 	// Only the native agents reliably distinguish an empty turn from a service failure. A different runtime
 	// can skip an alert only for an opted-in relay with an actual successful answer in its transcript.
 	knownFinish := assistantwire.SupervisedFinish(sess, true)

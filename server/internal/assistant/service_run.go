@@ -29,6 +29,7 @@ func (s *Service) Run(ctx context.Context) {
 	go placementusage.Retain(ctx, s.managerIdentity(), func() any { return s.store() })
 	migration, cancelMigration := context.WithTimeout(ctx, 30*time.Second)
 	s.migrateSupervisors(migration)
+	s.MigrateRoutineRelayPushQuiet(migration)
 	cancelMigration()
 	s.retireModelLedPolicy(ctx) // before any loop reads the tier (orchestration_policy.go)
 	recovered := make(chan struct{})

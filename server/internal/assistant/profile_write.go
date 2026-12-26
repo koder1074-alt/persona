@@ -93,6 +93,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	in.PinnedConversations, in.AgentConversations = nil, nil
 	in.PinnedDirectionsMigrated = false
+	in.RoutineRelayPushQuiet = nil
 	if fields.Has("conversation_groups") && settings.Conditional(s.store()) {
 		if s.tagEditor().PutLegacyGroupList(w, r, raw, s.prefs.profile.Expire) {
 			apierr.WriteJSON(w, response())
@@ -779,7 +780,6 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			settings.CopyBool(&v.KBTopics, in.KBTopics),
 			settings.CopyBool(&v.Dashboards, in.Dashboards),
 			settings.CopyBool(&v.MainBackgroundFolded, in.MainBackgroundFolded),
-			settings.CopyBool(&v.FoldRoutineRelayReplies, in.FoldRoutineRelayReplies),
 			settings.CopyBool(&v.MainBackgroundHoldsTurn, in.MainBackgroundHoldsTurn),
 			settings.CopyBool(&v.MainBackgroundToNotifications, in.MainBackgroundToNotifications),
 			settings.CopyBool(&v.WorkGuide, in.WorkGuide),
@@ -788,6 +788,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			settings.CopyBool(&v.ConversationTopicsAuto, in.ConversationTopicsAuto),
 			settings.CopyBool(&v.RestartAutoResume, in.RestartAutoResume),
 		)
+		if in.FoldRoutineRelayReplies != nil {
+			settings.SetFoldRoutineRelayReplies(&v.FoldRoutineRelayReplies, &v.RoutineRelayPushQuiet, *in.FoldRoutineRelayReplies)
+		}
 		if in.MainCompactWindow != nil {
 			v.MainCompactWindow = in.MainCompactWindow
 		}
