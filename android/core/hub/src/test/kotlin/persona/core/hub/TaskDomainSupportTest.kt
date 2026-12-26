@@ -2,6 +2,7 @@ package persona.core.hub
 
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -94,6 +95,95 @@ class TaskDomainSupportTest {
         assertNull(merged.ask)
         assertNull(merged.view?.asks)
         assertEquals(TodoListSection.Working, merged.view?.section)
+    }
+
+    @Test fun needsWireDecodesKindAndSince() {
+        val wire = JsonCodec.decodeFromJsonElement(
+            CoreTaskRowWire.serializer(),
+            raw("""{"id":"t1","phase":"needs_you","ask_pending":true,"needs":{"kind":"decision","since":"2026-12-26T07:35:22Z"}}"""),
+        )
+
+        assertEquals("decision", wire.needs?.kind)
+        assertEquals("2026-12-26T07:35:22Z", wire.needs?.since)
+    }
+
+    private fun waitingDetail(
+        askedAt: String,
+        phase: TodoPhase = TodoPhase.NeedsYou,
+    ) = Todo(
+        id = "t1",
+        updatedAt = "2026-12-26T01:00:00Z",
+        ask = TodoAsk(askedAt = askedAt, verdict = "needs_user"),
+        view = TodoSummary(
+            phase = phase,
+            section = if (phase == TodoPhase.NeedsYou) TodoListSection.NeedsYou else TodoListSection.Working,
+            since = askedAt,
+            asks = listOf(OwnerAsk(id = "ask-1", kind = "decision", home = "todo")),
+        ),
+    )
+
+    private fun waitingWire(
+        since: String,
+        phase: CoreTaskPhase = CoreTaskPhase.NeedsYou,
+        askPending: Boolean? = true,
+    ) = CoreTaskRowWire(
+        id = "t1",
+        phase = phase,
+        updatedAt = "2026-12-26T01:00:00Z",
+        askPending = askPending,
+        needs = CoreTaskNeedsWire(kind = "decision", since = since),
+    )
+
+    @Test fun secondDecisionRoundRefetchesDetailWhenSinceAdvancesWithFrozenUpdatedAt() {
+        val previous = waitingDetail("2026-12-26T07:35:22Z")
+        val wire = waitingWire("2026-12-26T07:40:00Z")
+
+        assertTrue(wire.needsBoundedDetail(previous, detailed = true))
+    }
+
+    @Test fun phaseAdvanceIntoWaitingRefetchesWithFrozenUpdatedAtEvenWithKnownAsk() {
+        val previous = waitingDetail("2026-12-26T07:35:22Z", phase = TodoPhase.Working)
+        val wire = waitingWire("2026-12-26T07:40:00Z")
+
+        assertTrue(wire.needsBoundedDetail(previous, detailed = true))
+    }
+
+    @Test fun clearedAskPendingRefetchesStaleAskWithFrozenUpdatedAt() {
+        val previous = waitingDetail("2026-12-26T07:35:22Z")
+        val wire = waitingWire("2026-12-26T07:35:22Z", phase = CoreTaskPhase.Working, askPending = false)
+
+        assertTrue(wire.needsBoundedDetail(previous, detailed = true))
+    }
+
+    @Test fun unchangedWaitingStateWithFrozenUpdatedAtKeepsDetailDedup() {
+        val previous = waitingDetail("2026-12-26T07:35:22Z")
+        val wire = waitingWire("2026-12-26T07:35:22Z")
+
+        assertFalse(wire.needsBoundedDetail(previous, detailed = true))
+    }
+
+    @Test fun unchangedWaitingStateWithEquivalentTimestampFormatKeepsDetailDedup() {
+        val previous = waitingDetail("2026-12-26T07:35:22.000Z")
+        val wire = waitingWire("2026-12-26T07:35:22Z")
+
+        assertFalse(wire.needsBoundedDetail(previous, detailed = true))
+    }
+
+    @Test fun firstPendingAskWithoutKnownAskStillRefetchesDetail() {
+        val previous = Todo(
+            id = "t1",
+            updatedAt = "2026-12-26T01:00:00Z",
+            view = TodoSummary(phase = TodoPhase.Working, section = TodoListSection.Working),
+        )
+        val wire = CoreTaskRowWire(
+            id = "t1",
+            phase = CoreTaskPhase.NeedsYou,
+            updatedAt = "2026-12-26T01:00:00Z",
+            askPending = true,
+            needs = CoreTaskNeedsWire(kind = "decision", since = "2026-12-26T07:35:22Z"),
+        )
+
+        assertTrue(wire.needsBoundedDetail(previous))
     }
 
     @Test fun pendingReviewIsJustFinishedAndSomedaySurvivesASummaryRefresh() {

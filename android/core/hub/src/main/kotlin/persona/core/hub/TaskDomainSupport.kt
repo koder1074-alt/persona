@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.booleanOrNull
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.Todo
+import persona.core.contracts.parseTime
 import persona.core.contracts.generated.CoreTaskPhase
 import persona.core.contracts.generated.CoreTaskPriority
 import persona.core.contracts.generated.TodoBoardDue
@@ -45,6 +46,13 @@ internal data class CoreTaskCountsWire(
     @SerialName("needs_you") val needsYou: Int = 0,
 )
 
+/** What a needs_you summary says the owner must decide: the most urgent ask's kind and when it began (#38669). */
+@Serializable
+internal data class CoreTaskNeedsWire(
+    val kind: String? = null,
+    val since: String? = null,
+)
+
 /**
  * The deliberately narrow Core TaskSummary projection. Nested task state is not decoded here: a list response must
  * never replace the rich agents, supervision, asks or checks already known for the same row.
@@ -67,6 +75,7 @@ internal data class CoreTaskRowWire(
     val priority: CoreTaskPriority? = null,
     @SerialName("direction_id") val directionId: String? = null,
     @SerialName("effective_direction_id") val effectiveDirectionId: String? = null,
+    val needs: CoreTaskNeedsWire? = null,
 )
 
 internal fun CoreTaskRowWire.phaseValue(): TodoPhase = when (phase) {
@@ -105,12 +114,44 @@ internal fun CoreTaskRowWire.needsBoundedDetail(previous: Todo?, detailed: Boole
     // Undo leaves updated_at alone. Older summaries also omit seen_at, so confirm a disappearing mark
     // against the detail before clearing it, within the existing limit on detail reads.
     if (seenAt == null && previous?.seenAt != null) return true
-    if (previous == null || previous.updatedAt == updatedAt) return false
+    if (previous == null) return false
+    if (previous.updatedAt == updatedAt) {
+        // Supervision reviews and later decision rounds replace the open ask without bumping todos.updated_at
+        // (#42750), so an equal timestamp must still refresh when the waiting state moved. An unchanged waiting
+        // state keeps the cached detail and its dedup.
+        return waitingStateAdvanced(previous)
+    }
     // A changed rich row can have changed dependencies, images, plan fields or delivery state that TaskSummary does
     // not carry. Refresh a small bounded number below instead of replacing those fields with empty defaults.
     // A working task that changed while its row is still narrow is one an Agent is bound to and nobody has read yet.
     return detailed || phase == CoreTaskPhase.Working || previous.agents.isNotEmpty() || previous.supervision != null ||
         previous.delivery != null || previous.check != null || previous.after.isNotEmpty() || previous.images.isNotEmpty()
+}
+
+/**
+ * Whether the summary's waiting state is a new round the cached [previous] detail does not hold yet. The server keeps
+ * `updated_at` frozen across a supervision review and subsequent asks, but moves `phase`, `ask_pending` and
+ * `needs.since`; the latter is the open ask's `asked_at` (#42750).
+ */
+private fun CoreTaskRowWire.waitingStateAdvanced(previous: Todo): Boolean {
+    // The first pending ask with no known ask is handled before the timestamp check; here a cleared pending flag
+    // means the ask was answered while updated_at stayed frozen.
+    if (askPending == false && previous.ask != null) return true
+    val previousPhase = previous.view?.phase
+    if (previousPhase != null && previousPhase != phaseValue()) return true
+
+    val needs = needs ?: return false
+    val since = needs.since?.let(::parseTime)
+    if (since != null) {
+        val knownSince = listOfNotNull(
+            previous.ask?.askedAt?.let(::parseTime),
+            previous.view?.since?.let(::parseTime),
+        )
+        if (knownSince.isEmpty() || since.isAfter(knownSince.max())) return true
+    }
+    val previousKind = previous.view?.asks?.firstOrNull()?.kind
+    if (needs.kind != null && previousKind != null && needs.kind != previousKind) return true
+    return false
 }
 
 /** Folds a narrow summary into the richest row already known, retaining every field the summary does not return. */
