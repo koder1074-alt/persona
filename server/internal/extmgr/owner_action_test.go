@@ -45,14 +45,14 @@ func TestOwnerActionIsBoundToItsCardAndChannel(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			h := newTestManager(t)
 			a := c.issue(h)
-			err := h.takeOwnerAction(a, c.take.channel, c.take.interaction, c.take.kind)
+			err := h.takeOwnerAction(a, c.take.channel, c.take.interaction, c.take.kind, time.Time{})
 			if c.ok != (err == nil) || err != nil && !errors.Is(err, errNoOwnerAction) {
 				t.Fatalf("take %+v: %v", c.take, err)
 			}
 			if !c.ok {
 				return
 			}
-			if err := h.takeOwnerAction(a, c.take.channel, c.take.interaction, c.take.kind); !errors.Is(err, errNoOwnerAction) {
+			if err := h.takeOwnerAction(a, c.take.channel, c.take.interaction, c.take.kind, time.Time{}); !errors.Is(err, errNoOwnerAction) {
 				t.Fatalf("used twice: %v", err)
 			}
 		})
@@ -66,13 +66,13 @@ func TestOwnerActionIsBoundToItsCardAndChannel(t *testing.T) {
 		x.expires = time.Now().Add(-time.Second)
 		in.actions[a] = x
 		in.mu.Unlock()
-		if err := h.takeOwnerAction(a, channel.Feishu, "ix_card", proto.IxPlan); !errors.Is(err, errNoOwnerAction) {
+		if err := h.takeOwnerAction(a, channel.Feishu, "ix_card", proto.IxPlan, time.Time{}); !errors.Is(err, errNoOwnerAction) {
 			t.Fatalf("an expired action: %v", err)
 		}
 	})
 	t.Run("unknown", func(t *testing.T) {
 		h := newTestManager(t)
-		if err := h.takeOwnerAction("oa_000000000000000000000000", channel.Feishu, "ix_card", proto.IxPlan); !errors.Is(err, errNoOwnerAction) {
+		if err := h.takeOwnerAction("oa_000000000000000000000000", channel.Feishu, "ix_card", proto.IxPlan, time.Time{}); !errors.Is(err, errNoOwnerAction) {
 			t.Fatalf("an action never issued: %v", err)
 		}
 	})
@@ -131,7 +131,7 @@ func TestOwnerApprovalProofWireIsSeparateFromLegacyAnswers(t *testing.T) {
 	h := newTestManager(t)
 	original := assistantwire.OwnerApprovalProof{MessageID: "om_reply", ParentID: "om_card", ChatID: "oc_owner", Text: "同意"}
 	action := h.issueOwnerReplyAction(channel.Feishu, original)
-	if err := h.takeOwnerAction(action, channel.Feishu, "ix_perm", proto.IxPermission); !errors.Is(err, errNoOwnerAction) {
+	if err := h.takeOwnerAction(action, channel.Feishu, "ix_perm", proto.IxPermission, time.Time{}); !errors.Is(err, errNoOwnerAction) {
 		t.Fatalf("legacy typed-answer path gained permission approval: %v", err)
 	}
 	params, _ := json.Marshal(map[string]any{

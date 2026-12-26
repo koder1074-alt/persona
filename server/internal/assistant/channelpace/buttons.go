@@ -1,12 +1,9 @@
 package channelpace
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
@@ -28,13 +25,6 @@ const (
 type askButton struct {
 	action wire.MessagingAction
 	answer proto.Resolution
-}
-
-// AskToken names the card of one occurrence of question id in channel ch: 24 characters, the same each time it is
-// worked out. It matches a press to its card and proves nothing about who pressed.
-func AskToken(ch, id string, at time.Time) string {
-	sum := sha256.Sum256([]byte(ch + "\x00" + id + "\x00" + at.UTC().Format(time.RFC3339Nano)))
-	return base64.RawURLEncoding.EncodeToString(sum[:18])
 }
 
 // ButtonApprovable says whether a button in a channel may approve ix. It is channel.ReplyRefused, what the core turns
@@ -72,7 +62,7 @@ func ButtonAsk(l i18n.Lang, ix proto.Interaction, a *channel.Ask, settingsCard b
 	if len(buttons) == 0 {
 		return text, true, nil
 	}
-	ask = &wire.ChannelAsk{Token: AskToken(a.Channel, ix.ID, ix.CreatedAt)}
+	ask = &wire.ChannelAsk{Token: channel.AskToken(a.Channel, ix.ID, ix.CreatedAt)}
 	for _, b := range buttons {
 		ask.Actions = append(ask.Actions, b.action)
 	}
@@ -83,7 +73,7 @@ func ButtonAsk(l i18n.Lang, ix proto.Interaction, a *channel.Ask, settingsCard b
 // now. refused is what to tell the owner when it does not count: another card's or an earlier occurrence's token, an
 // action the card does not have, or one still to be confirmed. The caller has checked that the owner pressed.
 func ButtonPress(l i18n.Lang, ch string, ix proto.Interaction, settingsCard bool, uiConfirmTool, token, action string, confirmed bool) (r proto.Resolution, refused string) {
-	if token == AskToken(ch, ix.ID, ix.CreatedAt) && ButtonApprovable(ix, settingsCard, uiConfirmTool) {
+	if token == channel.AskToken(ch, ix.ID, ix.CreatedAt) && ButtonApprovable(ix, settingsCard, uiConfirmTool) {
 		for _, b := range askButtons(l, ix) {
 			switch {
 			case b.action.ID != action:

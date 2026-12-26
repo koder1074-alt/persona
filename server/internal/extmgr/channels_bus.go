@@ -54,19 +54,20 @@ func (h *Manager) channelsAppCall(ctx context.Context, p assistantwire.AppCall) 
 			return nil, false, nil
 		}
 		var a struct {
-			InteractionID string `json:"interaction_id"`
-			Action        string `json:"action"`
-			Channel       string `json:"channel"`
-			Kind          string `json:"kind"`
-			ApprovalReply bool   `json:"approval_reply"`
-			MessageID     string `json:"message_id"`
-			ParentID      string `json:"parent_id"`
-			ChatID        string `json:"chat_id"`
-			Clarify       bool   `json:"clarify"`
-			Text          string `json:"text"`
-			ClientMsgID   string `json:"client_msg_id"`
-			MachineID     string `json:"machine_id"`
-			SessionID     string `json:"session_id"`
+			InteractionID string    `json:"interaction_id"`
+			Action        string    `json:"action"`
+			Channel       string    `json:"channel"`
+			Kind          string    `json:"kind"`
+			ApprovalReply bool      `json:"approval_reply"`
+			MessageID     string    `json:"message_id"`
+			ParentID      string    `json:"parent_id"`
+			ChatID        string    `json:"chat_id"`
+			Clarify       bool      `json:"clarify"`
+			Text          string    `json:"text"`
+			ClientMsgID   string    `json:"client_msg_id"`
+			MachineID     string    `json:"machine_id"`
+			SessionID     string    `json:"session_id"`
+			CreatedAt     time.Time `json:"created_at"`
 		}
 		if err := json.Unmarshal(p.Params, &a); err != nil {
 			return nil, true, err
@@ -93,7 +94,7 @@ func (h *Manager) channelsAppCall(ctx context.Context, p assistantwire.AppCall) 
 			// The assistant answers a card from a channel only with the owner's action handed over with that press or
 			// message in that channel (a card's for that card, a message's for a kind it takes typed), once
 			// (fleet_routes.go channelResolve there; kind is the queue's).
-			err = h.takeOwnerAction(a.Action, a.Channel, strings.TrimSpace(a.InteractionID), a.Kind)
+			err = h.takeOwnerAction(a.Action, a.Channel, strings.TrimSpace(a.InteractionID), a.Kind, a.CreatedAt)
 			if err == nil && a.Clarify {
 				out = map[string]any{"clarification_proof": h.clarificationProofs.issue(question)}
 			} else {

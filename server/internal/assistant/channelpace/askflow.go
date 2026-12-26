@@ -112,8 +112,9 @@ func updateAsks(ctx context.Context, b AskBook, change func(*channel.Ask) bool) 
 // conversation, so their next words are not a late answer) only while other
 // asks of the channel wait, which a late answer must not reach. The book is loaded only when the
 // root has loaded its state; a process that never loaded asks has nothing to
-// drop.
-func InteractionEnded(ctx context.Context, b AskBook, ix proto.Interaction, inChat bool) {
+// drop. how says how it ended; text already sent stays as it is, so only a card
+// with buttons (#42421) has a place for it.
+func InteractionEnded(ctx context.Context, b AskBook, ix proto.Interaction, how string, inChat bool) {
 	b.Lock()
 	defer b.Unlock()
 	if !b.StateLoaded() {

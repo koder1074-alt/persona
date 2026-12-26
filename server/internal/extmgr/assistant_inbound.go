@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -52,7 +53,8 @@ type inbound struct {
 type ownerAction struct {
 	channel     string
 	interaction string   // a card's press: that card only ("" for a message)
-	kinds       []string // a message: the kinds of card it may answer (none: no card at all)
+	token       string   // a press on a card with buttons: channel.AskToken of the one asking it answers
+	kinds       []string // a message, or a press with a token: the kinds of card it may answer (none: no card at all)
 	approval    *assistantwire.OwnerApprovalProof
 	expires     time.Time
 }
@@ -62,6 +64,16 @@ const ownerActionFor = 10 * time.Minute
 // issueOwnerAction records the owner's press on interaction's card in channel and returns its id for the assistant.
 func (h *Manager) issueOwnerAction(channel, interaction string) string {
 	return h.recordOwnerAction(ownerAction{channel: channel, interaction: interaction})
+}
+
+// issueCardAction records the owner's press on the card token names in channel ch (channel.AskToken) and returns its id
+// for the assistant: it answers that one asking alone, not a later one under the same number. The token only narrows it;
+// the caller has checked that the owner pressed. Without a token there is no action.
+func (h *Manager) issueCardAction(ch, token string) string {
+	if token == "" {
+		return ""
+	}
+	return h.recordOwnerAction(ownerAction{channel: ch, token: token, kinds: channel.TypedAnswerKinds})
 }
 
 // issueMessageAction records one of the owner's messages in channel and returns its id for the assistant: it answers
@@ -102,15 +114,15 @@ func (h *Manager) recordOwnerAction(a ownerAction) string {
 // errNoOwnerAction: an answer to a card from a channel without the owner's action behind it.
 var errNoOwnerAction = i18n.Err("hub-assistant_inbound.no_owner_action")
 
-// takeOwnerAction uses up the owner action id for an answer in channel to interaction, a card of kind (once). The
+// takeOwnerAction uses up the owner action id for an answer in channel to interaction, a card of kind asked at (once). The
 // action must be one issued in that channel, and be that card's press or a message that answers its kind; anything
-// else is refused, and the action stays unused.
-func (h *Manager) takeOwnerAction(id, channel, interaction, kind string) error {
+// else is refused, and the action stays unused. at may be zero but for a press with a token.
+func (h *Manager) takeOwnerAction(id, channel, interaction, kind string, at time.Time) error {
 	in := &h.chans.in
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	a, ok := in.actions[id]
-	if !ok || id == "" || time.Now().After(a.expires) || !a.answers(channel, interaction, kind) {
+	if !ok || id == "" || time.Now().After(a.expires) || !a.answers(channel, interaction, kind, at) {
 		return errNoOwnerAction
 	}
 	delete(in.actions, id)
@@ -134,10 +146,12 @@ func (h *Manager) takeOwnerApproval(id, channel, interaction, kind string, expec
 	return *a.approval, nil
 }
 
-// answers: the action may answer interaction, a card of kind, in channel.
-func (a ownerAction) answers(channel, interaction, kind string) bool {
+// answers: the action may answer interaction, a card of kind asked at, in channel ch.
+func (a ownerAction) answers(ch, interaction, kind string, at time.Time) bool {
 	switch {
-	case channel == "" || a.channel != channel || interaction == "":
+	case ch == "" || a.channel != ch || interaction == "":
+		return false
+	case a.token != "" && (at.IsZero() || a.token != channel.AskToken(ch, interaction, at)):
 		return false
 	case a.interaction != "":
 		return a.interaction == interaction

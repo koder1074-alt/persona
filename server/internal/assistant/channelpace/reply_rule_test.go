@@ -175,7 +175,7 @@ func TestRapidRefusedCardReplySelection(t *testing.T) {
 				chat.away["refused"] = true
 				channelpace.InteractionAway(t.Context(), chat, refused)
 			} else {
-				channelpace.InteractionEnded(t.Context(), chat, refused, false)
+				channelpace.InteractionEnded(t.Context(), chat, refused, "", false)
 			}
 		}
 		text := rapid.SampledFrom([]string{"how is the build?", "9", "allow", "deny", "1", "2"}).Draw(rt, "text")

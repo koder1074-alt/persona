@@ -3,7 +3,6 @@ package channelpace
 import (
 	"encoding/json"
 	"reflect"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -154,7 +153,7 @@ func TestNoButtonApprovesWhatNeedsTheApp(t *testing.T) {
 			}
 		}
 		for _, id := range []string{"allow", "always", "o0"} {
-			if r, refused := ButtonPress(i18n.En, "examplechat", ix, false, uiTool, AskToken("examplechat", ix.ID, ix.CreatedAt), id, true); refused == "" {
+			if r, refused := ButtonPress(i18n.En, "examplechat", ix, false, uiTool, channel.AskToken("examplechat", ix.ID, ix.CreatedAt), id, true); refused == "" {
 				t.Errorf("%s: %s counted: %+v", name, id, r)
 			}
 		}
@@ -181,7 +180,7 @@ func TestButtonPress(t *testing.T) {
 	screen := buttonCard(proto.IxScreen, func(ix *proto.Interaction) {
 		ix.Dialog = &dialogwire.Dialog{Question: "Go on?", Options: []dialogwire.Option{{Key: "k1", Label: "Yes"}}}
 	})
-	token := AskToken("examplechat", "ix_1", buttonsAt)
+	token := channel.AskToken("examplechat", "ix_1", buttonsAt)
 	const gone, unconfirmed = "This button no longer works. Check the app.", "Not confirmed, so nothing changed."
 	for name, tc := range map[string]struct {
 		ix            proto.Interaction
@@ -203,9 +202,9 @@ func TestButtonPress(t *testing.T) {
 		"dismiss":           {question, token, "dismiss", false, proto.Resolution{Dismiss: true}, ""},
 		"dialog":            {screen, token, "o0", false, proto.Resolution{Option: "k1"}, ""},
 		"never offered":     {senders, token, "always", true, proto.Resolution{}, gone},
-		"another card":      {kept, AskToken("examplechat", "ix_2", buttonsAt), "allow", false, proto.Resolution{}, gone},
-		"another channel":   {kept, AskToken("otherchat", "ix_1", buttonsAt), "allow", false, proto.Resolution{}, gone},
-		"asked before":      {kept, AskToken("examplechat", "ix_1", buttonsAt.Add(-time.Second)), "allow", false, proto.Resolution{}, gone},
+		"another card":      {kept, channel.AskToken("examplechat", "ix_2", buttonsAt), "allow", false, proto.Resolution{}, gone},
+		"another channel":   {kept, channel.AskToken("otherchat", "ix_1", buttonsAt), "allow", false, proto.Resolution{}, gone},
+		"asked before":      {kept, channel.AskToken("examplechat", "ix_1", buttonsAt.Add(-time.Second)), "allow", false, proto.Resolution{}, gone},
 		"no token":          {kept, "", "allow", false, proto.Resolution{}, gone},
 	} {
 		r, refused := ButtonPress(i18n.En, "examplechat", tc.ix, false, uiTool, tc.token, tc.action, tc.confirmed)
@@ -216,16 +215,6 @@ func TestButtonPress(t *testing.T) {
 	text, _, got := ask(i18n.En, question)
 	if title := got.Actions[1].Title; utf8.RuneCountInString(title) > maxActionTitle || !strings.HasSuffix(title, "…") || !strings.Contains(text, long) {
 		t.Errorf("title %q, text %q: want a short title and the option in full", title, text)
-	}
-}
-
-func TestAskToken(t *testing.T) {
-	token := AskToken("examplechat", "ix_1", buttonsAt)
-	if !regexp.MustCompile(`^[A-Za-z0-9_-]{24}$`).MatchString(token) || token != AskToken("examplechat", "ix_1", buttonsAt.In(time.FixedZone("x", 3600))) {
-		t.Fatalf("token %q is not 24 characters, or not the same again", token)
-	}
-	if len(token)+len("dismiss") > 64 {
-		t.Fatal("token and action are over 64 bytes")
 	}
 }
 

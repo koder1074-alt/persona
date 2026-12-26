@@ -104,7 +104,7 @@ func TestTopicOwnerMessageInAnOptedInGroupReachesTheAssistant(t *testing.T) {
 		t.Fatalf("handed %v, action %q, from %q, event %s", w.handed(), m.Action, m.From, m.Event)
 	}
 	for _, kind := range []string{proto.IxPlan, proto.IxPermission, proto.IxScreen} {
-		if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_other", kind); !errors.Is(err, errNoOwnerAction) {
+		if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_other", kind, time.Time{}); !errors.Is(err, errNoOwnerAction) {
 			t.Fatalf("topic owner action answered %s: %v", kind, err)
 		}
 	}
@@ -113,10 +113,10 @@ func TestTopicOwnerMessageInAnOptedInGroupReachesTheAssistant(t *testing.T) {
 	}); !errors.Is(err, errNoOwnerAction) {
 		t.Fatalf("topic owner action approved permission: %v", err)
 	}
-	if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_q1", proto.IxQuestion); err != nil {
+	if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_q1", proto.IxQuestion, time.Time{}); err != nil {
 		t.Fatalf("topic owner action did not answer IxQuestion: %v", err)
 	}
-	if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_q2", proto.IxQuestion); !errors.Is(err, errNoOwnerAction) {
+	if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_q2", proto.IxQuestion, time.Time{}); !errors.Is(err, errNoOwnerAction) {
 		t.Fatalf("topic owner action was reusable: %v", err)
 	}
 	if set := w.settings(); set.Owner.ChatID != "oc_p2p" {
@@ -877,10 +877,10 @@ func TestTopicRequireOwnerMentionAnswerOnlyBypass(t *testing.T) {
 		if ev.Message.MessageID != wantID || m.From != wantFrom || m.Action == "" {
 			t.Fatalf("call %d: id=%q from=%q action=%q; want id=%q from=%q non-empty action", idx, ev.Message.MessageID, m.From, m.Action, wantID, wantFrom)
 		}
-		if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_perm", proto.IxPermission); !errors.Is(err, errNoOwnerAction) {
+		if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_perm", proto.IxPermission, time.Time{}); !errors.Is(err, errNoOwnerAction) {
 			t.Fatalf("call %d (%s): action authorized IxPermission: %v", idx, wantID, err)
 		}
-		if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_q_"+wantID, proto.IxQuestion); err != nil {
+		if err := w.h.takeOwnerAction(m.Action, channel.Feishu, "ix_q_"+wantID, proto.IxQuestion, time.Time{}); err != nil {
 			t.Fatalf("call %d (%s): action rejected IxQuestion: %v", idx, wantID, err)
 		}
 	}

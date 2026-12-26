@@ -378,8 +378,8 @@ func (s *Service) askInChannel(ctx context.Context, id string, ix proto.Interact
 // channelInteractionEnded handles a card being over (answered anywhere, withdrawn, expired). What was sent as text
 // cannot be taken back: it only stops waiting, and a reply just after is told so (AnswerAsk). inChat means the card was
 // taken back because the user wrote in the conversation, so their next words are no late answer to it.
-func (s *Service) channelInteractionEnded(ix proto.Interaction, inChat bool) {
-	channelpace.InteractionEnded(context.Background(), channelPorts{s}, ix, inChat)
+func (s *Service) channelInteractionEnded(ix proto.Interaction, how string, inChat bool) {
+	channelpace.InteractionEnded(context.Background(), channelPorts{s}, ix, how, inChat)
 }
 
 // channelInteractionBack: a card that went is back as the same question: the chats that asked it take its answer again.
