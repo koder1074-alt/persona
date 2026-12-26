@@ -28,12 +28,12 @@ import { chooseManager, setRosterDefault } from "../../../lib/manager-choice";
 import { setRoster } from "../../../lib/managers";
 import { connect, reset } from "../../../lib/store";
 import {
-  fetchPublicUIPlacementPlan,
   patchPublicUIPlacements,
   publicPlacementsCapabilities,
   publicPlacementsSnapshot,
   type PublicPlacements,
 } from "../../../lib/ui-placements-client";
+import { fetchPublicUIPlacementPlan } from "../../../lib/ui-placements-plan";
 import {
   buildApplyPlanEdit,
   buildTakeOverTimelineBatch,

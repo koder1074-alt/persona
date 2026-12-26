@@ -4,7 +4,7 @@ import { getOverviewPrefs } from "../../../lib/overview-cards";
 import { saveOverview } from "../../../lib/overview-card-more";
 import { getSidebarPrefs, resetSidebarPrefs } from "../../../lib/sidebar-pages";
 import { restoreSidebarPrefs } from "../../../lib/sidebar-page-more";
-import { fetchPublicUIPlacementPlan } from "../../../lib/ui-placements-client";
+import { fetchPublicUIPlacementPlan } from "../../../lib/ui-placements-plan";
 import {
   allPlanChangeItems,
   buildAdoptTimelineBaselineEdit,

@@ -9,10 +9,10 @@ import {
   usePrivateUIPlacements,
   usePrivateUIPlacementsReadOnly,
   usePublicUIPlacements,
-  usePublicUIPlacementsCapabilities,
   usePublicUIPlacementsReadOnly,
   type PublicPlacements,
 } from "../../../lib/ui-placements-client";
+import { usePublicUIPlacementsCapabilities } from "../../../lib/ui-placements-plan";
 import type { UIPlacementEdit } from "../../../lib/ui-placements-edits";
 import { scopeLayers } from "../../../lib/ui-placements-projection";
 import type { UIPlacementRevision, UIPlacementScope } from "../../../lib/ui-placements-wire";

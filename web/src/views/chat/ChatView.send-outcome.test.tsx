@@ -19,6 +19,7 @@ vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<
 const store = await import("../../lib/store");
 const { setToken } = await import("../../lib/api");
 const outbox = await import("../../lib/outbox");
+const outboxAsk = await import("../../lib/outbox-ask");
 const { t } = await import("../../i18n");
 const { ChatView } = await import("../shell/chat/ChatView");
 const { resetStalePullsForTests } = await import("./useTranscript");
@@ -100,7 +101,7 @@ async function send() {
 let went: Promise<boolean> | undefined;
 async function sendFromAnotherPage() {
   hub.expectSend("send", WORDS);
-  await act(async () => { went = outbox.sendToSession(MID, SID, { text: WORDS }); });
+  await act(async () => { went = outboxAsk.sendToSession(MID, SID, { text: WORDS }); });
   await settled();
 }
 const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("[data-outbox] button")].find((b) => b.textContent === label)!;
@@ -422,7 +423,7 @@ describe("who keeps a message's id, a line or a page", () => {
     await open();
     let id = "";
     hub.expectSend("send", WORDS);
-    await act(async () => { const kept = outbox.queueToSession(MID, SID, { text: WORDS }); id = kept.id; went = kept.sent; });
+    await act(async () => { const kept = outboxAsk.queueToSession(MID, SID, { text: WORDS }); id = kept.id; went = kept.sent; });
     receipt = () => Promise.reject(new TypeError("Failed to fetch"));
     await answer("dropped");
     expect(await went).toBe(false);

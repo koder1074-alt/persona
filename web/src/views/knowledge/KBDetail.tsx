@@ -64,7 +64,7 @@ import {
   subscribeRecordingDeleteCommitted,
   useRecordingDeleteVersion,
 } from "./recording-delete";
-import { askPersona } from "../../lib/outbox";
+import { askPersona } from "../../lib/outbox-ask";
 import { openNewAgent } from "../../lib/new-agent";
 import { DayDialog, MessageView, MomentDialog, TagEditor } from "./KBDialogs";
 import { ErrorBox } from "./KBList";

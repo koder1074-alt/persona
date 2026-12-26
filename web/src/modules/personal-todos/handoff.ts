@@ -18,15 +18,8 @@ import { ownerHeaders } from "../../lib/manager-choice";
 import { machineWithHub } from "../../lib/mesh";
 import { openNewAgent } from "../../lib/new-agent";
 import { isTransient } from "../../lib/ops";
-import {
-  adoptConversation,
-  entryReason,
-  noteSent,
-  outboxEntry,
-  outboxWentIn,
-  queueToSession,
-  retryOutboxEntry,
-} from "../../lib/outbox";
+import { entryReason, outboxEntry, outboxWentIn, retryOutboxEntry } from "../../lib/outbox";
+import { adoptConversation, noteSent, queueToSession } from "../../lib/outbox-ask";
 import { navigate, type Route } from "../../lib/router";
 import { getState, refreshAssistant } from "../../lib/store";
 import { byTime } from "../../lib/times";

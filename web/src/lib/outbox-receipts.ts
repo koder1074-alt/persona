@@ -5,7 +5,8 @@ import { api, ApiError, credentialOwner, getToken, isWriteBlockedByCompat, sessi
 import { isEcho, type Seen } from "./echo";
 import { activityOf, isUUID } from "./format";
 import { getState, onHubEvent, subscribe } from "./store";
-import { checkOutbox, claimedLines, clearAutoCheck, clearFailure, CLOCK_SLACK_MS, FAILED_RETENTION_MS, failureDetails, heldOnComputer, inDoubtReason, isFastSettleCommand, neverAnswered, outboxEntry, outboxKey, outboxSent, retryOutboxEntry, usersShown, type ClientOperation, type OutboxCheck, type OutboxEntry } from "./outbox";
+import { checkOutbox, claimedLines, clearAutoCheck, clearFailure, CLOCK_SLACK_MS, FAILED_RETENTION_MS, failureDetails, heldOnComputer, inDoubtReason, isFastSettleCommand, neverAnswered, outboxEntry, outboxKey, outboxSent, retryOutboxEntry, type ClientOperation, type OutboxCheck, type OutboxEntry } from "./outbox";
+import { usersShown } from "./outbox-ask";
 import { timeNs, timeOrNaN } from "./times";
 import { isKept, type KeptReply } from "./undelivered";
 import { toast } from "../ui/atoms";

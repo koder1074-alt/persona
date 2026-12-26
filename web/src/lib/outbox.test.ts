@@ -38,7 +38,8 @@ vi.mock("./router", () => ({ navigate: vi.fn() }));
 vi.mock("./edge-auth", async (actual) => ({ ...(await actual<typeof import("./edge-auth")>()), reloadForSignIn: vi.fn(() => true) }));
 vi.mock("../ui/atoms", async (actual) => ({ ...(await actual<typeof import("../ui/atoms")>()), toast: vi.fn() }));
 
-import { acceptOutgoing, arrived, canRecoverEdgeAuthToDraft, checkOutbox, conversationSwitching, degradePendingToUnconfirmed, entryReason, FAILED_RETENTION_MS, failureText, forgetOutgoing, askPersona, discardOutbox, inSendOrder, isFastSettleCommand, keepFailed, keepOutgoing, notePendingHandoff, noteSent, noteWritten, outboxMessage, outboxWhileLoading, placeFailed, pruneOutboxBefore, queueToSession, registerOutboxRecheck, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryCompactionWaiters, retryOutbox, retryOutboxEntry, sendToSession, waitsForCompaction, settle, settleOutbox, SENT_GRACE_MS, startOutboxRechecks, type OutboxEntry } from "./outbox";
+import { acceptOutgoing, arrived, canRecoverEdgeAuthToDraft, checkOutbox, conversationSwitching, degradePendingToUnconfirmed, entryReason, FAILED_RETENTION_MS, failureText, forgetOutgoing, discardOutbox, inSendOrder, isFastSettleCommand, keepFailed, keepOutgoing, noteWritten, outboxMessage, outboxWhileLoading, placeFailed, pruneOutboxBefore, registerOutboxRecheck, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryCompactionWaiters, retryOutbox, retryOutboxEntry, waitsForCompaction, settle, settleOutbox, SENT_GRACE_MS, startOutboxRechecks, type OutboxEntry } from "./outbox";
+import { askPersona, notePendingHandoff, noteSent, queueToSession, sendToSession } from "./outbox-ask";
 import { normalizeWords } from "./echo";
 import {
   IN_DOUBT_AUTO_CHECK_MAX_AGE_MS,

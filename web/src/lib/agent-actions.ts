@@ -9,7 +9,7 @@ import { api, errorText } from "./api";
 import { activityOf } from "./format";
 import { interruptAgent, type InterruptAck } from "./interrupt-agent";
 import { canMarkAgentSeen } from "./seen-outbox";
-import { askPersona } from "./outbox";
+import { askPersona } from "./outbox-ask";
 import { isPinned, isSpacePinned, spaceKey, type AgentPins } from "./pins";
 import { movedPin, togglePin, toggleSpacePin, toggled } from "./pin-moves";
 import { isMuted, toggleMute } from "./session-actions";

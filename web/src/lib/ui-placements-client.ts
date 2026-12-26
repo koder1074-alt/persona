@@ -9,7 +9,7 @@ import { privatePlacementOwner, publicPlacementOwner, publicPlacementSource } fr
 import { webUIPlacementScope, type UIPlacementFormFactor } from "./ui-placements-projection";
 import {
   uIPlacementManagerID, uIPlacementScope, type UIPlacementBucket, type UIPlacementLayout, type UIPlacementOp, type UIPlacementOwnerRef,
-  type UIPlacementPatch, type UIPlacementPlan, type UIPlacementPlanSource, type UIPlacementPresetID, type UIPlacementProtectedUndo,
+  type UIPlacementPatch, type UIPlacementPresetID, type UIPlacementProtectedUndo,
   type UIPlacementReceipt, type UIPlacementRecommendation, type UIPlacementResolvedBucket, type UIPlacementRevision, type UIPlacementScope,
   type UIPlacementTimelineBucket,
 } from "./ui-placements-wire";
@@ -59,12 +59,12 @@ type Connection = {
   observation: number;
 };
 
-const PUBLIC_PATH = "/navigation/placements";
+export const PUBLIC_PATH = "/navigation/placements";
 const RESOLVED_V1_FEATURE = "ui_placements_resolved_v1";
 const ENTRY_PRESENTATION_VIEW_PREFIX = "?view=ui_placements_entry_presentation_v1";
 const loadEdits = () => import("./ui-placements-edits");
 
-function ownerKey(owner: UIPlacementOwnerRef): string {
+export function ownerKey(owner: UIPlacementOwnerRef): string {
   return JSON.stringify([owner.kind, owner.hub_scope, owner.manager_id]);
 }
 
@@ -339,7 +339,7 @@ function createPlacementStore(config: PlacementStoreConfig) {
   };
 }
 
-const publicStore = createPlacementStore({
+export const publicStore = createPlacementStore({
   label: "public",
   parseOwner: publicPlacementOwner,
   pathFor: () => PUBLIC_PATH,
@@ -355,8 +355,8 @@ let usageOwner: UIPlacementOwnerRef | undefined;
 let usageSync: (() => void) | undefined;
 let assistantGeneration = 0;
 let lastManager = shownManager();
-let capabilities: PublicPlacementCapabilities = Object.freeze({ planV1: false, timelineV2: false });
-const capabilityListeners = new Set<() => void>();
+export let capabilities: PublicPlacementCapabilities = Object.freeze({ planV1: false, timelineV2: false });
+export const capabilityListeners = new Set<() => void>();
 
 function setCapabilities(planV1: boolean, timelineV2: boolean) {
   if (capabilities.planV1 === planV1 && capabilities.timelineV2 === timelineV2) return;
@@ -364,21 +364,8 @@ function setCapabilities(planV1: boolean, timelineV2: boolean) {
   capabilityListeners.forEach((listener) => listener());
 }
 
-function subscribePublicUIPlacementCapabilities(listener: () => void): () => void {
-  capabilityListeners.add(listener);
-  return () => { capabilityListeners.delete(listener); };
-}
-
 export function publicPlacementsCapabilities(): PublicPlacementCapabilities {
   return capabilities;
-}
-
-export function usePublicUIPlacementsCapabilities(): PublicPlacementCapabilities {
-  return useSyncExternalStore(
-    subscribePublicUIPlacementCapabilities,
-    publicPlacementsCapabilities,
-    publicPlacementsCapabilities,
-  );
 }
 
 export function publicUsageOwner() { return usageOwner; }
@@ -502,70 +489,6 @@ export function publicPlacementsReadOnly(): PublicPlacementReadOnlyReason | unde
 
 export function subscribePublicUIPlacements(listener: () => void): () => void {
   return publicStore.subscribe(listener);
-}
-
-/**
- * Fetch a stateless server-computed diff plan (`ui_placements_plan_v1`) for one scope against the current
- * recommendation or a named preset. Preserves the active public GET negotiation parameters.
- */
-export async function fetchPublicUIPlacementPlan(options: {
-  scope: UIPlacementScope;
-  source: UIPlacementPlanSource;
-  signal?: AbortSignal;
-}): Promise<UIPlacementPlan> {
-  const connection = publicStore.live;
-  if (!capabilities.planV1 || !connection || publicStore.readOnly) {
-    throw new ApiError(404, "UI placement plans are unavailable", { code: "unsupported" });
-  }
-  const params = new URLSearchParams(connection.view.startsWith("?") ? connection.view.slice(1) : "");
-  params.set("scope", options.scope);
-  params.set("source", options.source.kind);
-  if (options.source.kind === "preset" && options.source.preset_id) {
-    params.set("preset", options.source.preset_id);
-  }
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  if (connection.lifetime.signal.aborted || options.signal?.aborted) {
-    controller.abort();
-  } else {
-    connection.lifetime.signal.addEventListener("abort", abort, { once: true });
-    options.signal?.addEventListener("abort", abort, { once: true });
-  }
-  const key = ownerKey(connection.owner);
-  const current = () =>
-    !controller.signal.aborted &&
-    connection.credential === credentialOwner() &&
-    publicStore.live === connection;
-  try {
-    const plan = await api<UIPlacementPlan>(`${PUBLIC_PATH}/plan?${params.toString()}`, {
-      signal: controller.signal,
-      priority: "low",
-      skipManagerSelection: true,
-      isAuthContextCurrent: current,
-    });
-    const planOwner = publicPlacementOwner(plan?.owner);
-    const expectedPresetId = options.source.kind === "preset" ? options.source.preset_id : undefined;
-    if (
-      !plan ||
-      !planOwner ||
-      ownerKey(planOwner) !== key ||
-      typeof plan.revision !== "string" ||
-      plan.revision === "" ||
-      typeof plan.plan_digest !== "string" ||
-      plan.plan_digest === "" ||
-      plan.scope !== options.scope ||
-      plan.source?.kind !== options.source.kind ||
-      (plan.source.preset_id ?? undefined) !== expectedPresetId ||
-      !Array.isArray(plan.changes) ||
-      (plan.timeline_changes !== undefined && !Array.isArray(plan.timeline_changes))
-    ) {
-      throw new Error("Invalid public UI placement plan response");
-    }
-    return plan;
-  } finally {
-    connection.lifetime.signal.removeEventListener("abort", abort);
-    options.signal?.removeEventListener("abort", abort);
-  }
 }
 
 /** Submit the batch against the snapshot the editor used. A write acknowledgement identifies its commit. The

@@ -4,7 +4,8 @@ import { addCatalogs, initI18n } from "../../i18n";
 import { ApiError } from "../../lib/api";
 import { startConversation } from "../../lib/assistant-start";
 import { machineID, sessionID } from "../../lib/ids-wire";
-import { adoptConversation, outboxEntry, outboxWentIn, queueToSession, retryOutboxEntry, type OutboxEntry } from "../../lib/outbox";
+import { outboxEntry, outboxWentIn, retryOutboxEntry, type OutboxEntry } from "../../lib/outbox";
+import { adoptConversation, queueToSession } from "../../lib/outbox-ask";
 import { refreshAssistant } from "../../lib/store";
 import {
   handoffPersonalTodoToMain,
@@ -24,12 +25,15 @@ vi.mock("../../lib/assistant-start", () => ({
 }));
 vi.mock("../../lib/outbox", async (original) => ({
   ...(await original<typeof import("../../lib/outbox")>()),
-  adoptConversation: vi.fn(),
-  noteSent: vi.fn(),
   outboxEntry: vi.fn(),
   outboxWentIn: vi.fn(() => false),
-  queueToSession: vi.fn(),
   retryOutboxEntry: vi.fn(),
+}));
+vi.mock("../../lib/outbox-ask", async (original) => ({
+  ...(await original<typeof import("../../lib/outbox-ask")>()),
+  adoptConversation: vi.fn(),
+  noteSent: vi.fn(),
+  queueToSession: vi.fn(),
 }));
 vi.mock("../../lib/store", async (original) => ({
   ...(await original<typeof import("../../lib/store")>()),
