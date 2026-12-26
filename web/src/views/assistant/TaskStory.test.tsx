@@ -420,6 +420,8 @@ describe("Task Story evidence presentation", () => {
     act(() => todoReadsChanged());
     expect(fetchTodoJourney).toHaveBeenCalledTimes(4);
     invalidateDomainDetailCache();
+    act(() => todoReadsChanged({ id: "other", manager: row.manager }));
+    expect(fetchTodoJourney).toHaveBeenCalledTimes(4);
     act(() => todoReadsChanged());
     await flush();
     expect(fetchTodoJourney).toHaveBeenCalledTimes(5);

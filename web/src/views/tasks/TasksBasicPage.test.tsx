@@ -1748,6 +1748,18 @@ describe("TaskDetailView independent (manager, id) cold read and 5 closed loops"
           dismissed = false;
           return json({ review_at: reviewAt });
         }
+        if (url.endsWith("/tasks/todo_dismiss/journey")) {
+          const next_action = { action: "answer_decision", reason: "owner_decision_pending", age_seconds: 0 };
+          return json({ todo_id: "todo_dismiss", title: "Release", events: [], next_action, history_limits: [], story: {
+            task: { id: "todo_dismiss", title: "Release", title_known: true, evidence: [] },
+            current: { status: "open", delivery_state: "unknown", evidence: [] }, next_action,
+            criteria_known: true, criteria: [], blockers_known: true, blockers: [],
+            prior_decisions_known: true, prior_decisions: [], history_limits: [], pending_decision_known: true,
+            // An unanswered round can still be in the ledger when the owner has dismissed it.
+            pending_decision: { ask_id: "ask", ask: askPayload, asked_at: askPayload.asked_at, evidence: [] },
+            as_of: reviewAt, source_revision: dismissed ? "after-dismiss" : "open",
+          } });
+        }
         if (url.endsWith("/tasks/todo_dismiss")) {
           // Real manager keeps returning `ask` after dismiss; durable dismissal is signaled by `decision_review.dismissal_id`.
           return json(
@@ -1774,6 +1786,9 @@ describe("TaskDetailView independent (manager, id) cold read and 5 closed loops"
 
     act(() => root.render(<TaskDetailView taskId="todo_dismiss" manager="team-mgr" />));
     await flush();
+    const diagram = () => host.querySelector("[data-task-story-diagram]");
+    const decision = () => diagram()?.querySelector('[data-select-node="blocker"]');
+    expect(decision()?.textContent).toContain(askPayload.verdict);
 
     // Dismiss decision -> sends review_at from supervision review round (not asked_at key).
     const dismissBtn = [...host.querySelectorAll("button")].find(
@@ -1785,6 +1800,8 @@ describe("TaskDetailView independent (manager, id) cold read and 5 closed loops"
 
     const dismissCall = calls.find((c) => c.method === "POST" && c.url === "/api/v1/tasks/todo_dismiss/decision-dismiss");
     expect(dismissCall?.body).toEqual({ review_at: reviewAt });
+    expect(diagram()?.getAttribute("data-source-revision")).toBe("after-dismiss");
+    expect(decision()).toBeNull();
 
     // Even though the real manager keeps returning `ask`, the interactive decision options are hidden and Undo stays reachable.
     expect(host.textContent).not.toContain("Approve the flat /tasks release scope?");
@@ -1818,6 +1835,8 @@ describe("TaskDetailView independent (manager, id) cold read and 5 closed loops"
       (c) => c.method === "POST" && c.url === "/api/v1/tasks/todo_dismiss/decision-undo-dismiss",
     );
     expect(undoCall?.body).toEqual({ review_at: reviewAt, dismissal_id: "dismiss_receipt_1" });
+    expect(diagram()?.getAttribute("data-source-revision")).toBe("open");
+    expect(decision()?.textContent).toContain(askPayload.verdict);
     expect(host.textContent).toContain("Approve the flat /tasks release scope?");
     expect(host.textContent).toContain("Ship flat core");
     expect(

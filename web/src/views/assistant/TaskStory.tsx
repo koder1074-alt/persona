@@ -210,8 +210,8 @@ function EventList({ events, todoId }: { events: readonly TodoJourneyEvent[]; to
   </li>)}</ul>;
 }
 
-function useJourney(todo: Pick<Todo, "id" | "manager" | "updated_at" | "card_version">) {
-  const { id, manager, updated_at, card_version } = todo;
+function useJourney(todo: Todo) {
+  const { id, manager, updated_at, card_version, decision_review, decision_later, ask } = todo;
   const key = journeyKey(todo);
   // The connection pill has a grace period. The evidence must go stale at the actual drop,
   // and stay stale until a read started after the next authenticated hello succeeds.
@@ -229,14 +229,18 @@ function useJourney(todo: Pick<Todo, "id" | "manager" | "updated_at" | "card_ver
   useEffect(() => {
     let previous = domainDetailGeneration(id).global;
     return onTodoReadsChanged((change) => {
-      const current = domainDetailGeneration(id).global;
-      const invalidated = previous !== current;
-      previous = current;
-      if (change === "detail" || (change === undefined && invalidated) ||
+      if (change === undefined) {
+        // Only the completed list read consumes its epoch. A different task can
+        // publish a write while that read is still in flight.
+        const current = domainDetailGeneration(id).global;
+        if (current !== previous) retry();
+        previous = current;
+      } else if (change === "detail" ||
         (typeof change === "object" && change.id === id && (!change.manager || !manager || change.manager === manager))) retry();
     });
   }, [id, manager, retry]);
   const [state, setState] = useState<JourneyState>({ key, status: "loading" });
+  // A dismissal, undo or deferral changes the visible round without editing the task.
   useEffect(() => {
     const controller = new AbortController();
     // Refresh a loaded task in place. A task/manager switch is loading immediately through the keyed render below.
@@ -249,7 +253,8 @@ function useJourney(todo: Pick<Todo, "id" | "manager" | "updated_at" | "card_ver
         : { key, status: "error", error });
     });
     return () => controller.abort();
-  }, [id, manager, updated_at, card_version, generation, key]);
+  }, [id, manager, updated_at, card_version, generation, key, ask?.asked_at,
+    decision_review?.review_at, decision_review?.dismissal_id, decision_later?.receipt]);
   const current: JourneyState = state.key === key ? state : { key, status: "loading" };
   const stale = current.status === "ready" && (!online || current.generation !== generation || current.error !== undefined);
   return { state: current, stale, retry };
