@@ -198,20 +198,20 @@ func readJSONStringPrefix(b []byte, start int) (string, int, bool) {
 					continue
 				}
 				if utf16.IsSurrogate(r1) {
-					if j+12 <= len(b) && b[j+6] == '\\' && b[j+7] == 'u' {
-						if r2, ok2 := parseHex4(b[j+8 : j+12]); ok2 {
-							if dec := utf16.DecodeRune(r1, r2); dec != unicode.ReplacementChar {
-								sb.WriteRune(dec)
-								j += 12
-								continue
+					if r1 >= 0xD800 && r1 <= 0xDBFF {
+						if j+12 <= len(b) {
+							if b[j+6] == '\\' && b[j+7] == 'u' {
+								if r2, ok2 := parseHex4(b[j+8 : j+12]); ok2 {
+									if dec := utf16.DecodeRune(r1, r2); dec != unicode.ReplacementChar {
+										sb.WriteRune(dec)
+										j += 12
+										continue
+									}
+								}
 							}
+						} else if isPartialUnicodeEscape(b[j+6:]) {
+							return sb.String(), len(b), false
 						}
-						sb.WriteRune(unicode.ReplacementChar)
-						j += 6
-						continue
-					}
-					if j+6 < len(b) && b[j+6] == '\\' && j+12 > len(b) && (j+7 == len(b) || b[j+7] == 'u') {
-						return sb.String(), len(b), false
 					}
 					sb.WriteRune(unicode.ReplacementChar)
 					j += 6
@@ -238,6 +238,27 @@ func readJSONStringPrefix(b []byte, start int) (string, int, bool) {
 		j++
 	}
 	return sb.String(), len(b), false
+}
+
+func isPartialUnicodeEscape(tail []byte) bool {
+	if len(tail) == 0 {
+		return true
+	}
+	if tail[0] != '\\' {
+		return false
+	}
+	if len(tail) == 1 {
+		return true
+	}
+	if tail[1] != 'u' {
+		return false
+	}
+	for _, c := range tail[2:] {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
 
 func parseHex4(b []byte) (rune, bool) {

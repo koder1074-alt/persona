@@ -249,8 +249,41 @@ func TestRapidParseTaskMessageFieldsTruncationAndEscapes(t *testing.T) {
 		if !utf8.ValidString(partial.sender) || !utf8.ValidString(partial.timestamp) || !utf8.ValidString(partial.content) {
 			rt.Fatalf("cut=%d produced invalid UTF-8: %+v", cut, partial)
 		}
+		if partial.sender != "" && !strings.HasPrefix(sender, partial.sender) {
+			rt.Fatalf("cut=%d partial sender %q is not a prefix of %q", cut, partial.sender, sender)
+		}
+		if partial.timestamp != "" && !strings.HasPrefix(ts, partial.timestamp) {
+			rt.Fatalf("cut=%d partial timestamp %q is not a prefix of %q", cut, partial.timestamp, ts)
+		}
 		if partial.content != "" && !strings.HasPrefix(content, partial.content) {
 			rt.Fatalf("cut=%d partial content %q is not a prefix of %q", cut, partial.content, content)
 		}
 	})
+}
+
+func TestParseTaskMessageFieldsAllSurrogatePrefixCuts(t *testing.T) {
+	raw := []byte(`{"sender":"a\u002fb\uD83D\uDE00","timestamp":"t\u003a1","content":"hi\uD83D\uDE00\b\f\n\t\"\\end"}`)
+	wantSender, wantTS, wantContent := "a/b😀", "t:1", "hi😀\b\f\n\t\"\\end"
+
+	for cut := 0; cut <= len(raw); cut++ {
+		got := parseTaskMessageFields(raw[:cut])
+		if !utf8.ValidString(got.sender) || !utf8.ValidString(got.timestamp) || !utf8.ValidString(got.content) {
+			t.Fatalf("cut=%d invalid UTF-8: %+v", cut, got)
+		}
+		if !strings.HasPrefix(wantSender, got.sender) {
+			t.Fatalf("cut=%d sender %q is not a prefix of %q", cut, got.sender, wantSender)
+		}
+		if !strings.HasPrefix(wantTS, got.timestamp) {
+			t.Fatalf("cut=%d timestamp %q is not a prefix of %q", cut, got.timestamp, wantTS)
+		}
+		if !strings.HasPrefix(wantContent, got.content) {
+			t.Fatalf("cut=%d content %q is not a prefix of %q", cut, got.content, wantContent)
+		}
+	}
+
+	// Lone surrogates in a complete string still decode to U+FFFD like encoding/json.
+	lone := parseTaskMessageFields([]byte(`{"sender":"hi\uD83D","content":"lo\uDE00end"}`))
+	if lone.sender != "hi\uFFFD" || lone.content != "lo\uFFFDend" {
+		t.Fatalf("lone surrogates = %+v, want hi\\uFFFD and lo\\uFFFDend", lone)
+	}
 }
