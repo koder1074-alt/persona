@@ -285,11 +285,15 @@ internal class LarkMeetingJoinViewModel(
                 // P1: a silent refresh while the manual card is shown must not replace it with a still-pending
                 // needs_grant/unavailable result. Only a real Ready answer completes the grant; an expired
                 // authorize link falls back to the ordinary Allow state so a fresh link can be requested.
+                // A valid pending link means the hub or another client started a normal grant: leave the manual
+                // card and follow that pending state so the reopen entry and grant polling take over (#43278 P2).
                 val resolvedCalendar = if (quiet) {
                     val manual = _state.value.calendar as? LarkCalendarState.ManualGrant
                     when {
                         manual == null -> calendarState
                         calendarState is LarkCalendarState.Ready -> calendarState
+                        calendarState is LarkCalendarState.NeedsGrant &&
+                            calendarState.grantPending && calendarState.grantLink != null -> calendarState
                         manual.grant.isExpired(nowMillis()) -> LarkCalendarState.NeedsGrant()
                         else -> manual
                     }
@@ -448,13 +452,21 @@ internal class LarkMeetingJoinViewModel(
 
     /**
      * Continues the manual setup after the owner registered the callback: opens the one-time authorize URL and keeps
-     * the grant poll watching. Without an authorize URL (omitted, consumed or expired) it asks the hub for a new link.
+     * the grant poll watching. Without a usable URL (omitted, consumed or expired past the TTL) it drops the stale link
+     * and asks the hub for a fresh one instead of reopening a dead URL.
      */
     fun continueManualGrant(onOpenAuthorize: (String) -> Unit) {
         val manual = _state.value.calendar as? LarkCalendarState.ManualGrant ?: return
         if (manual.requesting) return
-        val url = manual.grant.authorizeUrl
-        if (url == null) {
+        val grant = manual.grant
+        val url = grant.authorizeUrl
+        if (url == null || grant.isExpired(nowMillis())) {
+            if (grant.isExpired(nowMillis())) {
+                _state.update { cur ->
+                    val cal = cur.calendar as? LarkCalendarState.ManualGrant ?: return@update cur
+                    cur.copy(calendar = cal.copy(grant = cal.grant.copy(authorizeUrl = null)))
+                }
+            }
             requestCalendarGrant(onOpenAuthorize)
             return
         }

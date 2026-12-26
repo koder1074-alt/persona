@@ -466,6 +466,131 @@ class LarkMeetingJoinViewModelTest {
         }
     }
 
+    @Test fun silentRefreshSwitchesManualCardToPendingGrantWhenHubStartedOne() = runTest(testDispatcher) {
+        val repo = manualGrantRepo()
+        val vm = LarkMeetingJoinViewModel(FakeConnection(repo), elsewherePollMillis = 60_000L)
+        try {
+            vm.setFeatureEnabled(true)
+            vm.setMeetingsTabVisible(true)
+            vm.selectSource(MeetingSourceChoice.FeishuMeeting)
+            runCurrent()
+            vm.requestCalendarGrant { }
+            runCurrent()
+            assertTrue(vm.state.value.calendar is LarkCalendarState.ManualGrant)
+
+            // The hub (or another client) started a normal grant and hands back a valid pending link.
+            repo.upcomingAnswers += {
+                LarkUpcomingMeetings(
+                    calendar = LarkCalendarAccess.NeedsGrant,
+                    events = emptyList(),
+                    grantPending = true,
+                    grantLink = "https://accounts.example.com/verify",
+                )
+            }
+            vm.loadUpcoming(quiet = true)
+            runCurrent()
+
+            val pending = vm.state.value.calendar as? LarkCalendarState.NeedsGrant
+            assertNotNull(pending)
+            assertTrue(pending!!.grantPending)
+            assertEquals("https://accounts.example.com/verify", pending.grantLink)
+            assertFalse(pending.askingGrant)
+
+            // The pending link reopens without another grant POST; the reopen entry is no longer hidden.
+            val opened = mutableListOf<String>()
+            vm.requestCalendarGrant { opened += it }
+            runCurrent()
+            assertEquals(1, repo.grantCalls)
+            assertEquals(listOf("https://accounts.example.com/verify"), opened)
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
+    @Test fun expiredManualGrantContinueReissuesLinkInsteadOfOpeningStaleUrl() = runTest(testDispatcher) {
+        var nowMs = 1_000L
+        val repo = FakeLarkRepository().apply {
+            upcomingAnswers += { LarkUpcomingMeetings(calendar = LarkCalendarAccess.NeedsGrant, events = emptyList()) }
+            grantAnswer = {
+                if (grantCalls == 1) {
+                    throw FakeHubCodedException(503, "lark_calendar_grant_unavailable", manualGrantBody())
+                }
+                LarkCalendarGrant("https://accounts.example.com/renewed")
+            }
+        }
+        val vm = LarkMeetingJoinViewModel(
+            FakeConnection(repo),
+            nowMillis = { nowMs },
+            elsewherePollMillis = 60_000L,
+        )
+        try {
+            vm.setFeatureEnabled(true)
+            vm.setMeetingsTabVisible(true)
+            vm.selectSource(MeetingSourceChoice.FeishuMeeting)
+            runCurrent()
+            vm.requestCalendarGrant { }
+            runCurrent()
+            val manual = vm.state.value.calendar as LarkCalendarState.ManualGrant
+            assertNotNull(manual.grant.authorizeUrl)
+
+            // Past the 10 minute one-time-link TTL, Continue must re-request rather than open the stale URL.
+            nowMs += MANUAL_GRANT_TTL_MILLIS + 1
+            val opened = mutableListOf<String>()
+            vm.continueManualGrant { opened += it }
+            runCurrent()
+
+            assertEquals(2, repo.grantCalls)
+            assertEquals(listOf("https://accounts.example.com/renewed"), opened)
+            assertFalse(opened.any { it.contains("one-time") })
+            val pending = vm.state.value.calendar as? LarkCalendarState.NeedsGrant
+            assertNotNull(pending)
+            assertTrue(pending!!.grantPending)
+            assertEquals("https://accounts.example.com/renewed", pending.grantLink)
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
+    @Test fun expiredManualGrantContinueClearsOldUrlWhenReissueFails() = runTest(testDispatcher) {
+        var nowMs = 1_000L
+        val repo = FakeLarkRepository().apply {
+            upcomingAnswers += { LarkUpcomingMeetings(calendar = LarkCalendarAccess.NeedsGrant, events = emptyList()) }
+            grantAnswer = {
+                if (grantCalls == 1) {
+                    throw FakeHubCodedException(503, "lark_calendar_grant_unavailable", manualGrantBody())
+                }
+                throw IOException("grant exchange failed")
+            }
+        }
+        val vm = LarkMeetingJoinViewModel(
+            FakeConnection(repo),
+            nowMillis = { nowMs },
+            elsewherePollMillis = 60_000L,
+        )
+        try {
+            vm.setFeatureEnabled(true)
+            vm.setMeetingsTabVisible(true)
+            vm.selectSource(MeetingSourceChoice.FeishuMeeting)
+            runCurrent()
+            vm.requestCalendarGrant { }
+            runCurrent()
+
+            nowMs += MANUAL_GRANT_TTL_MILLIS + 1
+            val opened = mutableListOf<String>()
+            vm.continueManualGrant { opened += it }
+            runCurrent()
+
+            assertEquals(2, repo.grantCalls)
+            assertTrue(opened.isEmpty())
+            val after = vm.state.value.calendar as? LarkCalendarState.ManualGrant
+            assertNotNull(after)
+            assertNull(after!!.grant.authorizeUrl)
+            assertFalse(after.requesting)
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
     @Test fun waitingPollEvery15sJoinedAutoOpensAndCancelStopsWait() = runTest(testDispatcher) {
         val repo = FakeLarkRepository().apply {
             upcomingAnswers += { LarkUpcomingMeetings(LarkCalendarAccess.Ready, listOf(SAMPLE_EVENT)) }

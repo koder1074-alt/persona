@@ -1,8 +1,5 @@
 package persona.module.knowledge.recording
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,10 +17,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
 import persona.core.designsystem.JButtonSize
@@ -32,6 +31,7 @@ import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
+import persona.core.designsystem.rememberCopy
 import persona.module.knowledge.R
 import kotlinx.coroutines.delay
 
@@ -57,10 +57,7 @@ internal fun ManualCalendarGrantCard(
 ) {
     val palette = PersonaTheme.palette
     val shape = PersonaTheme.shapes.controlShape
-    val context = LocalContext.current
-    val clipboard = remember(context) {
-        context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    }
+    val copy = rememberCopy()
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -139,8 +136,9 @@ internal fun ManualCalendarGrantCard(
                     ),
                     onClick = {
                         grant.redirectUri?.let { uri ->
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("persona-callback-uri", uri))
-                            copied = true
+                            // The shared action owns the clipboard write and success/failure feedback; the inline
+                            // "Copied" state follows its result so a refusal never claims success (#43278 P2).
+                            if (copy(uri, null)) copied = true
                         }
                     },
                     kind = JButtonKind.Secondary,
@@ -151,33 +149,52 @@ internal fun ManualCalendarGrantCard(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
-        ) {
-            if (grant.hasConsole) {
+        if (grant.hasConsole) {
+            StackingGrantActions(
+                leading = {
+                    JButton(
+                        text = stringResource(R.string.knowledge_ui_grant_manual_console),
+                        onClick = { grant.consoleUrl?.let(onOpenConsole) },
+                        kind = JButtonKind.Secondary,
+                        size = JButtonSize.Small,
+                        icon = PersonaIcons.openExternal,
+                        modifier = Modifier.testTag("$testTagPrefix-console"),
+                    )
+                },
+                trailing = {
+                    JButton(
+                        text = stringResource(
+                            if (grant.hasAuthorize) R.string.knowledge_ui_grant_manual_continue
+                            else R.string.knowledge_ui_grant_manual_get_link,
+                            providerName,
+                        ),
+                        onClick = onContinue,
+                        kind = JButtonKind.Primary,
+                        size = JButtonSize.Small,
+                        loading = busy,
+                        modifier = Modifier.testTag("$testTagPrefix-continue"),
+                    )
+                },
+            )
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+            ) {
                 JButton(
-                    text = stringResource(R.string.knowledge_ui_grant_manual_console),
-                    onClick = { grant.consoleUrl?.let(onOpenConsole) },
-                    kind = JButtonKind.Secondary,
+                    text = stringResource(
+                        if (grant.hasAuthorize) R.string.knowledge_ui_grant_manual_continue
+                        else R.string.knowledge_ui_grant_manual_get_link,
+                        providerName,
+                    ),
+                    onClick = onContinue,
+                    kind = JButtonKind.Primary,
                     size = JButtonSize.Small,
-                    icon = PersonaIcons.openExternal,
-                    modifier = Modifier.testTag("$testTagPrefix-console"),
+                    loading = busy,
+                    modifier = Modifier.testTag("$testTagPrefix-continue"),
                 )
             }
-            JButton(
-                text = stringResource(
-                    if (grant.hasAuthorize) R.string.knowledge_ui_grant_manual_continue
-                    else R.string.knowledge_ui_grant_manual_get_link,
-                    providerName,
-                ),
-                onClick = onContinue,
-                kind = JButtonKind.Primary,
-                size = JButtonSize.Small,
-                loading = busy,
-                modifier = Modifier.testTag("$testTagPrefix-continue"),
-            )
         }
 
         if (failed) {
@@ -186,6 +203,59 @@ internal fun ManualCalendarGrantCard(
                 status = Status.NeedsYou,
                 modifier = Modifier.testTag("$testTagPrefix-error"),
             )
+        }
+    }
+}
+
+/**
+ * Two manual-grant actions kept in one row while both labels fit whole; otherwise stacked vertically with the leading
+ * action on top and each button across the row. The decision is measured from the labels' intrinsic widths, not the text
+ * size (DESIGN_SYSTEM.md 1.2 rule 3 and 3.7 `StackingButtonRow`; the Android counterpart of that pattern).
+ */
+@Composable
+private fun StackingGrantActions(
+    leading: @Composable () -> Unit,
+    trailing: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val gap = Tokens.Space.s
+    Layout(
+        content = {
+            leading()
+            trailing()
+        },
+        modifier = modifier.fillMaxWidth(),
+    ) { measurables, constraints ->
+        val gapPx = gap.roundToPx()
+        val available = constraints.maxWidth
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val leadingWidth = measurables[0].maxIntrinsicWidth(Constraints.Infinity)
+        val trailingWidth = measurables[1].maxIntrinsicWidth(Constraints.Infinity)
+        if (available == Constraints.Infinity || leadingWidth + trailingWidth + gapPx <= available) {
+            val rowWidth = if (available == Constraints.Infinity) {
+                leadingWidth + gapPx + trailingWidth
+            } else {
+                available
+            }
+            val leadingPlaceable = measurables[0].measure(loose.copy(maxWidth = leadingWidth))
+            val trailingPlaceable = measurables[1].measure(loose.copy(maxWidth = trailingWidth))
+            val height = maxOf(leadingPlaceable.height, trailingPlaceable.height)
+            layout(rowWidth, height) {
+                leadingPlaceable.placeRelative(0, (height - leadingPlaceable.height) / 2)
+                trailingPlaceable.placeRelative(
+                    leadingPlaceable.width + gapPx,
+                    (height - trailingPlaceable.height) / 2,
+                )
+            }
+        } else {
+            val fullWidth = loose.copy(minWidth = available, maxWidth = available)
+            val leadingPlaceable = measurables[0].measure(fullWidth)
+            val trailingPlaceable = measurables[1].measure(fullWidth)
+            val height = leadingPlaceable.height + gapPx + trailingPlaceable.height
+            layout(available, height) {
+                leadingPlaceable.placeRelative(0, 0)
+                trailingPlaceable.placeRelative(0, leadingPlaceable.height + gapPx)
+            }
         }
     }
 }
