@@ -123,6 +123,8 @@
   "kb_topic_tree_hint": "The knowledge map draws each topic under the topic it belongs to, and a topic page shows its subtopics at every depth instead of folding the third level and below into the second. Off by default.",
   "kb_topic_tree_activation": "Takes effect the next time the knowledge map or a topic page opens.",
   "kb_topic_tree_rollback": "Turn this off anytime to go back to one flat branch per topic. Your topics, their parents and their points are kept as they are.",
+  "project_workspace_activation": "Project pages and direction Knowledge links update immediately in this browser.",
+  "project_workspace_rollback": "Turn this off to restore the previous project pages and Knowledge links. Projects, notes, bindings and workspace files are kept.",
   "personal_todos_module_title": "Personal To-dos",
   "personal_todos_module_hint": "Lightweight personal notes, checklists, calendar, Apple Reminders import, and handoff to AI tasks.",
   "personal_todos_status_active": "Active",
