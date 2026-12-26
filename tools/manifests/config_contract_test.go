@@ -6,10 +6,11 @@
 //     hub's internal server module, and every local replace target must stay inside the repository root,
 //     with no duplicate replace for the same module.
 //  2. Configuration and credential schema depth: required keys, JSON Schema keyword sanity, default/type,
-//     range/length/enum agreement, no non-empty default on an x-secret entry list or a top-level secrets
-//     declaration, unique secret names and strict duplicate-key detection (encoding/json silently keeps the
-//     last value). Per-property "secret" and format "secret" are not legal form keywords, so credentials are
-//     declared through x-secret or the top-level secrets array rather than those dead markers.
+//     range/length/enum agreement, no default key at all on an x-secret entry list or a top-level secrets
+//     declaration (even an empty value), unique secret names and strict duplicate-key detection
+//     (encoding/json silently keeps the last value). Per-property "secret" and format "secret" are not legal
+//     form keywords, so credentials are declared through x-secret or the top-level secrets array rather than
+//     those dead markers.
 //  3. Shipped skill assets: every contributes.skills[].dir that comes from the package stays inside its
 //     extension directory, contains a non-empty SKILL.md and a valid name/description frontmatter. Skills
 //     declared with source "data" are written into the extension's data directory at runtime and are
@@ -437,16 +438,33 @@ func ccCheckProperty(name string, schema map[string]any, loc, relPath string) []
 			findings = append(findings, detail("config_bound_order", fmt.Sprintf("minimum %s is greater than maximum %s", minimum.RatString(), maximum.RatString())))
 		}
 	}
-	if minLength, minOK := ccInt(schema["minLength"]); minOK {
-		if minLength < 0 {
-			findings = append(findings, detail("config_length_invalid", fmt.Sprintf("minLength must be >= 0, got %d", minLength)))
-		}
-		if maxLength, maxOK := ccInt(schema["maxLength"]); maxOK && minLength > maxLength {
-			findings = append(findings, detail("config_length_order", fmt.Sprintf("minLength %d is greater than maxLength %d", minLength, maxLength)))
-		}
+	// Integer length/count keywords must be non-negative integral values that fit int64. A non-integer or
+	// overflowing value is a schema error rather than silently skipping the comparison.
+	minLength, minLengthPresent, minLengthValid := ccIntBound(schema, "minLength")
+	maxLength, maxLengthPresent, maxLengthValid := ccIntBound(schema, "maxLength")
+	if minLengthPresent && !minLengthValid {
+		findings = append(findings, detail("config_length_invalid", "minLength must be a non-negative integer within int64 range"))
 	}
-	if maxLength, ok := ccInt(schema["maxLength"]); ok && maxLength <= 0 {
+	if maxLengthPresent && !maxLengthValid {
+		findings = append(findings, detail("config_length_invalid", "maxLength must be a non-negative integer within int64 range"))
+	}
+	if maxLengthPresent && maxLengthValid && maxLength <= 0 {
 		findings = append(findings, detail("config_length_invalid", fmt.Sprintf("maxLength must be > 0, got %d", maxLength)))
+	}
+	if minLengthPresent && minLengthValid && maxLengthPresent && maxLengthValid && minLength > maxLength {
+		findings = append(findings, detail("config_length_order", fmt.Sprintf("minLength %d is greater than maxLength %d", minLength, maxLength)))
+	}
+
+	minItems, minItemsPresent, minItemsValid := ccIntBound(schema, "minItems")
+	maxItems, maxItemsPresent, maxItemsValid := ccIntBound(schema, "maxItems")
+	if minItemsPresent && !minItemsValid {
+		findings = append(findings, detail("config_items_invalid", "minItems must be a non-negative integer within int64 range"))
+	}
+	if maxItemsPresent && !maxItemsValid {
+		findings = append(findings, detail("config_items_invalid", "maxItems must be a non-negative integer within int64 range"))
+	}
+	if minItemsPresent && minItemsValid && maxItemsPresent && maxItemsValid && minItems > maxItems {
+		findings = append(findings, detail("config_items_order", fmt.Sprintf("minItems %d is greater than maxItems %d", minItems, maxItems)))
 	}
 
 	// Enum must be a non-empty list without duplicate values.
@@ -503,10 +521,10 @@ func ccCheckProperty(name string, schema map[string]any, loc, relPath string) []
 	if ccTypesInclude(types, "string") {
 		if value, ok := rawDefault.(string); ok {
 			n := int64(utf8.RuneCountInString(value))
-			if minLength, ok := ccInt(schema["minLength"]); ok && n < minLength {
+			if minLengthPresent && minLengthValid && n < minLength {
 				findings = append(findings, detail("config_default_length", fmt.Sprintf("default length %d is below minLength %d", n, minLength)))
 			}
-			if maxLength, ok := ccInt(schema["maxLength"]); ok && n > maxLength {
+			if maxLengthPresent && maxLengthValid && n > maxLength {
 				findings = append(findings, detail("config_default_length", fmt.Sprintf("default length %d exceeds maxLength %d", n, maxLength)))
 			}
 		}
@@ -540,9 +558,9 @@ func ccTypesInclude(types []string, want string) bool {
 }
 
 // ccCheckSecretEntryDefaults enforces the real settings-form contract for x-secret entry lists
-// (server/internal/extension/schema.go: an array property carrying an "x-secret" spec). The list itself,
-// its item schema and each entry field are write-only credentials, so a non-empty default is a plaintext
-// secret that must not ship in the manifest.
+// (docs/extensions/extensions.md "Configuration: the form subset" and server/internal/extension/schema_entries.go):
+// the list, its item schema and each entry field are write-only credentials and must not declare a default
+// key at all, even when the value is empty ("", [], {} or null).
 func ccCheckSecretEntryDefaults(schema map[string]any, loc, relPath string) []ccFinding {
 	if _, marked := schema["x-secret"]; !marked {
 		return nil
@@ -551,15 +569,15 @@ func ccCheckSecretEntryDefaults(schema map[string]any, loc, relPath string) []cc
 	report := func(at, detail string) {
 		findings = append(findings, ccFinding{Rule: "config_secret_default", Path: relPath, Detail: at + ": " + detail})
 	}
-	if raw, ok := schema["default"]; ok && ccNonEmptyPlaintext(raw) {
-		report(loc, "x-secret entry list carries a non-empty default; entry secrets are write-only")
+	if _, present := schema["default"]; present {
+		report(loc, "x-secret entry list must not declare a default key; entry secrets are write-only")
 	}
 	items, _ := schema["items"].(map[string]any)
 	if items == nil {
 		return findings
 	}
-	if raw, ok := items["default"]; ok && ccNonEmptyPlaintext(raw) {
-		report(loc+"[]", "x-secret entry carries a non-empty default; entry secrets are write-only")
+	if _, present := items["default"]; present {
+		report(loc+"[]", "x-secret entry must not declare a default key; entry secrets are write-only")
 	}
 	if props, ok := items["properties"].(map[string]any); ok {
 		for name, rawField := range props {
@@ -567,28 +585,12 @@ func ccCheckSecretEntryDefaults(schema map[string]any, loc, relPath string) []cc
 			if !ok {
 				continue
 			}
-			if raw, present := field["default"]; present && ccNonEmptyPlaintext(raw) {
-				report(loc+"."+name, "x-secret entry field carries a non-empty default; entry secrets are write-only")
+			if _, present := field["default"]; present {
+				report(loc+"."+name, "x-secret entry field must not declare a default key; entry secrets are write-only")
 			}
 		}
 	}
 	return findings
-}
-
-func ccNonEmptyPlaintext(value any) bool {
-	switch v := value.(type) {
-	case nil:
-		return false
-	case string:
-		return v != ""
-	case []any:
-		return len(v) > 0
-	case map[string]any:
-		return len(v) > 0
-	default:
-		// A present scalar (number/boolean) default is a concrete shipped value too.
-		return true
-	}
 }
 
 func ccDefaultMatchesType(value any, types []string) bool {
@@ -739,29 +741,35 @@ func ccRat(value any) (*big.Rat, bool) {
 	return nil, false
 }
 
-func ccInt(value any) (int64, bool) {
-	rat, ok := ccRat(value)
+// ccIntBound parses a non-negative integer JSON keyword that must fit int64. present reports whether the key
+// exists; valid reports whether its value is an integral, non-negative int64. An absent key is present=false.
+func ccIntBound(schema map[string]any, key string) (value int64, present bool, valid bool) {
+	raw, exists := schema[key]
+	if !exists {
+		return 0, false, true
+	}
+	rat, ok := ccRat(raw)
 	if !ok || !rat.IsInt() {
-		return 0, false
+		return 0, true, false
 	}
 	num := rat.Num()
-	if !num.IsInt64() {
-		return 0, false // beyond int64: comparisons use ccRat directly; no bounded integer keyword can carry it
+	if num.Sign() < 0 || !num.IsInt64() {
+		return 0, true, false
 	}
-	return num.Int64(), true
+	return num.Int64(), true, true
 }
 
 // ccCheckSecrets validates the top-level secrets declaration. The repository's real shape is an array of
 // objects with a "name" key; the object-map shape is accepted defensively for manifests that use it. A secret
-// declaration is write-only metadata and must not carry a non-empty default.
+// declaration is write-only metadata and must not declare a default key at all, even empty.
 func ccCheckSecrets(raw any, relPath string) []ccFinding {
 	var findings []ccFinding
 	checkDefault := func(at string, spec map[string]any) {
-		if value, present := spec["default"]; present && ccNonEmptyPlaintext(value) {
+		if _, present := spec["default"]; present {
 			findings = append(findings, ccFinding{
 				Rule:   "config_secret_default",
 				Path:   relPath,
-				Detail: at + " declares a non-empty default; top-level secrets are write-only and never ship a value",
+				Detail: at + " must not declare a default key; top-level secrets are write-only and never ship a value",
 			})
 		}
 	}
@@ -1097,23 +1105,117 @@ func ccUnquoteScalar(value string) string {
 // Real repository gate
 // ---------------------------------------------------------------------------
 
+// ccMinManifestCount and ccMinGoModCount pin the ecosystem size at the time the gate was introduced. The
+// lower bound fails if the whole extension ecosystem silently shrinks; exact directory reconciliation below
+// additionally proves the discovery helpers see every on-disk module, so neither a glob nor a walker blind
+// spot can hide extensions.
+const (
+	ccMinManifestCount = 146
+	ccMinGoModCount    = 121
+)
+
 // TestConfigContractAcrossRepository scans the actual nwverse/persona tree and must stay fully green.
 func TestConfigContractAcrossRepository(t *testing.T) {
 	root := ccRepoRoot(t)
 
-	manifests := ccManifestPaths(root)
-	if len(manifests) == 0 {
-		t.Fatalf("expected extensions/*/persona-extension.json under %s, found none", root)
+	manifestPaths := ccManifestPaths(root)
+	modPaths := ccGoModPaths(root)
+	if len(manifestPaths) < ccMinManifestCount {
+		t.Fatalf("expected >= %d extensions with persona-extension.json under %s, found %d", ccMinManifestCount, root, len(manifestPaths))
 	}
-	mods := ccGoModPaths(root)
-	if len(mods) == 0 {
-		t.Fatalf("expected extensions/**/go.mod under %s, found none", root)
+	if len(modPaths) < ccMinGoModCount {
+		t.Fatalf("expected >= %d extensions/**/go.mod under %s, found %d", ccMinGoModCount, root, len(modPaths))
 	}
-	t.Logf("scanned %d manifests and %d go.mod files under %s", len(manifests), len(mods), root)
+	t.Logf("scanned %d manifests and %d go.mod files under %s", len(manifestPaths), len(modPaths), root)
+
+	// Independent reconciliation: enumerate the directories/read directories directly rather than through
+	// the glob and WalkDir helpers under test, and require the exact same set.
+	actualManifests := ccIndependentlyListManifests(root)
+	actualMods := ccIndependentlyListGoMods(root)
+	ccAssertSameRelSet(t, "persona-extension.json discovery", ccRelSet(root, manifestPaths), actualManifests)
+	ccAssertSameRelSet(t, "go.mod discovery", ccRelSet(root, modPaths), actualMods)
 
 	findings := ccCheckContract(root)
 	for _, f := range findings {
 		t.Errorf("%s", f)
+	}
+}
+
+// ccRelSet converts absolute discovered paths into a slash-separated repository-relative set.
+func ccRelSet(root string, paths []string) map[string]bool {
+	out := make(map[string]bool, len(paths))
+	for _, p := range paths {
+		out[ccRel(root, p)] = true
+	}
+	return out
+}
+
+// ccIndependentlyListManifests lists extensions/<id>/persona-extension.json by reading the extensions
+// directory directly (one level), independent of filepath.Glob.
+func ccIndependentlyListManifests(root string) map[string]bool {
+	out := map[string]bool{}
+	entries, err := os.ReadDir(filepath.Join(root, "extensions"))
+	if err != nil {
+		return out
+	}
+	for _, entry := range entries {
+		dir := filepath.Join(root, "extensions", entry.Name())
+		info, err := os.Stat(dir)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		manifest := filepath.Join(dir, "persona-extension.json")
+		if _, err := os.Stat(manifest); err == nil {
+			out[filepath.ToSlash(filepath.Join("extensions", entry.Name(), "persona-extension.json"))] = true
+		}
+	}
+	return out
+}
+
+// ccIndependentlyListGoMods walks extensions with os.ReadDir recursively, independent of filepath.WalkDir.
+func ccIndependentlyListGoMods(root string) map[string]bool {
+	out := map[string]bool{}
+	var walk func(dir string)
+	walk = func(dir string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			full := filepath.Join(dir, entry.Name())
+			if entry.IsDir() {
+				walk(full)
+				continue
+			}
+			if entry.Name() == "go.mod" {
+				if rel, err := filepath.Rel(root, full); err == nil {
+					out[filepath.ToSlash(rel)] = true
+				}
+			}
+		}
+	}
+	walk(filepath.Join(root, "extensions"))
+	return out
+}
+
+// ccAssertSameRelSet fails when the two sets differ, printing both directions.
+func ccAssertSameRelSet(t *testing.T, label string, got map[string]bool, want map[string]bool) {
+	t.Helper()
+	var missing, extra []string
+	for rel := range want {
+		if !got[rel] {
+			missing = append(missing, rel)
+		}
+	}
+	for rel := range got {
+		if !want[rel] {
+			extra = append(extra, rel)
+		}
+	}
+	sort.Strings(missing)
+	sort.Strings(extra)
+	if len(missing) != 0 || len(extra) != 0 {
+		t.Fatalf("%s mismatch: helper missed %v; helper discovered unexpected %v", label, missing, extra)
 	}
 }
 
@@ -1521,6 +1623,24 @@ func TestConfigContractEnumDuplicate(t *testing.T) {
 	ccAssertRule(t, ccCheckConfigurationContracts(tr.root), "config_enum_duplicate")
 }
 
+func TestConfigContractLengthBoundOverflowIsReported(t *testing.T) {
+	// 2^63 is beyond int64: the bound must be reported as invalid instead of silently skipping ordering.
+	tr := ccNewTree(t)
+	manifest := ccValidManifest()
+	manifest["configuration"] = map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"s": map[string]any{
+				"type":      "string",
+				"minLength": json.Number("9223372036854775808"),
+				"maxLength": 1,
+			},
+		},
+	}
+	tr.manifest("alpha", manifest)
+	ccAssertRule(t, ccCheckConfigurationContracts(tr.root), "config_length_invalid")
+}
+
 func TestConfigContractDefaultTypeMismatch(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -1614,89 +1734,104 @@ func TestConfigContractEmptyEnumValueIsAllowed(t *testing.T) {
 }
 
 func TestConfigContractSecretEntryListDefaultBlocked(t *testing.T) {
-	entryList := func(extra map[string]any) map[string]any {
-		items := map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"name": map[string]any{"type": "string"},
-			},
-		}
-		schema := map[string]any{
+	entryList := func() map[string]any {
+		return map[string]any{
 			"type":     "array",
 			"maxItems": 3,
 			"x-secret": map[string]any{"name": "account_key", "title": "Account key"},
-			"items":    items,
-		}
-		for k, v := range extra {
-			if k == "item-property-default" {
-				items["properties"].(map[string]any)["name"].(map[string]any)["default"] = v
-				continue
-			}
-			schema[k] = v
-		}
-		return schema
-	}
-
-	cases := map[string]map[string]any{
-		"list default":        {"default": []any{map[string]any{"name": "plaintext"}}},
-		"entry default":       {"items": map[string]any{"type": "object", "default": map[string]any{"name": "x"}}},
-		"entry field default": {"item-property-default": "plaintext-name"},
-	}
-	for name, extra := range cases {
-		t.Run(name, func(t *testing.T) {
-			tr := ccNewTree(t)
-			manifest := ccValidManifest()
-			manifest["configuration"] = map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"accounts": entryList(extra)},
-			}
-			tr.manifest("alpha", manifest)
-			ccAssertRule(t, ccCheckConfigurationContracts(tr.root), "config_secret_default")
-		})
-	}
-}
-
-func TestConfigContractSecretEntryListWithoutDefaultAllowed(t *testing.T) {
-	for _, withEmptyDefault := range []bool{false, true} {
-		t.Run(fmt.Sprintf("empty-default=%v", withEmptyDefault), func(t *testing.T) {
-			tr := ccNewTree(t)
-			schema := map[string]any{
-				"type":     "array",
-				"maxItems": 3,
-				"x-secret": map[string]any{"name": "account_key", "title": "Account key"},
-				"items": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"name": map[string]any{"type": "string"},
-					},
+			"items": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string"},
 				},
-			}
-			if withEmptyDefault {
-				// An empty container carries no secret; the gate only flags non-empty plaintext defaults.
-				schema["default"] = []any{}
-			}
+			},
+		}
+	}
+	// Any default key on the list is forbidden, including empty values and null.
+	for name, value := range map[string]any{
+		"plaintext":    "plaintext",
+		"empty string": "",
+		"empty array":  []any{},
+		"empty object": map[string]any{},
+		"null":         nil,
+	} {
+		t.Run("list default "+name, func(t *testing.T) {
+			schema := entryList()
+			schema["default"] = value
+			tr := ccNewTree(t)
 			manifest := ccValidManifest()
 			manifest["configuration"] = map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"accounts": schema},
 			}
 			tr.manifest("alpha", manifest)
-			findings := ccCheckConfigurationContracts(tr.root)
-			if got := ccFindingsByRule(findings)["config_secret_default"]; len(got) != 0 {
-				t.Fatalf("unexpected secret default finding: %v", got)
-			}
+			ccAssertRule(t, ccCheckConfigurationContracts(tr.root), "config_secret_default")
 		})
+	}
+
+	t.Run("entry default empty string", func(t *testing.T) {
+		schema := entryList()
+		schema["items"].(map[string]any)["default"] = ""
+		tr := ccNewTree(t)
+		manifest := ccValidManifest()
+		manifest["configuration"] = map[string]any{"type": "object", "properties": map[string]any{"accounts": schema}}
+		tr.manifest("alpha", manifest)
+		ccAssertRule(t, ccCheckConfigurationContracts(tr.root), "config_secret_default")
+	})
+	t.Run("entry field default empty string", func(t *testing.T) {
+		schema := entryList()
+		schema["items"].(map[string]any)["properties"].(map[string]any)["name"].(map[string]any)["default"] = ""
+		tr := ccNewTree(t)
+		manifest := ccValidManifest()
+		manifest["configuration"] = map[string]any{"type": "object", "properties": map[string]any{"accounts": schema}}
+		tr.manifest("alpha", manifest)
+		ccAssertRule(t, ccCheckConfigurationContracts(tr.root), "config_secret_default")
+	})
+}
+
+func TestConfigContractSecretEntryListWithoutDefaultKeyAllowed(t *testing.T) {
+	tr := ccNewTree(t)
+	schema := map[string]any{
+		"type":     "array",
+		"maxItems": 3,
+		"x-secret": map[string]any{"name": "account_key", "title": "Account key"},
+		"items": map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name": map[string]any{"type": "string"},
+			},
+		},
+	}
+	manifest := ccValidManifest()
+	manifest["configuration"] = map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"accounts": schema},
+	}
+	tr.manifest("alpha", manifest)
+	findings := ccCheckConfigurationContracts(tr.root)
+	if got := ccFindingsByRule(findings)["config_secret_default"]; len(got) != 0 {
+		t.Fatalf("a secret list without a default key should be clean, got %v", got)
 	}
 }
 
 func TestConfigContractTopLevelSecretDefaultBlocked(t *testing.T) {
-	tr := ccNewTree(t)
-	manifest := ccValidManifest()
-	manifest["secrets"] = []any{
-		map[string]any{"name": "api_key", "title": "API key", "default": "plaintext-token"},
+	for name, value := range map[string]any{
+		"plaintext":    "plaintext-token",
+		"empty string": "",
+		"empty array":  []any{},
+		"empty object": map[string]any{},
+		"null":         nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := ccNewTree(t)
+			manifest := ccValidManifest()
+			manifest["secrets"] = []any{
+				map[string]any{"name": "api_key", "title": "API key", "default": value},
+			}
+			tr.manifest("alpha", manifest)
+			ccAssertRule(t, ccCheckConfigurationContracts(tr.root), "config_secret_default")
+		})
 	}
-	tr.manifest("alpha", manifest)
-	ccAssertRule(t, ccCheckConfigurationContracts(tr.root), "config_secret_default")
 }
 
 func TestConfigContractTopLevelSecretWithoutDefaultAllowed(t *testing.T) {
