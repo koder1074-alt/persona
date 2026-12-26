@@ -153,7 +153,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			if conversation := n.agyConversation(id, agent.PaneID); conversation != "" {
 				agyConversations[id] = conversation
 				if !agyStopped(agent.AgentStatus) {
-					agyRuntimeIDs[id] = agyAgent + "-" + conversation
+					agyRuntimeIDs[id] = cmp.Or(n.agyPrefixForRoot(n.agyRootKnownFor(conversation)), agyAgent+"-") + conversation
 				}
 			}
 		}

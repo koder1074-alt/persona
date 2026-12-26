@@ -1424,7 +1424,7 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 				waits = runtimeInputReports(params)
 			}
 			x := runtimeRowExtras(params, len(p.Sessions))
-			if h.id() == agyRuntimeID {
+			if localAgyCompactionRuntime(h) {
 				agy = agyRowExtrasFrom(params)
 			}
 			h.setResume(x.resume)

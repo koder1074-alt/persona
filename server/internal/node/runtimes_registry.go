@@ -2465,7 +2465,7 @@ func (b *runtimeRegistry) setSessionList(h *runtimeConn, list []proto.Session, a
 
 // takeSessionList transfers the rows to the registry. A publisher that keeps
 // reading its snapshot after this call must supply an independent copy.
-func (b *runtimeRegistry) takeSessionList(h *runtimeConn, list []proto.Session, agy agyRowExtras, waits map[runtimeInputKey]runtimeInputReport) (map[string]runtimeWatchAttempt, []string) {
+func (b *runtimeRegistry) takeSessionList(h *runtimeConn, list []proto.Session, extras agyRowExtras, waits map[runtimeInputKey]runtimeInputReport) (map[string]runtimeWatchAttempt, []string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.conns[h.serial] != h || h.superseded {
@@ -2498,12 +2498,12 @@ func (b *runtimeRegistry) takeSessionList(h *runtimeConn, list []proto.Session, 
 			h.closed = keepClosed
 		}
 	}
-	h.agyPaneBackground = agy.background
-	h.agyNative = agy.native
-	h.agyACPActive = agy.acpActive
-	h.agyACPPIDs = agy.acpPIDs
+	h.agyPaneBackground = extras.background
+	h.agyNative = extras.native
+	h.agyACPActive = extras.acpActive
+	h.agyACPPIDs = extras.acpPIDs
 	h.inputWaits = b.reconcileInputs(h, list, waits)
-	if h.hello.Runtime == agyRuntimeID && h.daemon == "" {
+	if agy.IsLocalCompactionRuntime(h.hello.Agent, h.hello.Runtime, h.daemon, h.hello.Caps.RemoteAgent) {
 		h.agyPreviews = nextAgyPreviews(h.agyPreviews, list)
 	}
 	rt := h.hello.Runtime
