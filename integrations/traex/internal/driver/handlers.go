@@ -355,7 +355,10 @@ func (d *Driver) startTurnWithApp(ctx context.Context, app *apprun.Server, gen u
 	d.turns.registerGen(gen, turnID)
 	d.mu.Lock()
 	if st := d.resolveStateLocked(sid); st != nil {
-		st.turnID = turnID
+		// turn/completed can arrive before the turn/start response.
+		if !d.turns.finished(turnID) {
+			st.turnID = turnID
+		}
 		if opts.Model != "" {
 			st.Model = opts.Model
 		}
@@ -380,16 +383,16 @@ func (d *Driver) handleInterrupt(ctx context.Context, _ string, raw json.RawMess
 		// Untracked here, but another terminal may be running it: claim nothing about the turn.
 		return map[string]any{"ok": true}, nil
 	}
+	// First, because replacing an exited app-server forgets the turns it was running.
+	app, err := d.ensureApp(ctx)
+	if err != nil {
+		return nil, err
+	}
 	d.mu.Lock()
 	threadID, turnID := st.AppThread, st.turnID
 	d.mu.Unlock()
 	if threadID == "" {
 		threadID = d.identity.ResolveThread(p.SessionID)
-	}
-
-	app, err := d.ensureApp(ctx)
-	if err != nil {
-		return nil, err
 	}
 	if err := app.Client().InterruptTurn(ctx, threadID, turnID); err != nil {
 		return nil, runtimesdk.NewRPCError(runtimesdk.ErrCodeInternal, err.Error(), nil)
