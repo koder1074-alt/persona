@@ -101,6 +101,8 @@ func TestEvaluateWithOSSandboxAllowsReadonlyCommandsAndKeepsRedlines(t *testing.
 		`jq 'to_entries[] | .key' .env`,
 		`jq 'to_entries[] | .key' innocent_link`,
 		`jq '.key' < .env`,
+		`yq '.a | load_str(".env")' data.yaml`,
+		`yq '[load_props(".env")]' data.yaml`,
 		`rg -n 'hub.json' ~/.ssh/id_ed25519`,
 		`rg -f .env server/`,
 		`git show HEAD:.env`,

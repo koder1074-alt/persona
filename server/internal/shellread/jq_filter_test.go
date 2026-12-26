@@ -79,6 +79,13 @@ func TestSafeJqFilterExprAllowed(t *testing.T) {
 		`select(.name != "")`,
 		`has("")`,
 
+		// yq file-loader names remain usable as field accesses and object keys
+		`.load_str`,
+		`.load_props`,
+		`.load_xml`,
+		`{load_str: .a}`,
+		`{load_base64: .load_str}`,
+
 		// Quoted object keys
 		`."dev-dependencies"`,
 		`.pkg."dev-dependencies"."ts-node"`,
@@ -149,6 +156,22 @@ func TestSafeJqFilterExprRejected(t *testing.T) {
 		`(.a // env)`,
 		`.a..b`,
 		`load("secret.yaml")`,
+		`load_str("secret.yaml")`,
+		`loadstr("secret.yaml")`,
+		`str_load("secret.yaml")`,
+		`strload("secret.yaml")`,
+		`load_xml("secret.xml")`,
+		`loadxml("secret.xml")`,
+		`xml_load("secret.xml")`,
+		`xmlload("secret.xml")`,
+		`load_props(".env")`,
+		`loadprops(".env")`,
+		`load_base64("secret.txt")`,
+		`loadbase64("secret.txt")`,
+		`.a | load_str(".env")`,
+		`[load_str(".env")]`,
+		`{a: load_props(".env")}`,
+		`select(load_xml("secret.xml"))`,
 		`eval(.x)`,
 
 		// Unsafe string interpolation, quotes, unterminated strings
@@ -262,6 +285,9 @@ func TestYqProjectionsAndInterpolatedStrings(t *testing.T) {
 		{"yq", `{label: "\(.k // "a=b"): \(.v // "c=d")"}`},
 		{"yq", `(.items[] | "\("prefix=\(.a // "k=v")")")`},
 		{"yq", `(.a == "x=1" and .b != "y=2")`},
+		// Field accesses and object keys named like yq file loaders stay allowed.
+		{"yq", `.load_str`},
+		{"yq", `{load_str: .load_props}`},
 	}
 	for _, w := range allowedYqQuery {
 		if !YqQuery(w) {
@@ -297,6 +323,21 @@ func TestYqProjectionsAndInterpolatedStrings(t *testing.T) {
 		{"yq", `{k: load("secret.yaml")}`},
 		{"yq", `(strenv(TOKEN))`},
 		{"yq", `["\(env)"]`},
+		// Every yq file-loading operator spelling is refused inside projections.
+		{"yq", `[load_str(".env")]`},
+		{"yq", `[loadstr(".env")]`},
+		{"yq", `[str_load(".env")]`},
+		{"yq", `[strload(".env")]`},
+		{"yq", `[load_xml(".env")]`},
+		{"yq", `[loadxml(".env")]`},
+		{"yq", `[xml_load(".env")]`},
+		{"yq", `[xmlload(".env")]`},
+		{"yq", `[load_props(".env")]`},
+		{"yq", `[loadprops(".env")]`},
+		{"yq", `[load_base64(".env")]`},
+		{"yq", `[loadbase64(".env")]`},
+		{"yq", `.a | load_str(".env")`},
+		{"yq", `{k: load_props(".env")}`},
 	}
 	for _, w := range refusedYqQuery {
 		if YqQuery(w) {

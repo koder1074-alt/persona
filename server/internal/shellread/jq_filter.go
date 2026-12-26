@@ -12,16 +12,30 @@ const (
 
 // jqBlockedIdents lists jq/yq primitives that access external files, modules,
 // or process environment variables. Field accesses (`.env`, `.load`) and object
-// literal keys (`{env: .a}`) remain permitted.
+// literal keys (`{env: .a}`) remain permitted. yq spells its file loaders as
+// the operator family `load`, `load_?str`/`str_?load`, `load_?xml`/`xml_?load`,
+// `load_?props`, and `load_?base64`, so every spelling is listed.
 var jqBlockedIdents = map[string]bool{
-	"import":   true,
-	"include":  true,
-	"module":   true,
-	"env":      true,
-	"strenv":   true,
-	"envsubst": true,
-	"load":     true,
-	"eval":     true,
+	"import":      true,
+	"include":     true,
+	"module":      true,
+	"env":         true,
+	"strenv":      true,
+	"envsubst":    true,
+	"load":        true,
+	"loadstr":     true,
+	"load_str":    true,
+	"strload":     true,
+	"str_load":    true,
+	"loadxml":     true,
+	"load_xml":    true,
+	"xmlload":     true,
+	"xml_load":    true,
+	"loadprops":   true,
+	"load_props":  true,
+	"loadbase64":  true,
+	"load_base64": true,
+	"eval":        true,
 }
 
 func isJqIdentStart(b byte) bool {
