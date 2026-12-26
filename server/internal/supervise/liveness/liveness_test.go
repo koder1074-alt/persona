@@ -1,6 +1,7 @@
 package liveness_test
 
 import (
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -622,4 +623,52 @@ func TestMonitorCallSpanSleepGapPreservesPreCallStall(t *testing.T) {
 			t.Fatalf("expected 0s stall when 2h sleep happened before probe started, got %+v", tr)
 		}
 	})
+}
+
+func TestRestartTrackerBackwardClockAndBackoffBounds(t *testing.T) {
+	cfg := liveness.DefaultRestartConfig().
+		WithBackoff(10*time.Second, 5*time.Second, time.Minute).
+		WithOOMBackoff(30*time.Second, 2*time.Minute).
+		WithCrashWindow(10*time.Minute).
+		WithBreakers(3, 3)
+
+	var rt liveness.RestartTracker
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+
+	// Record two OOM exits, then step wall clock backward 1 hour: future-dated exits must be pruned
+	// rather than stranding the window and tripping the breaker on the very next exit.
+	rt.RecordExit(t0, 5*time.Minute, true, "SIGKILL", cfg)
+	rt.RecordExit(t0.Add(time.Minute), 5*time.Minute, true, "SIGKILL", cfg)
+	dBack := rt.RecordExit(t0.Add(-time.Hour), 5*time.Minute, true, "SIGKILL", cfg)
+	if dBack.Paused() || dBack.OOMKills() != 1 {
+		t.Fatalf("backward clock step retained future OOM exits: %+v", dBack)
+	}
+
+	// Same check for rapid non-OOM crashes + clamping restartFirst to restartLast.
+	rt.Reset()
+	c1 := rt.RecordExit(t0, 5*time.Second, false, "", cfg)
+	if c1.Again() != 5*time.Second {
+		t.Fatalf("restartFirst > restartLast: Again() = %v, want 5s", c1.Again())
+	}
+	rt.RecordExit(t0.Add(time.Minute), 5*time.Second, false, "", cfg)
+	cBack := rt.RecordExit(t0.Add(-time.Hour), 5*time.Second, false, "", cfg)
+	if cBack.Paused() || cBack.RecentCrashes() != 1 {
+		t.Fatalf("backward clock step retained future rapid crashes: %+v", cBack)
+	}
+	// After a healthy run (ran >= ranAWhile), wait reset must still clamp to restartLast.
+	cHealthy := rt.RecordExit(t0.Add(-58*time.Minute), 2*time.Minute, false, "", cfg)
+	if cHealthy.Again() != 5*time.Second {
+		t.Fatalf("healthy reset Again() = %v, want 5s", cHealthy.Again())
+	}
+
+	// Doubling near math.MaxInt64 must saturate at restartLast instead of overflowing negative.
+	bigCfg := liveness.DefaultRestartConfig().
+		WithBackoff(1<<62, math.MaxInt64, time.Minute).
+		WithBreakers(0, 0)
+	var bigRT liveness.RestartTracker
+	_ = bigRT.RecordExit(t0, time.Second, false, "", bigCfg)
+	dOverflow := bigRT.RecordExit(t0.Add(time.Second), time.Second, false, "", bigCfg)
+	if dOverflow.Again() != math.MaxInt64 {
+		t.Fatalf("large backoff doubling = %v, want math.MaxInt64", dOverflow.Again())
+	}
 }

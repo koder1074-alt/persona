@@ -162,14 +162,45 @@ type RestartTracker struct {
 func (t *RestartTracker) Reset()     { t.wait, t.waitInit, t.oomExits, t.rapidExits = 0, false, nil, nil }
 func (t *RestartTracker) ResetWait() { t.wait, t.waitInit = 0, false }
 
+// pruneWindow drops timestamps strictly before cutoff or strictly after now, reusing ts's backing array.
+func pruneWindow(ts []time.Time, cutoff, now time.Time) []time.Time {
+	out := ts[:0]
+	for _, t := range ts {
+		if !t.Before(cutoff) && !t.After(now) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func initialRestartWait(cfg RestartConfig) time.Duration {
+	if cfg.restartLast > 0 && cfg.restartFirst > cfg.restartLast {
+		return cfg.restartLast
+	}
+	return cfg.restartFirst
+}
+
+func nextRestartWait(cur, limit time.Duration) time.Duration {
+	if limit <= 0 {
+		return limit
+	}
+	if cur <= 0 {
+		return 0
+	}
+	if cur >= limit/2 {
+		return limit
+	}
+	return cur * 2
+}
+
 // RecordExit records one unexpected exit. Suspected OOM exits never reset OOM
 // backoff even when ran >= ranAWhile so slow leaks still trip the OOM breaker.
 func (t *RestartTracker) RecordExit(now time.Time, ran time.Duration, suspectedOOM bool, signal string, cfg RestartConfig) RestartDecision {
 	cutoff := now.Add(-cfg.crashWindow)
-	t.oomExits = PruneSince(t.oomExits, cutoff)
-	t.rapidExits = PruneSince(t.rapidExits, cutoff)
+	t.oomExits = pruneWindow(t.oomExits, cutoff, now)
+	t.rapidExits = pruneWindow(t.rapidExits, cutoff, now)
 	if !t.waitInit {
-		t.wait, t.waitInit = cfg.restartFirst, true
+		t.wait, t.waitInit = initialRestartWait(cfg), true
 	}
 	if suspectedOOM {
 		t.oomExits = append(t.oomExits, now)
@@ -184,7 +215,7 @@ func (t *RestartTracker) RecordExit(now time.Time, ran time.Duration, suspectedO
 		return dec
 	}
 	if ran >= cfg.ranAWhile {
-		t.wait = cfg.restartFirst
+		t.wait = initialRestartWait(cfg)
 	} else {
 		t.rapidExits = append(t.rapidExits, now)
 	}
@@ -194,7 +225,7 @@ func (t *RestartTracker) RecordExit(now time.Time, ran time.Duration, suspectedO
 	} else {
 		dec.again = t.wait
 		dec.nextRetryAt = now.Add(dec.again)
-		t.wait = min(t.wait*2, cfg.restartLast)
+		t.wait = nextRestartWait(t.wait, cfg.restartLast)
 	}
 	return dec
 }
