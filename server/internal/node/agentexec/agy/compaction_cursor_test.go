@@ -105,6 +105,7 @@ func TestCompactionEligibilityAndConversationID(t *testing.T) {
 	}
 	if agy.IsLocalCompactionRuntime("agy", "agy-remote", "", false) ||
 		agy.IsLocalCompactionRuntime("agy", "antigravity-desktop", "", false) ||
+		agy.IsLocalCompactionRuntime("agy", "desktop-agy", "", false) ||
 		agy.IsLocalCompactionRuntime("agy", "agy-work", "", true) ||
 		agy.IsLocalCompactionRuntime("agy", "agy-work", "daemon-1", false) {
 		t.Fatal("non-local agy runtime accepted")

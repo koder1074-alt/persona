@@ -97,8 +97,10 @@ func TestManagedProfileStopMarksApplyAndClear(t *testing.T) {
 		{SessionID: "agywrap-" + stoppedTestID, Agent: "agy", SourceInstanceID: "agy-wrap", Status: proto.StatusWorking, UpdatedAt: now.Add(-time.Hour)},
 		{SessionID: "agy-remote-" + stoppedTestID, Agent: "agy", SourceInstanceID: "agy-remote", Status: proto.StatusWorking, UpdatedAt: now.Add(-time.Hour)},
 		{SessionID: "claude-" + stoppedTestID, Agent: "claude", SourceInstanceID: "claude", Status: proto.StatusWorking, UpdatedAt: now.Add(-time.Hour)},
+		{SessionID: "desktop-agy-" + stoppedTestID, Agent: "", Status: proto.StatusWorking, UpdatedAt: now.Add(-time.Hour)},
+		{SessionID: "desktop-agy-" + stoppedTestID, Agent: "agy", SourceInstanceID: "desktop-agy", Status: proto.StatusWorking, UpdatedAt: now.Add(-time.Hour)},
 	}
-	agy.ApplyStopMarks(marks, list, nil, now)
+	agy.ApplyStopMarks(marks, list, map[string]string{"other-pane": "desktop-agy-" + stoppedTestID}, now)
 	if list[0].Status != proto.StatusOffline || list[0].Capabilities == nil || list[0].Capabilities.StopCause != proto.StopUser {
 		t.Fatalf("managed profile row not marked stopped: %+v", list[0])
 	}
@@ -111,6 +113,12 @@ func TestManagedProfileStopMarksApplyAndClear(t *testing.T) {
 	if list[3].Status != proto.StatusWorking {
 		t.Fatalf("non-agy row unexpectedly marked stopped: %+v", list[3])
 	}
+	if list[4].Status != proto.StatusWorking {
+		t.Fatalf("desktop-agy row without agent unexpectedly marked stopped: %+v", list[4])
+	}
+	if list[5].Status != proto.StatusWorking {
+		t.Fatalf("desktop-agy row with desktop runtime unexpectedly marked stopped: %+v", list[5])
+	}
 	if agy.ClearStopMark(marks, "agy-remote-"+stoppedTestID, now) {
 		t.Fatal("remote agy id unexpectedly cleared stop mark")
 	}
@@ -119,5 +127,12 @@ func TestManagedProfileStopMarksApplyAndClear(t *testing.T) {
 	}
 	if _, ok := marks[stoppedTestID]; ok {
 		t.Fatal("stop mark remained after custom-prefix clear")
+	}
+	marks[stoppedTestID] = agy.NewStopMark(stoppedTestRow, now)
+	if !agy.ClearStopMark(marks, "desktop-agy-"+stoppedTestID, now) {
+		t.Fatal("desktop-agy id failed to clear stop mark")
+	}
+	if _, ok := marks[stoppedTestID]; ok {
+		t.Fatal("stop mark remained after desktop-agy clear")
 	}
 }

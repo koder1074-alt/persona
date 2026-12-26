@@ -255,16 +255,20 @@ func AgyCwd(h PlanHost, id string, a host.Agent) string {
 	return a.Cwd
 }
 
+func isExcludedAgyPrefix(pfx string) bool {
+	return pfx == "agy-remote" || pfx == "antigravity-desktop" || pfx == "desktop-agy"
+}
+
 // AgySessionConversation extracts the native conversation UUID from a local
 // Antigravity session ID ("agy-<uuid>" or "<managed-profile>-<uuid>"),
-// rejecting remote and desktop runtime IDs.
+// rejecting remote and desktop runtime/session IDs.
 func AgySessionConversation(id string) (string, bool) {
 	if conv, ok := strings.CutPrefix(id, agyAgent+"-"); ok && plannerUUIDRe.MatchString(conv) {
 		return conv, true
 	}
 	if len(id) > 37 && (id[len(id)-37] == '-' || id[len(id)-37] == '_') {
 		pfx, tail := id[:len(id)-37], id[len(id)-36:]
-		if pfx != "" && pfx != "agy-remote" && pfx != "antigravity-desktop" &&
+		if pfx != "" && !isExcludedAgyPrefix(pfx) &&
 			!strings.ContainsAny(pfx, "@/\\ \t") && !strings.Contains(pfx, "..") && plannerUUIDRe.MatchString(tail) {
 			return tail, true
 		}
@@ -287,14 +291,14 @@ func AgyManagedConversation(id, ownerRuntime, stateLauncher string, isManaged fu
 	if conv, ok := strings.CutPrefix(id, agyAgent+"-"); ok && plannerUUIDRe.MatchString(conv) {
 		return conv, true
 	}
-	if ownerRuntime != "" && ownerRuntime != "agy-remote" && ownerRuntime != "antigravity-desktop" {
+	if ownerRuntime != "" && !isExcludedAgyPrefix(ownerRuntime) {
 		if conv, ok := strings.CutPrefix(id, ownerRuntime+"-"); ok && plannerUUIDRe.MatchString(conv) {
 			return conv, true
 		}
 	}
 	if len(id) > 37 && (id[len(id)-37] == '-' || id[len(id)-37] == '_') {
 		pfx, tail := id[:len(id)-37], id[len(id)-36:]
-		if pfx != "" && pfx != "agy-remote" && pfx != "antigravity-desktop" && plannerUUIDRe.MatchString(tail) {
+		if pfx != "" && !isExcludedAgyPrefix(pfx) && plannerUUIDRe.MatchString(tail) {
 			if (isManaged != nil && isManaged(pfx)) ||
 				(stateLauncher != "" && (stateLauncher == agyAgent || (isManaged != nil && isManaged(stateLauncher)))) {
 				return tail, true

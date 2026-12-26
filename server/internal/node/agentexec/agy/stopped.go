@@ -74,8 +74,12 @@ func isLowerUUID(s string) bool {
 	return true
 }
 
+func isDesktopAgyPrefix(pfx string) bool {
+	return pfx == "antigravity-desktop" || pfx == "desktop-agy"
+}
+
 func stopMarkConversation(id, runtimeID string, allowDesktop bool) (string, bool) {
-	if id == "" || runtimeID == "agy-remote" || (!allowDesktop && runtimeID == "antigravity-desktop") {
+	if id == "" || runtimeID == "agy-remote" || (!allowDesktop && isDesktopAgyPrefix(runtimeID)) {
 		return "", false
 	}
 	if runtimeID != "" {
@@ -85,7 +89,7 @@ func stopMarkConversation(id, runtimeID string, allowDesktop bool) (string, bool
 	}
 	if len(id) > 37 && (id[len(id)-37] == '-' || id[len(id)-37] == '_') {
 		pfx, tail := id[:len(id)-37], id[len(id)-36:]
-		if pfx == "agy-remote" || (!allowDesktop && pfx == "antigravity-desktop") {
+		if pfx == "agy-remote" || (!allowDesktop && isDesktopAgyPrefix(pfx)) {
 			return "", false
 		}
 		if pfx != "" && !strings.ContainsAny(pfx, "@/\\ \t") && !strings.Contains(pfx, "..") && isLowerUUID(tail) {

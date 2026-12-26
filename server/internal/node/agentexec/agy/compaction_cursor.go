@@ -29,7 +29,7 @@ func IsLocalCompactionRuntime(agent, runtimeID, daemon string, remoteAgent bool)
 		agent = runtimeID
 	}
 	return agent == "agy" && daemon == "" && !remoteAgent &&
-		runtimeID != "antigravity-desktop" && runtimeID != "agy-remote"
+		runtimeID != "antigravity-desktop" && runtimeID != "desktop-agy" && runtimeID != "agy-remote"
 }
 
 // ResolveCompactionRoot returns dir when it contains conversation, otherwise

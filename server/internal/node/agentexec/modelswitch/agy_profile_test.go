@@ -20,10 +20,13 @@ func TestAgyManagedProfileConversationHelpers(t *testing.T) {
 			t.Fatalf("AgyResumeConversation(%q) = %q; want %q", id, res, conv)
 		}
 	}
-	for _, bad := range []string{"", "agy-remote-" + conv, "antigravity-desktop-" + conv, "agy-not-a-uuid", "../agy-" + conv} {
+	for _, bad := range []string{"", "agy-remote-" + conv, "antigravity-desktop-" + conv, "desktop-agy-" + conv, "desktop-agy_" + conv, "agy-not-a-uuid", "../agy-" + conv} {
 		if got, ok := modelswitch.AgySessionConversation(bad); ok {
 			t.Fatalf("AgySessionConversation(%q) unexpectedly accepted -> %q", bad, got)
 		}
+	}
+	if got := modelswitch.AgyResumeConversation("desktop-agy-" + conv); got != "desktop-agy-"+conv {
+		t.Fatalf("AgyResumeConversation(desktop) = %q, want unchanged", got)
 	}
 
 	isManaged := func(name string) bool { return name == "agy-work" || name == "agy2" }
@@ -39,10 +42,16 @@ func TestAgyManagedProfileConversationHelpers(t *testing.T) {
 	if got, ok := modelswitch.AgyManagedConversation("agy-work-"+conv, "", "agy-work", isManaged); !ok || got != conv {
 		t.Fatalf("state-backed managed agy id = %q, %v", got, ok)
 	}
-	for _, rejected := range []string{"codex-" + conv, "claude-" + conv, "agy-remote-" + conv, "antigravity-desktop-" + conv} {
+	for _, rejected := range []string{"codex-" + conv, "claude-" + conv, "agy-remote-" + conv, "antigravity-desktop-" + conv, "desktop-agy-" + conv, "desktop-agy_" + conv} {
 		if got, ok := modelswitch.AgyManagedConversation(rejected, "", "", isManaged); ok {
 			t.Fatalf("AgyManagedConversation(%q) unexpectedly matched -> %q", rejected, got)
 		}
+	}
+	if got, ok := modelswitch.AgyManagedConversation("desktop-agy-"+conv, "desktop-agy", "", nil); ok {
+		t.Fatalf("AgyManagedConversation(desktop owner) unexpectedly matched -> %q", got)
+	}
+	if got, ok := modelswitch.AgyManagedConversation("desktop-agy-"+conv, "", "agy", isManaged); ok {
+		t.Fatalf("AgyManagedConversation(desktop with agy stateLauncher) unexpectedly matched -> %q", got)
 	}
 
 	if got := modelswitch.AgyHandoffTranscriptSession("agy-work-"+conv, conv); got != "agy-work-"+conv {
@@ -82,8 +91,10 @@ func TestAgyParkedSupportsManagedProfileIDs(t *testing.T) {
 			t.Fatalf("AgyParked(%q) = (%q, %q), want (%q, %q)", id, cwd, why, workDir, "")
 		}
 	}
-	if cwd, why := modelswitch.AgyParked(host, "agy-remote-"+conv, workDir); why == "" || cwd != "" {
-		t.Fatalf("AgyParked(remote) = (%q, %q), want rejected", cwd, why)
+	for _, rejected := range []string{"agy-remote-" + conv, "desktop-agy-" + conv} {
+		if cwd, why := modelswitch.AgyParked(host, rejected, workDir); why == "" || cwd != "" {
+			t.Fatalf("AgyParked(%q) = (%q, %q), want rejected", rejected, cwd, why)
+		}
 	}
 }
 
