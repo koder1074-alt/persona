@@ -374,6 +374,11 @@
       "rationale": "Body of the iPhone rewind sheet (the confirmation of what a rewind removes and the list of turns to choose from), matching the Web's web/src/pages/rewind/ under the web/src/pages/ root. The directory holds only that sheet: the message menu and the stuck-turn action that open it stay in the governed apple/Persona/Views/Chat/ files, no file under it carries a protected shell or conversation symbol, and slots.json registers no host under it."
     },
     {
+      "client": "apple",
+      "root": "apple/Persona/Views/Photos/",
+      "rationale": "Body of the iOS photo cleanup review sheet (grouped thumbnail grid, full-resolution preview with keep/select toggle, and bottom delete/archive action bar), matching apple/Persona/Views/Rewind/ and apple/Persona/Views/Mail/. The directory holds only the standalone review sheet and its local PhotoKit helpers: deep-link routing (HubPageRouting.swift) and sheet presentation (HubLinkSheet.swift) stay outside it, no file under it carries a protected shell or conversation symbol, and slots.json registers no host under it."
+    },
+    {
       "client": "web",
       "root": "web/src/admin/pages/",
       "rationale": "Standalone server-administration sub-app pages (/admin, built separately via build-subapps.mjs); verified independent of main client shell, conversation, and navigation surfaces."
