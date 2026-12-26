@@ -168,3 +168,67 @@ func TestRapidOrcaImagesRoundTrip(t *testing.T) {
 		}
 	})
 }
+
+func TestStripDataURLBase64ZeroAllocAndCases(t *testing.T) {
+	largeB64 := strings.Repeat("ABCD", 256*1024) // 1 MiB uppercase base64
+	if got := stripDataURLBase64(largeB64); got != largeB64 {
+		t.Fatal("plain base64 payload modified")
+	}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if stripDataURLBase64(largeB64) == "" {
+			t.Fatal("empty result")
+		}
+	}); allocs != 0 {
+		t.Fatalf("stripDataURLBase64(plain 1MiB base64) allocs = %v, want 0", allocs)
+	}
+
+	withHeader := "DATA:IMAGE/HEIC; charset=binary;BASE64," + largeB64
+	if got := stripDataURLBase64(withHeader); got != largeB64 {
+		t.Fatal("data URL header not stripped")
+	}
+	if allocs := testing.AllocsPerRun(50, func() {
+		if stripDataURLBase64(withHeader) == "" {
+			t.Fatal("empty result")
+		}
+	}); allocs != 0 {
+		t.Fatalf("stripDataURLBase64(data URL 1MiB) allocs = %v, want 0", allocs)
+	}
+
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"", ""},
+		{"AAAA", "AAAA"},
+		{"data:;base64,AAAA", "AAAA"},
+		{"data:image/png;base64,AAAA", "AAAA"},
+		{"DATA:IMAGE/PNG;BASE64,AAAA", "AAAA"},
+		{"data:text/plain,hello", "data:text/plain,hello"},
+		{"not-a-header,AAAA", "not-a-header,AAAA"},
+	} {
+		if got := stripDataURLBase64(tc.in); got != tc.want {
+			t.Errorf("stripDataURLBase64(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestRapidStripDataURLBase64(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		payload := rapid.StringMatching(`[A-Za-z0-9+/=]{0,64}`).Draw(rt, "payload")
+		if rapid.Bool().Draw(rt, "plain") {
+			if got := stripDataURLBase64(payload); got != payload {
+				rt.Fatalf("plain payload altered: %q -> %q", payload, got)
+			}
+			return
+		}
+		header := rapid.SampledFrom([]string{
+			"data:image/png",
+			"DATA:IMAGE/JPEG; charset=binary",
+			"data:image/heic",
+			"data:",
+		}).Draw(rt, "header")
+		marker := rapid.SampledFrom([]string{";base64,", ";BASE64,", ";Base64,"}).Draw(rt, "marker")
+		if got := stripDataURLBase64(header + marker + payload); got != payload {
+			rt.Fatalf("stripDataURLBase64(%q) = %q, want %q", header+marker+payload, got, payload)
+		}
+	})
+}

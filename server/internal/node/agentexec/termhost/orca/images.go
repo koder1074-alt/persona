@@ -32,10 +32,7 @@ func Images(images []proto.Image) ([]string, error) {
 	pruneOlder(dir, imageKeep)
 	var paths []string
 	for _, img := range images {
-		data := img.Data
-		if i := strings.Index(strings.ToLower(data), ";base64,"); i >= 0 {
-			data = data[i+len(";base64,"):]
-		}
+		data := stripDataURLBase64(img.Data)
 		raw, err := base64.StdEncoding.DecodeString(data)
 		if err != nil {
 			return nil, fmt.Errorf("image: %w", err)
@@ -49,6 +46,22 @@ func Images(images []proto.Image) ([]string, error) {
 		paths = append(paths, p)
 	}
 	return paths, nil
+}
+
+// stripDataURLBase64 strips a short case-insensitive ";base64," data-URL header
+// without scanning or allocating a copy of the base64 payload.
+func stripDataURLBase64(data string) string {
+	const marker = ";base64,"
+	limit := min(len(data), 256)
+	comma := strings.IndexByte(data[:limit], ',')
+	if comma < len(marker)-1 {
+		return data
+	}
+	start := comma - (len(marker) - 1)
+	if strings.EqualFold(data[start:comma+1], marker) {
+		return data[comma+1:]
+	}
+	return data
 }
 
 func imageExtForMime(rawMime string) string {
