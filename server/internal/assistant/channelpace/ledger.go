@@ -171,8 +171,14 @@ func (l *Ledger) TakeFollowRetry(machine, session string, now time.Time) bool {
 // Unfollow removes one follow and reports whether it was the last, in which case the caller unbinds the session.
 func (l *Ledger) Unfollow(machine, session string) bool {
 	k := [2]string{machine, session}
-	l.follows[k]--
-	if l.follows[k] > 0 {
+	n := l.follows[k]
+	if n <= 0 {
+		delete(l.follows, k)
+		delete(l.followRetry, k)
+		return false
+	}
+	if n > 1 {
+		l.follows[k] = n - 1
 		return false
 	}
 	delete(l.follows, k)
@@ -238,6 +244,9 @@ func (l *Ledger) EndedFor(ix proto.Interaction) bool {
 // ReopenScreenEnd clears an ended marker when a screen card is explicitly escalated again as a new occurrence.
 func (l *Ledger) ReopenScreenEnd(ix proto.Interaction) {
 	if endedAt, ok := l.endedOccurrence[ix.ID]; ok {
+		if !endedAt.IsZero() && !ix.CreatedAt.IsZero() && ix.CreatedAt.Before(endedAt) {
+			return
+		}
 		if !endedAt.Equal(ix.CreatedAt) {
 			delete(l.ended, ix.ID)
 			delete(l.endedOccurrence, ix.ID)
@@ -283,7 +292,14 @@ func (l *Ledger) ForgetEnded(id string, a *channel.Ask) {
 	if a == nil {
 		delete(l.endedAsks, id)
 	} else if ended, ok := l.endedAsks[id]; ok {
-		l.endedAsks[id] = slices.DeleteFunc(ended, func(e EndedAsk) bool { return e.ask.ID == a.ID && !e.ask.CreatedAt.After(a.CreatedAt) })
+		remaining := slices.DeleteFunc(ended, func(e EndedAsk) bool {
+			return e.ask.ID == a.ID && (a.CreatedAt.IsZero() || !e.ask.CreatedAt.After(a.CreatedAt))
+		})
+		if len(remaining) == 0 {
+			delete(l.endedAsks, id)
+		} else {
+			l.endedAsks[id] = remaining
+		}
 	}
 }
 
