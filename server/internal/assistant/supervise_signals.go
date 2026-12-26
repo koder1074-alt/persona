@@ -2056,21 +2056,14 @@ func (s *Service) sweepMatters(ctx context.Context, now time.Time, lists machine
 taskLoop:
 	for _, t := range tasks {
 		var until time.Time
-		if p := t.Supervision.parking(); p != nil && p.Reason != "" &&
-			(slices.Contains(parkWaitingOn, p.WaitingOn) || p.WaitingOn == parkTodoHandoff) {
+		if p := t.Supervision.parking(); p != nil && p.Reason != "" && (slices.Contains(parkWaitingOn, p.WaitingOn) || p.WaitingOn == parkTodoHandoff) {
 			until = p.Until
 		}
-		working := pendingWake[t.ID] || s.matterReviewActive(t, now)
-		if v := t.Supervision; v != nil && v.Progress != nil && truth.ProgressLive(v.Progress.At, now, stallAfter(v.ExpectMinutes)) {
-			working = true
-		}
-		if !waits.Complete() { // A timed-out scan must not start new unbounded node reads.
-			for _, a := range t.Agents {
-				if _, ok := lists[a.MachineID]; !ok && a.active() {
-					sweep.Observe(t.ID, working, until, t.WaitState, t.After)
-					continue taskLoop
-				}
-			}
+		v := t.Supervision
+		working := pendingWake[t.ID] || s.matterReviewActive(t, now) || s.taskStartInFlight(t.ID) || v != nil && v.Progress != nil && truth.ProgressLive(v.Progress.At, now, stallAfter(v.ExpectMinutes))
+		if !waits.Complete() && slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { _, ok := lists[a.MachineID]; return !ok && a.active() }) {
+			sweep.Observe(t.ID, working, until, t.WaitState, t.After) // A timed-out scan must not start new unbounded node reads.
+			continue taskLoop
 		}
 		for _, c := range s.taskAgentsIn(ctx, t, lists) {
 			c.State = c.FoldedState()
@@ -2078,6 +2071,16 @@ taskLoop:
 			if truth.AgentLive(c, now, superviseAllStoppedAfter) {
 				working = true
 				break
+			}
+		}
+		if !working {
+			working = truth.StartupGraceActive(t.CreatedAt, now, truth.StartupGrace, len(t.Agents) > 0, t.StartError != "",
+				v != nil && (v.state(t) != "" || v.Waits != nil || v.ResumedAt != nil || len(v.Reviews) > 0))
+			if !working && !waits.IsLaunching(t.ID) {
+				inFlight := s.taskStartInFlight(t.ID)
+				if cur, ok := s.todoNow(t.ID); inFlight || !ok || cur.DoneAt != nil || cur.Cancelled() || len(cur.Agents) > len(t.Agents) {
+					continue taskLoop // concurrent close or agent launch/link invalidated this snapshot
+				}
 			}
 		}
 		sweep.Observe(t.ID, working, until, t.WaitState, t.After)
@@ -2101,32 +2104,19 @@ func (s *Service) matterReviewActive(t Todo, now time.Time) bool {
 	if v == nil {
 		return false
 	}
-	if v.AutoReviewRunning {
+	w, dp, lp, state := v.Waits, v.decidedPark(), v.legacyOwnerPriorityReview(), v.state(t)
+	waitActive := w != nil && w.CardlessToldAt == nil && (w.InteractionID != "" || now.Sub(w.At) < cardlessSettle)
+	if truth.ReviewActive(v.AutoReviewRunning, waitActive, dp != nil && dp.DecidedTold.IsZero(), lp != nil && lp.Decided == "" && lp.RestateAt.IsZero(), state, cardlessSince(t), v.UpdatedAt, now, cardlessSettle, superviseAllStoppedAfter) {
 		return true
 	}
-	if w := v.Waits; w != nil && w.CardlessToldAt == nil && (w.InteractionID != "" || now.Sub(w.At) < cardlessSettle) {
-		return true
+	p := v.parking()
+	if state != reviewParked || p == nil {
+		return false
 	}
-	if r := v.decidedPark(); r != nil && r.DecidedTold.IsZero() {
-		return true
+	if p.WaitingOn == parkCoveredBy {
+		_, err := s.validateCoveredByTarget(t.ID, t.CoveredBy)
+		return err == nil
 	}
-	if r := v.legacyOwnerPriorityReview(); r != nil && r.Decided == "" && r.RestateAt.IsZero() {
-		return true
-	}
-	switch v.state(t) {
-	case reviewPending:
-		return now.Sub(cardlessSince(t)) < cardlessSettle
-	case reviewRework:
-		return now.Sub(v.UpdatedAt) < superviseAllStoppedAfter
-	case reviewParked:
-		if p := v.parking(); p != nil {
-			if p.WaitingOn == parkCoveredBy {
-				_, err := s.validateCoveredByTarget(t.ID, t.CoveredBy)
-				return err == nil
-			}
-			_, due := parkedDueSignal(t, now)
-			return truth.ParkDueActive(due, p.DueAt, p.Until, p.DueDeliveredAt, p.DueResends, maxParkedDueResends, parkedDueResendAfter, now)
-		}
-	}
-	return false
+	_, due := parkedDueSignal(t, now)
+	return truth.ParkDueActive(due, p.DueAt, p.Until, p.DueDeliveredAt, p.DueResends, maxParkedDueResends, parkedDueResendAfter, now)
 }
