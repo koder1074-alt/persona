@@ -470,27 +470,7 @@ func (a *tlsAnalyzer) processStmt(stmt ast.Stmt, states tlsGuardStates) bool {
 	case *ast.LabeledStmt:
 		return a.processStmt(s.Stmt, states)
 	case *ast.IfStmt:
-		a.pushScope()
-		// The init statement is scoped to this if and must not mutate the
-		// enclosing flow map: a callback assigned there (including in an
-		// else-if init) must not whitelist the outer config, and a short
-		// declaration must not overwrite an outer same-named state.
-		child := states.clone()
-		if s.Init != nil {
-			a.processStmt(s.Init, child)
-		}
-		a.scanNested(s.Cond)
-		a.processBlock(s.Body, child, false)
-		if s.Else != nil {
-			switch elseStmt := s.Else.(type) {
-			case *ast.BlockStmt:
-				a.processBlock(elseStmt, child, false)
-			case *ast.IfStmt:
-				a.processStmt(elseStmt, child)
-			}
-		}
-		a.popScope()
-		a.finishChildScope(states, child, false)
+		a.processIfStmt(s, states, false)
 	case *ast.ForStmt:
 		// The loop header declares variables scoped to the whole statement;
 		// push a scope so an init variable shadows an outer name only here and
@@ -561,6 +541,68 @@ func (a *tlsAnalyzer) processStmt(stmt ast.Stmt, states tlsGuardStates) bool {
 		a.scanNode(stmt)
 	}
 	return false
+}
+
+// processIfStmt analyzes an if statement. conditional marks an else-if node,
+// whose init runs only on a non-taken path of its parent and therefore must
+// stay isolated from the enclosing state. A top-level init runs unconditionally
+// before the condition, so its updates to an existing outer config are synced
+// back; a short declaration that shadows the outer name is never merged back.
+func (a *tlsAnalyzer) processIfStmt(s *ast.IfStmt, states tlsGuardStates, conditional bool) {
+	a.pushScope()
+	child := states.clone()
+	shadowed := map[string]bool{}
+	if s.Init != nil {
+		a.collectShortDeclNames(s.Init, shadowed)
+		a.processStmt(s.Init, child)
+		if !conditional {
+			for key := range states {
+				if shadowed[tlsGuardRootName(key)] {
+					continue
+				}
+				if st := child[key]; st != nil {
+					cp := *st
+					states[key] = &cp
+				}
+			}
+		}
+	}
+	a.scanNested(s.Cond)
+	a.processBlock(s.Body, child, false)
+	if s.Else != nil {
+		switch elseStmt := s.Else.(type) {
+		case *ast.BlockStmt:
+			a.processBlock(elseStmt, child, false)
+		case *ast.IfStmt:
+			a.processIfStmt(elseStmt, child, true)
+		}
+	}
+	a.popScope()
+	// Shadowed init variables are local to this if scope: report a risky local
+	// state on exit, but never overwrite the outer config state.
+	for key, st := range child {
+		if shadowed[tlsGuardRootName(key)] {
+			a.emitRisk(key, st)
+			delete(child, key)
+		}
+	}
+	a.finishChildScope(states, child, false)
+}
+
+// collectShortDeclNames records simple names bound by := inside an if init.
+func (a *tlsAnalyzer) collectShortDeclNames(stmt ast.Stmt, names map[string]bool) {
+	ast.Inspect(stmt, func(n ast.Node) bool {
+		assign, ok := n.(*ast.AssignStmt)
+		if !ok || assign.Tok != token.DEFINE {
+			return true
+		}
+		for _, lhs := range assign.Lhs {
+			if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
+				names[id.Name] = true
+			}
+		}
+		return true
+	})
 }
 
 func (a *tlsAnalyzer) processCaseClauses(body *ast.BlockStmt, states tlsGuardStates) {
@@ -686,6 +728,7 @@ func (a *tlsAnalyzer) processLHS(lhs ast.Expr, rhs ast.Expr, tok token.Token, st
 				// into a shared key that another object could reuse.
 				if lit, ok := tlsGuardConfigLiteral(rhs); ok && a.imports.isConfigType(lit.Type) {
 					a.analyzeLiteral(lit, "", nil)
+					a.scanFuncLits(lit)
 				} else {
 					a.scanNested(rhs)
 				}
@@ -1039,7 +1082,7 @@ func tlsGuardIsFalse(expr ast.Expr) bool {
 // must not whitelist InsecureSkipVerify. A named function, selector or call
 // cannot be inspected from source, so it is treated as real conservatively.
 func tlsGuardIsRealCallback(expr ast.Expr) bool {
-	if isNilIdent(expr) {
+	if tlsGuardIsNilIdent(expr) {
 		return false
 	}
 	fn, ok := unwrapParen(expr).(*ast.FuncLit)
@@ -1064,10 +1107,17 @@ func tlsGuardIsTrivialCallbackBody(body *ast.BlockStmt) bool {
 	case 0:
 		return true
 	case 1:
-		return isNilIdent(ret.Results[0])
+		return tlsGuardIsNilIdent(ret.Results[0])
 	default:
 		return false
 	}
+}
+
+// tlsGuardIsNilIdent reports whether expr is nil, tolerating parentheses such
+// as (nil). The shared isNilIdent helper does not unwrap parentheses.
+func tlsGuardIsNilIdent(expr ast.Expr) bool {
+	ident, ok := unwrapParen(expr).(*ast.Ident)
+	return ok && ident.Name == "nil"
 }
 
 // tlsGuardExprKey renders an identifier/selector chain as a stable state key.
