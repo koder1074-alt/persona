@@ -300,7 +300,7 @@ func TestPolicySnapshotTellsTheOwner(t *testing.T) {
 	zone := time.FixedZone("Test/Zone", 3600)
 	for want, core := range map[OwnerSnapshot]ownerCoreFake{
 		{Zone: "Test/Zone", Name: "Ada (en)", Language: "en", Evening: "09:05"}: {zone: zone, evening: true, at: recordingwire.Clock{Hour: 9, Minute: 5}},
-		{Zone: "Local", Name: "Ada (en)", Language: "en"}:                       {zone: time.Local, evening: true, at: recordingwire.Clock{Hour: -1, Minute: -1}}, // it could not be read
+		{Zone: time.Local.String(), Name: "Ada (en)", Language: "en"}:           {zone: time.Local, evening: true, at: recordingwire.Clock{Hour: -1, Minute: -1}}, // it could not be read
 	} {
 		if got := ownerSnapshotOf(core); got != want {
 			t.Errorf("got %+v, want %+v", got, want)
