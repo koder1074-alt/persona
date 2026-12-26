@@ -500,6 +500,8 @@ internal class MeetingsViewModel(
     fun cancelBooking(booking: MeetingBooking, repeat: MeetingBookingRepeat) {
         // The hub cancels exactly the scope the owner was shown; an unknown repeat cannot name it, so never send.
         val allowedRepeat = meetingRepeatOrNull(repeat) ?: return
+        // A failed refresh keeps the stale list locked until Retry succeeds; an open confirmation must not bypass it.
+        if (_state.value.bookingsFailed) return
         val key = "cancel:${booking.id.raw}"
         if (key in _state.value.busy) return
         val repo = repository() ?: return

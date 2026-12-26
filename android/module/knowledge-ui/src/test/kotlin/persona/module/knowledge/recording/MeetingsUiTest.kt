@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -323,5 +324,56 @@ class MeetingsUiTest {
         rule.onNodeWithText("Retry").performClick()
         rule.waitForIdle()
         assertEquals(1, refreshes)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "en-w360dp-h780dp-xhdpi")
+    fun openCancelConfirmationDismissesAndGuardsWhenRefreshFails() {
+        var state by mutableStateOf(upcomingState(events = emptyList()).copy(tab = MeetingsTab.Booked))
+        val booking = persona.core.contracts.generated.MeetingBooking(
+            id = persona.core.contracts.generated.MeetingBookingID("b-1"),
+            provider = MeetingProviderID("feishu"),
+            repeat = MeetingBookingRepeat.Series,
+            source = persona.core.contracts.generated.MeetingBookingSource.Owner,
+            createdAt = Instant.now().toString(),
+            next = persona.core.contracts.generated.MeetingBookingOccurrence(
+                start = Instant.now().plusSeconds(3600).toString(),
+            ),
+        )
+        state = state.copy(bookings = listOf(booking), bookingsLoaded = true)
+        val cancelled = mutableListOf<MeetingBookingRepeat>()
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                MeetingsSourceCard(
+                    recordingOn = true,
+                    state = state,
+                    callbacks = MeetingsCallbacks(onCancelBooking = { _, repeat -> cancelled += repeat }),
+                    onStartLocalRecording = {},
+                )
+            }
+        }
+        openOnlineMeetingsSegment()
+
+        // The series-cancel confirmation is open with the row captured.
+        rule.onNodeWithTag("meetings-cancel-booking-b-1").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Cancel every meeting").assertIsDisplayed()
+
+        // A background refresh fails while the dialog is still open.
+        state = state.copy(bookingsFailed = true)
+        rule.waitForIdle()
+
+        // Reproduce the stale-list bypass: if the confirmation button is still reachable it must be neutralised.
+        val confirmStillReachable = rule.onAllNodesWithText("Cancel booking")
+            .fetchSemanticsNodes()
+            .isNotEmpty()
+        if (confirmStillReachable) {
+            rule.onNodeWithText("Cancel booking").performClick()
+            rule.waitForIdle()
+        }
+        assertEquals(emptyList<MeetingBookingRepeat>(), cancelled)
+
+        // The stale confirmation is dismissed rather than left open over the locked list.
+        rule.onNodeWithText("Cancel every meeting").assertDoesNotExist()
     }
 }
