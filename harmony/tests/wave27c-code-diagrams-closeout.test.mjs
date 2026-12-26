@@ -847,3 +847,45 @@ test('Closeout workArtifactLink rejects backslashes, Unicode whitespace, malform
   assert.equal(workArtifactLink('https://[2001:db8::1]:8443/org/repo/pull/42'), 'https://[2001:db8::1]:8443/org/repo/pull/42');
   assert.equal(workArtifactLabel('pr', 'https://example.com:8443/org/repo/pull/42'), 'PR #42');
 });
+
+test('Closeout fence detection matches CommonMark and handles CRLF and longer closing fences', () => {
+  const report = '### Persona work report\n\n- Status: done\n- Merged: yes\n- Deployed: n/a\n- Did: Checked fence parsing.\n\n---';
+  const inlineLead = '```persona-view``` cards stay visible.\n\n' + report;
+  assert.equal(holdsCloseoutBlock(inlineLead), true);
+  assert.equal(stripCloseoutBlock(inlineLead), '```persona-view``` cards stay visible.');
+
+  const inlineNested = '``` `status` ``` was updated.\n\n' + report;
+  assert.equal(holdsCloseoutBlock(inlineNested), true);
+  assert.equal(stripCloseoutBlock(inlineNested), '``` `status` ``` was updated.');
+
+  const fourSpaceLead = 'Example:\n\n    ```md\n    sample\n\n' + report;
+  assert.equal(holdsCloseoutBlock(fourSpaceLead), true);
+  assert.equal(stripCloseoutBlock(fourSpaceLead), 'Example:\n\n    ```md\n    sample');
+
+  const tabLead = 'Example:\n\n\t```md\n\tsample\n\n' + report;
+  assert.equal(holdsCloseoutBlock(tabLead), true);
+  assert.equal(stripCloseoutBlock(tabLead), 'Example:\n\n\t```md\n\tsample');
+
+  const threeSpaceOpen = '   ```md\n' + report;
+  assert.equal(holdsCloseoutBlock(threeSpaceOpen), false);
+  assert.equal(stripCloseoutBlock(threeSpaceOpen), threeSpaceOpen);
+
+  const fourSpaceClose = '```md\n    ```\n' + report;
+  assert.equal(holdsCloseoutBlock(fourSpaceClose), false);
+  assert.equal(stripCloseoutBlock(fourSpaceClose), fourSpaceClose);
+
+  const tildeBacktickInfo = '~~~`md`\n' + report;
+  assert.equal(holdsCloseoutBlock(tildeBacktickInfo), false);
+  assert.equal(stripCloseoutBlock(tildeBacktickInfo), tildeBacktickInfo);
+
+  const ideographicClose = '```md\n```\u3000\n' + report;
+  assert.equal(holdsCloseoutBlock(ideographicClose), false);
+  assert.equal(stripCloseoutBlock(ideographicClose), ideographicClose);
+
+  const xmlBlock = '<closeout status="done">summary</closeout>';
+  assert.equal(stripCloseoutBlock(`Done.\r\n\r\n\`\`\`xml\r\n${xmlBlock}\r\n\`\`\`\r\n`, false), 'Done.');
+  assert.equal(stripCloseoutBlock(`Done.\n\n\`\`\`xml\n${xmlBlock}\n\`\`\`\`\n\nAfter.`, false), 'Done.\n\nAfter.');
+  assert.equal(stripCloseoutBlock(`Done.\r\n\r\n~~~\`xml\`\r\n${xmlBlock}\r\n~~~~\r\n`, false), 'Done.');
+  assert.equal(stripCloseoutBlock(`Done.\n\n\`\`\`\`xml\n${xmlBlock}\n\`\`\``, false), 'Done.\n\n````xml\n\n```');
+  assert.equal(stripCloseoutBlock(`Done.\n\n\`\`\`code\`\`\`\n${xmlBlock}\n\`\`\``, false), 'Done.\n\n```code```\n\n```');
+});
