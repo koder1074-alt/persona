@@ -86,7 +86,7 @@ fun FileMarkdown(
                         val headingLevel = MarkdownProse.headingLevel(node.type)
                         val headingSpacing = if (headingLevel > 0) MarkdownProse.headingSpacing(headingLevel, isFirst = index == 0) else null
                         val prevWasHeading = index > 0 && MarkdownProse.headingLevel(blocks[index - 1].type) > 0
-                        val capMeasure = MarkdownProse.shouldCapMeasure(node)
+                        val capMeasure = MarkdownProse.shouldCapMeasure(node, success.content)
                         val blockPadding = if (headingSpacing != null) {
                             Modifier.padding(top = headingSpacing.top, bottom = headingSpacing.bottom)
                         } else Modifier

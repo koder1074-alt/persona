@@ -130,6 +130,31 @@ class FileMarkdownTypographyTest {
         )
     }
 
+    @Test fun inlineFormulaParagraphStaysWithinReadingMeasureOnWideScreen() {
+        val formulaProse = "Comfortable document reading measure keeps a long paragraph with an inline formula inside the 640 to 680dp column on tablets."
+        val md = "$formulaProse ${'$'}x+y${'$'} and the rest of the sentence."
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                Box(Modifier.testTag("file-md-math-root").width(900.dp).height(1200.dp)) {
+                    FileMarkdown(
+                        text = md,
+                        base = "",
+                        contentPadding = PaddingValues(),
+                        onOpenPath = {},
+                        loadImage = { null },
+                    )
+                }
+            }
+        }
+        rule.waitUntil(10_000) {
+            rule.onAllNodesWithText(formulaProse, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+
+        val width = rule.onNodeWithText(formulaProse, substring = true).getUnclippedBoundsInRoot().width
+        assertTrue("Inline math paragraph ($width) must stay within 640..680dp", width in 640.dp..680.dp)
+    }
+
     private fun widePng(): ByteArray {
         val bitmap = Bitmap.createBitmap(2000, 400, Bitmap.Config.ARGB_8888)
         val out = ByteArrayOutputStream()

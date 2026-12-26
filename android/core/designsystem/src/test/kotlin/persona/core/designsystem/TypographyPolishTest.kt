@@ -199,13 +199,13 @@ class TypographyPolishTest {
             it.type.name !in setOf("EOL", "WHITE_SPACE")
         }
         assertEquals(7, blocks.size)
-        assertTrue("heading caps measure", MarkdownProse.shouldCapMeasure(blocks[0]))
-        assertTrue("paragraph caps measure", MarkdownProse.shouldCapMeasure(blocks[1]))
-        assertTrue("plain list caps measure", MarkdownProse.shouldCapMeasure(blocks[2]))
-        assertTrue("plain quote caps measure", MarkdownProse.shouldCapMeasure(blocks[3]))
-        assertFalse("list containing code fence stays full-width", MarkdownProse.shouldCapMeasure(blocks[4]))
-        assertFalse("table stays full-width", MarkdownProse.shouldCapMeasure(blocks[5]))
-        assertFalse("fenced code block stays full-width", MarkdownProse.shouldCapMeasure(blocks[6]))
+        assertTrue("heading caps measure", MarkdownProse.shouldCapMeasure(blocks[0], sample))
+        assertTrue("paragraph caps measure", MarkdownProse.shouldCapMeasure(blocks[1], sample))
+        assertTrue("plain list caps measure", MarkdownProse.shouldCapMeasure(blocks[2], sample))
+        assertTrue("plain quote caps measure", MarkdownProse.shouldCapMeasure(blocks[3], sample))
+        assertFalse("list containing code fence stays full-width", MarkdownProse.shouldCapMeasure(blocks[4], sample))
+        assertFalse("table stays full-width", MarkdownProse.shouldCapMeasure(blocks[5], sample))
+        assertFalse("fenced code block stays full-width", MarkdownProse.shouldCapMeasure(blocks[6], sample))
     }
 
     @Test fun imageBearingParagraphsAreNotCappedWhilePlainProseIs() {
@@ -223,12 +223,55 @@ class TypographyPolishTest {
         val parsed = parseMarkdown(sample, flavour = PersonaGfmFlavourDescriptor()) as MarkdownResult.Success
         val paragraphs = parsed.node.children.filter { it.type.name == "PARAGRAPH" }
         assertEquals(4, paragraphs.size)
-        assertFalse("standalone image paragraph stays full-width", MarkdownProse.shouldCapMeasure(paragraphs[0]))
-        assertFalse("link-wrapped image paragraph stays full-width", MarkdownProse.shouldCapMeasure(paragraphs[1]))
-        assertFalse("image-plus-text paragraph stays full-width", MarkdownProse.shouldCapMeasure(paragraphs[2]))
-        assertTrue("plain paragraph caps measure", MarkdownProse.shouldCapMeasure(paragraphs[3]))
+        assertFalse("standalone image paragraph stays full-width", MarkdownProse.shouldCapMeasure(paragraphs[0], sample))
+        assertFalse("link-wrapped image paragraph stays full-width", MarkdownProse.shouldCapMeasure(paragraphs[1], sample))
+        assertFalse("image-plus-text paragraph stays full-width", MarkdownProse.shouldCapMeasure(paragraphs[2], sample))
+        assertTrue("plain paragraph caps measure", MarkdownProse.shouldCapMeasure(paragraphs[3], sample))
 
         val heading = parsed.node.children.first { MarkdownProse.headingLevel(it.type) > 0 }
-        assertFalse("heading carrying an image stays full-width", MarkdownProse.shouldCapMeasure(heading))
+        assertFalse("heading carrying an image stays full-width", MarkdownProse.shouldCapMeasure(heading, sample))
+    }
+
+    @Test fun inlineFormulaImagesStayOnProseMeasureAcrossBlocksWhileContentImagesAndDisplayMathStayWide() {
+        // MathMarkdown.rewrite turns inline $...$ into an inline persona-math: image that renders at body-text size;
+        // it must behave like prose, not like a content image that needs the full column.
+        fun cap(md: String, block: Int = 0): Boolean {
+            val rewritten = MathMarkdown.rewrite(md)
+            val parsed = parseMarkdown(rewritten, flavour = PersonaGfmFlavourDescriptor()) as MarkdownResult.Success
+            val blocks = parsed.node.children.filter { it.type.name !in setOf("EOL", "WHITE_SPACE") }
+            return MarkdownProse.shouldCapMeasure(blocks[block], rewritten)
+        }
+
+        assertTrue("paragraph with inline math keeps the measure", cap("A formula \$x+y\$ flows with the prose."))
+        assertTrue("heading with inline math keeps the measure", cap("# Heading \$a=b\$"))
+        assertTrue("list item with inline math keeps the measure", cap("- Item \$c\$"))
+        assertTrue("quote with inline math keeps the measure", cap("> Quote \$d\$"))
+
+        // A real content image keeps the block full-width, even when inline math shares the same line.
+        assertFalse("standalone image stays full-width", cap("![diagram](diagram.png)"))
+        assertFalse("link-wrapped image stays full-width", cap("[![badge](badge.png)](https://example.com)"))
+        assertFalse("math beside a content image stays full-width", cap("Text \$x\$ then ![img](img.png) inline."))
+        assertFalse("reference-style image stays full-width", cap("![ref][r]\n\n[r]: ref.png"))
+        assertFalse("display math fence stays full-width", cap("$$\nx=y\n$$"))
+        assertFalse("table stays full-width", cap("| A | B |\n| --- | --- |\n| 1 | 2 |"))
+        assertFalse("code fence stays full-width", cap("```kotlin\nval x = 1\n```"))
+
+        // Percent-encoded TeX (braces, backslashes) keeps the destination intact and recognizable.
+        val complex = MathMarkdown.rewrite("A complex formula \$\\frac{a}{b}\$ here.")
+        val complexParsed = parseMarkdown(complex, flavour = PersonaGfmFlavourDescriptor()) as MarkdownResult.Success
+        val complexParagraph = complexParsed.node.children.first { it.type.name == "PARAGRAPH" }
+        assertTrue(
+            "percent-encoded inline formula keeps the measure",
+            MarkdownProse.shouldCapMeasure(complexParagraph, complex),
+        )
+
+        // A source slice shorter than the node offsets must fail closed as a wide content image, never throw.
+        val imageMd = "![diagram](diagram.png)"
+        val imageParsed = parseMarkdown(imageMd, flavour = PersonaGfmFlavourDescriptor()) as MarkdownResult.Success
+        val imageParagraph = imageParsed.node.children.first { it.type.name == "PARAGRAPH" }
+        assertFalse(
+            "out-of-range source fails closed as a content image",
+            MarkdownProse.shouldCapMeasure(imageParagraph, "abc"),
+        )
     }
 }

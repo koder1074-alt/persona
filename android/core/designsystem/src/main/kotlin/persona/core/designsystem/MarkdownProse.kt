@@ -82,16 +82,51 @@ object MarkdownProse {
      * while tables, code blocks, images, and containers holding them stay free to use the full available width.
      * Wide blocks nested inside a paragraph (a standalone image, a link-wrapped image, or an inline image) are
      * detected recursively, so image-bearing paragraphs are not capped either.
+     *
+     * [source] is the exact Markdown text that was parsed, used to read an image's link destination. Inline formulas
+     * are rewritten to `persona-math:` images and render at body-text size, so they count as prose rather than as
+     * content images; reference-style images without an inline destination stay wide.
      */
-    fun shouldCapMeasure(node: ASTNode): Boolean = when {
+    fun shouldCapMeasure(node: ASTNode, source: String): Boolean = when {
         node.type == MarkdownElementTypes.PARAGRAPH ||
             headingLevel(node.type) > 0 ||
-            node.type in proseContainerTypes -> !containsWideBlock(node)
+            node.type in proseContainerTypes -> !containsWideBlock(node, source)
         else -> false
     }
 
-    private fun containsWideBlock(node: ASTNode): Boolean =
-        node.type in wideBlockTypes || node.children.any(::containsWideBlock)
+    private fun containsWideBlock(node: ASTNode, source: String): Boolean {
+        if (node.type in wideBlockTypes) {
+            if (node.type == MarkdownElementTypes.IMAGE && isInlineMathImage(node, source)) return false
+            return true
+        }
+        return node.children.any { containsWideBlock(it, source) }
+    }
+
+    /**
+     * Whether [image] is an inline formula produced by [MathMarkdown] (`![…](persona-math:…)`). The destination is
+     * read from [source] at the node's LINK_DESTINATION range, so the check stays bounded by the parsed text.
+     * Reference-style images have no inline destination, and an unreadable or out-of-range destination fails closed
+     * as a content image.
+     */
+    private fun isInlineMathImage(image: ASTNode, source: String): Boolean {
+        val destination = image.findLinkDestination() ?: return false
+        val start = destination.startOffset
+        val end = destination.endOffset
+        if (start < 0 || end < start || end > source.length) return false
+        val raw = source.substring(start, end)
+        val url = if (raw.length >= 2 && raw.startsWith("<") && raw.endsWith(">")) {
+            raw.substring(1, raw.length - 1)
+        } else raw
+        return MathMarkdown.tex(url) != null
+    }
+
+    private fun ASTNode.findLinkDestination(): ASTNode? {
+        if (type == MarkdownElementTypes.LINK_DESTINATION) return this
+        for (child in children) {
+            child.findLinkDestination()?.let { return it }
+        }
+        return null
+    }
 }
 
 /** Inline-code [TextStyle] optically scaled to [INLINE_CODE_SCALE] of [base] with neutral mono tracking. */

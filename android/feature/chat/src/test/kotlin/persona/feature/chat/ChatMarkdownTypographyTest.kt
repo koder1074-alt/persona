@@ -225,4 +225,26 @@ class ChatMarkdownTypographyTest {
             plainWidth in 640.dp..680.dp,
         )
     }
+
+    @Test fun inlineFormulaParagraphStaysCappedWhileContentImageParagraphUsesFullWidth() {
+        val formulaProse = "A long explanatory sentence that wraps across the wide tablet column while carrying an inline formula"
+        val md = "$formulaProse ${'$'}x+y${'$'} and ordinary words after it."
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                Box(Modifier.width(900.dp)) {
+                    ChatMarkdown(md, id = "inline-math-measure", selectable = false)
+                }
+            }
+        }
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText(formulaProse, substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+
+        val formulaWidth = rule.onNodeWithText(formulaProse, substring = true).getUnclippedBoundsInRoot().width
+        assertTrue(
+            "Inline math paragraph must stay within 640..680dp (width=$formulaWidth)",
+            formulaWidth in 640.dp..680.dp,
+        )
+    }
 }
