@@ -32,11 +32,16 @@ it("keeps Inter variants out of code and preserves tabular digits", () => {
   expect(properties("body")).toMatchObject({
     "font-optical-sizing": "auto",
     "font-kerning": "normal",
+    "font-synthesis": "style",
+    "line-break": "strict",
     "font-feature-settings": '"cv02", "cv03", "cv04", "cv05", "cv11"',
   });
   expect(properties("body")["text-rendering"]).toBeUndefined();
   for (const selector of mono) {
     expect(properties(selector)["font-feature-settings"]).toBe('"liga" 0, "calt" 0');
+  }
+  for (const selector of ["code", "pre", "kbd", "samp"]) {
+    expect(properties(selector)["line-break"]).toBe("auto");
   }
   expect(properties(".state-tally > span")["font-variant-numeric"]).toBe("tabular-nums");
 });
@@ -135,6 +140,32 @@ it("keeps the more specific first-child reset and later compact overrides", () =
 it("sizes only inline code optically", () => {
   expect(properties(".prose-j code")["font-size"]).toBe(".88em");
   expect(properties(".prose-j pre code")["font-size"]).toBe("inherit");
+});
+
+it("sets fenced poetry and poem blocks in the literary face without touching default code", () => {
+  expect(properties(":root")["--font-literary"]).toBe('"LXGW WenKai", "Kaiti SC", "STKaiti", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif');
+  for (const lang of ["language-poetry", "language-poem"]) {
+    const code = `.prose-j pre code.${lang}`;
+    expect(properties(code)).toMatchObject({
+      "font-family": "var(--font-literary)",
+      "font-size": "1em",
+      "font-weight": "400",
+      "letter-spacing": "0.1em",
+      "line-height": "2.1",
+      "line-break": "strict",
+      "hanging-punctuation": "allow-end",
+      "font-feature-settings": '"halt" 1',
+      "white-space": "pre-wrap",
+    });
+    expect(properties(`${code} :is(strong, b, .hljs-strong)`)["font-weight"]).toBe("400");
+  }
+  expect(properties(".prose-j pre:has(> code:is(.language-poetry, .language-poem))")).toMatchObject({
+    "font-size": "1em",
+    "line-height": "2.1",
+  });
+  expect(properties(".prose-j .code-block:has(> pre > code:is(.language-poetry, .language-poem))")["border-left"]).toContain("var(--accent)");
+  expect(properties(".prose-j pre code")["font-family"]).toBe("var(--font-mono)");
+  expect(properties("code")["font-feature-settings"]).toBe('"liga" 0, "calt" 0');
 });
 
 describe("font loading", () => {
