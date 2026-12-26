@@ -101,13 +101,9 @@ type timerGuardBindingState struct {
 }
 
 func (b *timerGuardBinding) timerGuardState() timerGuardBindingState {
-	slots := map[string][]int{}
-	for path, ids := range b.slots {
-		slots[path] = append([]int(nil), ids...)
-	}
 	return timerGuardBindingState{
 		timers:         append([]int(nil), b.timers...),
-		slots:          slots,
+		slots:          timerGuardCopySlots(b.slots),
 		ownerDepth:     b.ownerDepth,
 		stopped:        b.stopped,
 		escaped:        b.escaped,
@@ -118,10 +114,10 @@ func (b *timerGuardBinding) timerGuardState() timerGuardBindingState {
 
 func (b *timerGuardBinding) timerGuardRestore(st timerGuardBindingState) {
 	b.timers = append([]int(nil), st.timers...)
-	b.slots = map[string][]int{}
-	for path, ids := range st.slots {
-		b.slots[path] = append([]int(nil), ids...)
-	}
+	// Preserve the nil-vs-empty sentinel: nil marks an untracked external host
+	// (parameter/receiver/package variable) while an empty non-nil map marks a
+	// tracked local composite literal.
+	b.slots = timerGuardCopySlots(st.slots)
 	b.ownerDepth = st.ownerDepth
 	b.stopped = st.stopped
 	b.escaped = st.escaped
@@ -1061,7 +1057,14 @@ func (a *timerGuardAnalyzer) mergeBranches(snap map[*timerGuardBinding]timerGuar
 		escaped := true
 		closureStopped := before.closureStopped
 		closureEscaped := before.closureEscaped
+		// The pre-branch slot map must not be carried into covered branches:
+		// a branch may reassign the host to an untracked external value. With
+		// branches present, non-nil slots come only from branch results (an
+		// implicit no-else/default branch already carries the snapshot); the
+		// no-branch fallback uses the pre-branch state.
+		hasSlots := false
 		if len(branches) == 0 {
+			hasSlots = before.slots != nil
 			addIDs(before.timers)
 			for path, ids := range before.slots {
 				mergeSlot(path, ids)
@@ -1073,6 +1076,9 @@ func (a *timerGuardAnalyzer) mergeBranches(snap map[*timerGuardBinding]timerGuar
 			st, ok := branch[b]
 			if !ok {
 				continue
+			}
+			if st.slots != nil {
+				hasSlots = true
 			}
 			addIDs(st.timers)
 			for path, ids := range st.slots {
@@ -1094,14 +1100,20 @@ func (a *timerGuardAnalyzer) mergeBranches(snap map[*timerGuardBinding]timerGuar
 		}
 		sort.Ints(ids)
 		b.timers = ids
-		b.slots = map[string][]int{}
-		for path, set := range slotSet {
-			slotIDs := make([]int, 0, len(set))
-			for id := range set {
-				slotIDs = append(slotIDs, id)
+		if !hasSlots {
+			// No branch ever tracked this host as a local composite literal;
+			// keep the nil sentinel so field/index writes escape.
+			b.slots = nil
+		} else {
+			b.slots = map[string][]int{}
+			for path, set := range slotSet {
+				slotIDs := make([]int, 0, len(set))
+				for id := range set {
+					slotIDs = append(slotIDs, id)
+				}
+				sort.Ints(slotIDs)
+				b.slots[path] = slotIDs
 			}
-			sort.Ints(slotIDs)
-			b.slots[path] = slotIDs
 		}
 		b.stopped = stopped
 		b.escaped = escaped

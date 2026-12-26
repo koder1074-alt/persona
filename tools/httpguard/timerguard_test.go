@@ -2,6 +2,7 @@ package httpguard
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1021,6 +1022,143 @@ func f() *H {
 	findings := timerGuardScan(t, mountChildren)
 	if len(findings) != 1 || findings[0].Line != 6 {
 		t.Fatalf("only the old nested timer at line 6 must be reported, got %v", findings)
+	}
+}
+
+// TestTimerGuardExternalHostSlotsSentinel ensures snapshot/restore/merge keep
+// b.slots == nil for untracked external hosts (parameters, receivers, package
+// variables and map/slice parameters). A field/index write after any mutually
+// exclusive branch must still be treated as an escape, not as a tracked local
+// composite slot.
+func TestTimerGuardExternalHostSlotsSentinel(t *testing.T) {
+	branches := map[string]string{
+		"if":     `if cond { _ = %s } else { _ = %s }`,
+		"switch": `switch n { case 1: _ = %s; default: _ = %s }`,
+		"select": `select { case <-ch: _ = %s; default: _ = %s }`,
+	}
+	hosts := []struct {
+		name       string
+		header     string
+		hostName   string
+		assignment string
+	}{
+		{
+			name:       "parameter field",
+			header:     `func f(h *H, n int, ch chan struct{}, cond bool) {`,
+			hostName:   "h",
+			assignment: `h.timer = time.NewTimer(time.Second)`,
+		},
+		{
+			name:       "receiver field",
+			header:     `func (h *H) f(n int, ch chan struct{}, cond bool) {`,
+			hostName:   "h",
+			assignment: `h.timer = time.NewTimer(time.Second)`,
+		},
+		{
+			name:       "package field",
+			header:     "var g *H\nfunc f(n int, ch chan struct{}, cond bool) {",
+			hostName:   "g",
+			assignment: `g.timer = time.NewTimer(time.Second)`,
+		},
+		{
+			name:       "map index",
+			header:     `func f(m map[string]*time.Timer, n int, ch chan struct{}, cond bool) {`,
+			hostName:   "m",
+			assignment: `m["k"] = time.NewTimer(time.Second)`,
+		},
+	}
+	for _, host := range hosts {
+		for branchName, branchTpl := range branches {
+			t.Run(host.name+"/"+branchName, func(t *testing.T) {
+				branch := fmt.Sprintf(branchTpl, host.hostName, host.hostName)
+				src := "package p\nimport \"time\"\ntype H struct{ timer *time.Timer }\n" +
+					host.header + "\n\t" + branch + "\n\t" + host.assignment + "\n}\n"
+				if findings := timerGuardScan(t, src); len(findings) != 0 {
+					t.Fatalf("external host write after %s must escape: %v", branchName, findings)
+				}
+			})
+		}
+	}
+}
+
+// TestTimerGuardEmptyCompositeHostTrackedAfterBranch ensures a local empty
+// composite literal keeps its non-nil slots map through a branch, so a later
+// field assignment is still tracked and reported when the host never escapes.
+func TestTimerGuardEmptyCompositeHostTrackedAfterBranch(t *testing.T) {
+	branches := []string{
+		`if cond { _ = h } else { _ = h }`,
+		`switch n { case 1: _ = h; default: _ = h }`,
+		`select { case <-ch: _ = h; default: _ = h }`,
+	}
+	for _, branch := range branches {
+		src := `package p
+import "time"
+type H struct{ timer *time.Timer }
+func f(n int, ch chan struct{}, cond bool) {
+	h := &H{}
+` + "\t" + branch + `
+	h.timer = time.NewTimer(time.Second)
+}
+`
+		findings := timerGuardScan(t, src)
+		if got := timerGuardCountKind(findings, TimerGuardKindTimerUnstopped); got != 1 {
+			t.Fatalf("tracked local host after branch must report the field timer, got %v", findings)
+		}
+	}
+}
+
+// TestTimerGuardExternalHostReassignedInAllBranches ensures the pre-branch
+// non-nil slot map is not carried into branches that reassign a local host to
+// an external (parameter) value. A field write after the branch must escape and
+// must not be reported as a tracked local slot.
+func TestTimerGuardExternalHostReassignedInAllBranches(t *testing.T) {
+	src := `package p
+import "time"
+type H struct{ timer *time.Timer }
+func f(cond bool, ext *H) {
+	h := &H{}
+	if cond {
+		h = ext
+	} else {
+		h = ext
+	}
+	h.timer = time.NewTimer(time.Second)
+}
+`
+	if findings := timerGuardScan(t, src); len(findings) != 0 {
+		t.Fatalf("external host reassigned in both branches must escape the later field write: %v", findings)
+	}
+
+	// Switch and select variants with a default covering every path.
+	variants := map[string]string{
+		"switch": `func f(n int, ch chan struct{}, ext *H) {
+	h := &H{}
+	switch n {
+	case 1:
+		h = ext
+	default:
+		h = ext
+	}
+	h.timer = time.NewTimer(time.Second)
+}
+`,
+		"select": `func f(n int, ch chan struct{}, ext *H) {
+	h := &H{}
+	select {
+	case <-ch:
+		h = ext
+	default:
+		h = ext
+	}
+	h.timer = time.NewTimer(time.Second)
+}
+`,
+	}
+	for name, body := range variants {
+		src := "package p\nimport \"time\"\ntype H struct{ timer *time.Timer }\n" + body
+		if findings := timerGuardScan(t, src); len(findings) != 0 {
+			t.Fatalf("%s variant must not report the external host field write: %v", name, findings)
+		}
 	}
 }
 
