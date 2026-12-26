@@ -73,6 +73,9 @@ func (s *Service) checkPiecesForExtension(ctx context.Context, w http.ResponseWr
 	if p.empty() {
 		return db.TodoEdit{}, nil, false
 	}
+	if err := s.todos.window.EnsureLinks(ctx, id, p.PartOf, p.After); err != nil {
+		return links, err, false
+	}
 	var refs []string
 	addRef := func(ref string) {
 		if ref != "" && ref != id && !slices.Contains(refs, ref) {
@@ -132,6 +135,9 @@ func (s *Service) checkPiecesForExtension(ctx context.Context, w http.ResponseWr
 
 func (s *Service) checkPiecesNow(id string, p pieceEdit, extVerdicts map[string]todoVerdict) (db.TodoEdit, error) {
 	var out db.TodoEdit
+	if err := s.todos.window.EnsureLinks(context.Background(), id, p.PartOf, p.After); err != nil {
+		return out, err
+	}
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
 	book := s.todos.todos

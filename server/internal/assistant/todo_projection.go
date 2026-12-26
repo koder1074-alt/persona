@@ -38,15 +38,20 @@ import (
 // todoProjection is a list's facts and their views, each ranked within its section; facts[i] and views[i] are the
 // list's i-th row.
 type todoProjection struct {
-	facts        []projection.Facts
-	views        []assistantwire.TodoSummary
-	waits        []*assistantwire.TodoWait
-	sections     []string
-	primaryWaits []*assistantwire.TodoPrimaryWait
-	tasks        []taskReadProjection
-	repos        map[string][]repository.TaskRepository
-	err          error
-	taskListErr  error // degraded rows can be displayed but cannot replace a complete snapshot
+	historicalEvidence map[string]Todo
+	facts              []projection.Facts
+	views              []assistantwire.TodoSummary
+	waits              []*assistantwire.TodoWait
+	sections           []string
+	primaryWaits       []*assistantwire.TodoPrimaryWait
+	tasks              []taskReadProjection
+	repos              map[string][]repository.TaskRepository
+	err                error
+	taskListErr        error // degraded rows can be displayed but cannot replace a complete snapshot
+}
+
+func (p todoProjection) historical(i int) bool {
+	return i < len(p.tasks) && p.tasks[i].historical && p.tasks[i].nextChangeAt.IsZero() && p.views[i].NextChangeAt.IsZero()
 }
 
 // todoProjectionOf works out the view of every to-do of list at now. list holds the rows as GET /api/v1/todos lists
@@ -127,11 +132,17 @@ func (s *Service) projectTodoReads(ctx context.Context, list []listedTodo, now t
 			workspaceHasTaskWork(row.Todo, len(reposByTodo[row.ID]) > 0), checklist, row.isConcern(), isAskTodo(row.ID), assistantwire.OwnerRowsEnabled(ctx)), row.isConcern() || isAskTodo(row.ID)
 		var mode assistantwire.CompletionMode
 		id := b.links[f.ID].Brief
-		if brief := b.briefs[id]; brief != nil {
+		brief := b.briefs[id]
+		head, known := b.history.Header(id)
+		if h := row.historical; h != nil && id == "" {
+			brief, head, known = h.brief, h.head, h.link.BriefID != ""
+			p.tasks[i].historical = true
+		}
+		if brief != nil {
 			contract := brief.contract()
 			f.WorkModeNow, mode = contract.WorkMode, contract.CompletionMode
 			p.tasks[i].listed = p.tasks[i].listed || len(brief.rec.DoneWhen) > 0
-		} else if head, ok := b.history.Header(id); ok {
+		} else if known {
 			f.WorkModeNow, mode = assistantwire.WorkMode(head.WorkMode), assistantwire.CompletionMode(head.CompletionMode)
 			p.tasks[i].listed = p.tasks[i].listed || head.HasCriteria
 		}

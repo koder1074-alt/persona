@@ -281,7 +281,13 @@ func (cache *Projection[T]) ReadOrCursor(
 	if !s.scoped {
 		ctx = WithRunDeadline(ctx)
 	}
-	val, err := cache.ReadMatching(ctx, s, query, match, build)
+	val, err := cache.ReadMatching(ctx, s, query, match, func(ctx context.Context) (T, error) {
+		value, err := build(ctx)
+		if err == nil && size(value) > CursorSnapshotMaxBytes {
+			RejectInput(ctx)
+		}
+		return value, err
+	})
 	if err != nil {
 		return val, "", nil, err
 	}

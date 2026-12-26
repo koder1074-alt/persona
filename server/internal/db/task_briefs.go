@@ -52,6 +52,7 @@ func (d *DB) TaskBriefWindow(ctx context.Context, since time.Time) ([]TaskBriefR
 			SELECT l.brief_id FROM task_brief_todos l JOIN todos t ON t.id = l.todo_id
 			WHERE t.done_at IS NULL OR t.done_at >= $1
 		)) AS hot FROM task_briefs b
+ WHERE $2::text[] IS NULL OR b.id IN (SELECT brief_id FROM task_brief_todos WHERE todo_id=ANY($2))
 	)
 	SELECT id, created_at, updated_at, hot,
 		CASE WHEN hot THEN brief END, CASE WHEN hot THEN state END, coalesce(convert_from(history_cursor,'UTF8')::jsonb,'{}'::jsonb),
@@ -73,7 +74,7 @@ func (d *DB) TaskBriefWindow(ctx context.Context, since time.Time) ([]TaskBriefR
 				UNION ALL SELECT jsonb_array_elements_text(jsonb_path_query_array(state, '$.log[*].approval.via[*]'))
 			) refs WHERE ref <> '' ORDER BY ref
 		) END
-	FROM windowed`, nullableTime(since))
+	FROM windowed`, nullableTime(since), selectedTodos(ctx).ids)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -128,7 +129,7 @@ func (d *DB) TaskBriefsByID(ctx context.Context, ids []string) ([]TaskBriefRow, 
 }
 
 func (d *DB) taskBriefLinks(ctx context.Context) ([]TaskBriefTodoRow, error) {
-	rows, err := d.pool.Query(ctx, `SELECT todo_id, brief_id, continues, reason, linked_at FROM task_brief_todos ORDER BY linked_at, todo_id`)
+	rows, err := d.pool.Query(ctx, `SELECT todo_id, brief_id, continues, reason, linked_at FROM task_brief_todos WHERE $1::text[] IS NULL OR todo_id=ANY($1) ORDER BY linked_at, todo_id`, selectedTodos(ctx).ids)
 	if err != nil {
 		return nil, err
 	}

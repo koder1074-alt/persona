@@ -934,6 +934,10 @@ func (s *Service) openTodoOfAgent(mid, sid string) (Todo, bool) {
 
 // closedTodoOfAgent is the latest assistant task this agent carried before its new card. It supplies the source of a
 func (s *Service) closedTodoOfAgent(mid, sid string) (Todo, bool) {
+	defer s.todos.window.Pin()()
+	if s.todos.window.EnsureSession(s.runCtx(), mid, sid) != nil {
+		return Todo{}, false
+	}
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
 	var best Todo

@@ -53,6 +53,7 @@ func (c Class) ForPush(later time.Time, task *assistantwire.TaskSummary) Class {
 
 // revisionView is the comparable part of a row's view, with its id, in a JSON-encodable form.
 type revisionView struct {
+	History  string                        `json:"history,omitempty"`
 	ID       string                        `json:"id"`
 	Phase    assistantwire.TodoPhase       `json:"phase"`
 	Section  assistantwire.TodoListSection `json:"section"`
@@ -74,4 +75,10 @@ func (views *RevisionViews) Add(id string, c Class) {
 
 func (views RevisionViews) Sort() {
 	slices.SortFunc(views, func(a, b revisionView) int { return strings.Compare(a.ID, b.ID) })
+}
+
+// HistoryClass represents a set of immutable closed rows with one digest.
+// The empty key is reserved for this internal validator, never a task ID.
+func HistoryClass(digest string) Class {
+	return Class{view: revisionView{History: digest}}
 }

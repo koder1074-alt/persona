@@ -76,7 +76,7 @@ func (s *Service) markDeliveryHoldTold(ctx context.Context, id string, at, now t
 	cur.Delivery = &d
 	next := maps.Clone(b.stages)
 	next[id] = cur
-	if err := s.putStages(ctx, next); err != nil {
+	if err := s.putStages(ctx, id, next); err != nil {
 		s.logf("task %s: delivery hold: %v", id, err)
 		b.mu.Unlock()
 		return false

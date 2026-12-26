@@ -339,7 +339,12 @@ func todoDest(r *TodoRow) []any {
 
 // ListTodos returns all todos ordered by created_at DESC, with image metadata but without image bytes.
 func (d *DB) ListTodos(ctx context.Context) ([]TodoRow, error) {
-	rows, err := d.pool.Query(ctx, `SELECT `+todoColumns+` FROM todos ORDER BY created_at DESC`)
+	sel := selectedTodos(ctx)
+	columns := todoColumns
+	if sel.headers {
+		columns = strings.Replace(columns, ", notes,", ", '' AS notes,", 1)
+	}
+	rows, err := d.pool.Query(ctx, `SELECT `+columns+` FROM todos WHERE $1::text[] IS NULL OR id=ANY($1) ORDER BY created_at DESC`, sel.ids)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +364,7 @@ func (d *DB) ListTodos(ctx context.Context) ([]TodoRow, error) {
 		return nil, err
 	}
 	images, err := d.pool.Query(ctx, `SELECT todo_id, id, mime, width, height, name, octet_length(data)
-		FROM todo_images ORDER BY todo_id, position`)
+		FROM todo_images WHERE $1::text[] IS NULL OR todo_id=ANY($1) ORDER BY todo_id, position`, selectedTodos(ctx).ids)
 	if err != nil {
 		return nil, err
 	}
@@ -378,7 +383,7 @@ func (d *DB) ListTodos(ctx context.Context) ([]TodoRow, error) {
 
 // ListAllTodoSpaces returns all space links.
 func (d *DB) ListAllTodoSpaces(ctx context.Context) ([]TodoSpaceRow, error) {
-	rows, err := d.pool.Query(ctx, `SELECT todo_id, machine_id, space, linked_at FROM todo_spaces`)
+	rows, err := d.pool.Query(ctx, `SELECT todo_id, machine_id, space, linked_at FROM todo_spaces WHERE $1::text[] IS NULL OR todo_id=ANY($1)`, selectedTodos(ctx).ids)
 	if err != nil {
 		return nil, err
 	}
@@ -396,7 +401,7 @@ func (d *DB) ListAllTodoSpaces(ctx context.Context) ([]TodoSpaceRow, error) {
 
 // ListAllTodoAgents returns all agent links.
 func (d *DB) ListAllTodoAgents(ctx context.Context) ([]TodoAgentRow, error) {
-	rows, err := d.pool.Query(ctx, `SELECT todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at FROM todo_agents`)
+	rows, err := d.pool.Query(ctx, `SELECT todo_id, machine_id, session_id, linked_at, released_at, title, cwd, agent, start_error, source, via, dismissed_at FROM todo_agents WHERE $1::text[] IS NULL OR todo_id=ANY($1)`, selectedTodos(ctx).ids)
 	if err != nil {
 		return nil, err
 	}

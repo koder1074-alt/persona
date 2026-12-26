@@ -227,6 +227,7 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 			return Todo{}, err
 		}
 	}
+	defer s.todos.window.Pin()()
 	if err := s.todos.warm(ctx, id); err != nil {
 		return Todo{}, err
 	}

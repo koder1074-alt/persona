@@ -962,3 +962,64 @@ func (d *DB) Settings(ctx context.Context, keys []string) (map[string]json.RawMe
 	}
 	return out, nil
 }
+
+// PutTodoStage changes a single member of the authoritative map. Never
+// reconstruct other members from a manager's partial inventory. Claims and
+// the dispatch fence participate in the same transaction as the stage.
+func (d *DB) PutTodoStage(ctx context.Context, id string, value any, extra map[string]any) error {
+	edit := func(raw json.RawMessage) (json.RawMessage, error) {
+		var stages map[string]json.RawMessage
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &stages); err != nil {
+				return nil, err
+			}
+		}
+		if stages == nil {
+			stages = map[string]json.RawMessage{}
+		}
+		if value == nil {
+			delete(stages, id)
+		} else {
+			encoded, err := json.Marshal(value)
+			if err != nil {
+				return nil, err
+			}
+			stages[id] = encoded
+		}
+		return json.Marshal(stages)
+	}
+	w, fenced := ctx.Value(dispatchWriter{}).(dispatchWriter)
+	if !fenced && len(extra) == 0 {
+		_, err := d.UpdateSetting(ctx, TodoStagesKey, edit)
+		return err
+	}
+	return d.Transaction(ctx, func(tx pgx.Tx) error {
+		if fenced {
+			if err := checkDispatchWriter(ctx, tx, w.todo, w.machine, w.session); err != nil {
+				return err
+			}
+		}
+		if _, err := d.updateSettingTx(ctx, tx, TodoStagesKey, edit); err != nil {
+			return err
+		}
+		if len(extra) == 0 {
+			return nil
+		}
+		return d.PutSettingsTx(ctx, tx, extra)
+	})
+}
+
+// TodoStagesByID projects selected members of both legacy and split maps.
+func (d *DB) TodoStagesByID(ctx context.Context, ids []string, out any) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	var raw []byte
+	err := d.pool.QueryRow(ctx, `SELECT coalesce(jsonb_object_agg(id,stage) FILTER (WHERE stage IS NOT NULL),'{}'::jsonb)
+ FROM (SELECT requested.id,`+settingmap.Entry("requested.id")+` AS stage FROM settings CROSS JOIN unnest($2::text[]) AS requested(id)
+ WHERE key=$1) selected`, TodoStagesKey, ids).Scan(&raw)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, out)
+}

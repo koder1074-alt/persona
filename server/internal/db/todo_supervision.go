@@ -157,8 +157,14 @@ func AlignTodoCriteria(doneWhen []string, criteria []TodoCriterion) []TodoCriter
 
 // ListTodoSupervision returns every supervised task's ledger.
 func (d *DB) ListTodoSupervision(ctx context.Context) ([]TodoSupervisionRow, error) {
-	rows, err := d.pool.Query(ctx, `SELECT todo_id, supervisor, done_when, expect_minutes, state, round, reviews, auto_review, waits, owner_work, updated_at, criteria, pending_since, supervisor_source, cardless_told_at, investigation_findings, followed_up_at, resumed_at, quiet_until, quiet_since
-		FROM todo_supervision`)
+	sel := selectedTodos(ctx)
+	columns := `todo_id, supervisor, done_when, expect_minutes, state, round, reviews, auto_review, waits, owner_work, updated_at, criteria, pending_since, supervisor_source, cardless_told_at, investigation_findings, followed_up_at, resumed_at, quiet_until, quiet_since`
+	if sel.headers {
+		columns = `todo_id, supervisor, CASE WHEN done_when->0 IS NOT NULL THEN '[""]'::jsonb ELSE '[]'::jsonb END, expect_minutes, state, round,
+ CASE WHEN reviews->0 IS NOT NULL THEN jsonb_build_array(reviews->-1) ELSE '[]'::jsonb END,
+ NULL::jsonb,NULL::jsonb,NULL::jsonb,updated_at,NULL::jsonb,NULL::timestamptz,supervisor_source,NULL::timestamptz,NULL::jsonb,NULL::timestamptz,NULL::timestamptz,NULL::timestamptz,NULL::timestamptz`
+	}
+	rows, err := d.pool.Query(ctx, `SELECT `+columns+` FROM todo_supervision WHERE $1::text[] IS NULL OR todo_id=ANY($1)`, sel.ids)
 	if err != nil {
 		return nil, err
 	}

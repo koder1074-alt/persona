@@ -36,7 +36,7 @@ type TodoSource struct {
 
 // ListTodoSources returns the sources of all todos that have one, by todo id.
 func (d *DB) ListTodoSources(ctx context.Context) (map[string]TodoSource, error) {
-	rows, err := d.pool.Query(ctx, `SELECT id, source FROM todos WHERE source IS NOT NULL`)
+	rows, err := d.pool.Query(ctx, `SELECT id, source FROM todos WHERE source IS NOT NULL AND ($1::text[] IS NULL OR id=ANY($1))`, selectedTodos(ctx).ids)
 	if err != nil {
 		return nil, err
 	}

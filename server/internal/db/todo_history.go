@@ -43,3 +43,26 @@ func ReadTodoDetails(ctx context.Context, q interface {
 	}
 	return out, rows.Err()
 }
+
+// TodoSelection scopes the inventory reads of one manager request. An empty
+// selection must stay empty, while legacy callers still see all rows.
+type todoSelectionKey struct{}
+
+type todoSelection struct {
+	ids     []string
+	headers bool
+}
+
+func WithTodoSelection(ctx context.Context, ids []string, headers bool) context.Context {
+	if ids == nil {
+		ids = []string{}
+	}
+	return context.WithValue(ctx, todoSelectionKey{}, todoSelection{ids, headers})
+}
+
+func selectedTodos(ctx context.Context) todoSelection {
+	v, _ := ctx.Value(todoSelectionKey{}).(todoSelection)
+	return v
+}
+
+func SelectedTodoIDs(ctx context.Context) []string { return selectedTodos(ctx).ids }

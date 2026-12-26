@@ -107,8 +107,17 @@ type TodoLifecycleColumns struct {
 // ListOpenTodoLifecycle returns the lifecycle columns of every not-done todo, ordered by id for deterministic
 // wiring. Closed rows are excluded because the digest's cluster age/lifecycle distributions count open items.
 func (d *DB) ListOpenTodoLifecycle(ctx context.Context) ([]TodoLifecycleColumns, error) {
+	return d.ListOpenTodoLifecycleByID(ctx, nil)
+}
+
+// ListOpenTodoLifecycleByID reads the current decision clocks for a selected
+// neighborhood. A nil selection is the full digest, an empty one reads nothing.
+func (d *DB) ListOpenTodoLifecycleByID(ctx context.Context, ids []string) ([]TodoLifecycleColumns, error) {
+	if ids != nil && len(ids) == 0 {
+		return nil, nil
+	}
 	rows, err := d.pool.Query(ctx, `SELECT id, COALESCE(lifecycle_state, ''), expires_at, review_at, last_reviewed_at
-		FROM todos WHERE done_at IS NULL ORDER BY id`)
+		FROM todos WHERE done_at IS NULL AND ($1::text[] IS NULL OR id=ANY($1)) ORDER BY id`, ids)
 	if err != nil {
 		return nil, err
 	}
