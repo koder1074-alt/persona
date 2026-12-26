@@ -195,6 +195,8 @@ function projectDetailToTaskSummary(existing: TaskSummary, task: TaskDetailRow):
   if (task.idle !== undefined) next.idle = task.idle;
   if (task.working !== undefined) next.working = task.working;
   if (task.needs !== undefined) next.needs = task.needs;
+  if (task.freshness !== undefined) next.freshness = task.freshness;
+  if (task.freshness_reason !== undefined) next.freshness_reason = task.freshness_reason;
   if (task.role_pipeline !== undefined) next.role_pipeline = task.role_pipeline;
   const createdAt = task.created_at || existing.created_at;
   if (createdAt) next.created_at = createdAt;

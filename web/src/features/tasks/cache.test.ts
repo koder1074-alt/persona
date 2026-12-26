@@ -92,6 +92,8 @@ describe("setCachedTaskDetail list cache synchronization", () => {
     const detail = makeDetail({
       title: "Refreshed title",
       phase: "needs_you",
+      freshness: "recheck",
+      freshness_reason: "aged",
       updated_at: "2026-12-01T09:30:00Z",
       effective_direction_id: conversationID("dir_1"),
       effective_direction_name: "Release Ops",
@@ -120,6 +122,8 @@ describe("setCachedTaskDetail list cache synchronization", () => {
     expect(synced).toEqual({
       ...existing,
       title: "Refreshed title",
+      freshness: "recheck",
+      freshness_reason: "aged",
       updated_at: "2026-12-01T09:30:00Z",
     });
     expect(Object.prototype.hasOwnProperty.call(synced, "notes")).toBe(false);

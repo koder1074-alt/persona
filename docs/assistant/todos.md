@@ -428,7 +428,7 @@ uses `TaskListCounts.needs_you` for the `needs_you` filter total. It counts
 every task matching the filter, including decisions that can wait and quiet
 tasks in either phase. Navigation badges and `/api/v1/todos` use
 `TodoCounts.needs_you` (`todos_needs_you`) for immediate attention, excluding
-quiet tasks and decisions that can wait.
+quiet tasks and decisions marked `recheck` with no independent live request.
 
 Use `X-Persona-Manager` or `?manager=` to choose one Manager. A detail, timeline
 or image read without a selector uses the default Manager. Unqualified device

@@ -349,7 +349,7 @@ describe("OverviewNeedsYouDecisions", () => {
       updated_at: at,
       lifecycle_state: "expired",
       supervision: { supervisor: "dir-ops", state: "needs_user" },
-      ask: { outcome: "decide", asked_at: at, verdict: "Delete logs?" },
+      ask: { outcome: "decide", asked_at: at, verdict: "Delete logs?", options: [{ label: "Delete now", leads_to: "" }] },
       view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
     };
     act(() => root.render(<DecisionRevalidationGroup todos={[stale]} />));
@@ -367,6 +367,8 @@ describe("OverviewNeedsYouDecisions", () => {
 
     await act(async () => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(row.textContent).not.toContain("Delete now");
+    expect(row.textContent).toContain(t("approval-impact.review"));
   });
 
   it("renders nothing for an empty revalidation group", () => {

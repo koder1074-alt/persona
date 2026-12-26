@@ -959,7 +959,8 @@ describe("TasksBasicPage", () => {
     });
     const decision = task("todo_decide", "Make a rollout decision", "needs_you", "2026-12-01T11:00:00Z");
     const review = task("todo_review", "Review the research report", "pending_review", "2026-12-01T10:30:00Z");
-    const deferred = task("todo_deferred", "Decide later", "needs_you", "2026-12-01T09:00:00Z");
+    const deferred = { ...task("todo_deferred", "Decide later", "needs_you", "2026-12-01T09:00:00Z"),
+      freshness: "recheck", needs: { kind: "decision" } };
     const closed = task("todo_closed", "Closed task", "done", "2026-12-01T08:00:00Z");
     const counts = { open: 3, closed: 500, needs_you: legacy ? 1 : 3 };
     const requestedCursors: (string | null)[] = [];
@@ -997,6 +998,10 @@ describe("TasksBasicPage", () => {
     await flush();
 
     expect(host.textContent).toContain(deferred.title);
+    const stale = host.querySelector('[data-task-row="todo_deferred"]')!;
+    expect(stale.textContent).toContain(t("tasks-core.recheck"));
+    expect(stale.getAttribute("data-needs-you")).toBe("false");
+    expect(host.querySelector('[data-task-row="todo_decide"]')?.getAttribute("data-needs-you")).toBe("true");
     expect(host.querySelector('[data-testid="tasks-load-more-sentinel"]')).toBeNull();
     expect(requestedCursors).toEqual([null, "page2"]);
   });

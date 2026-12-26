@@ -24,6 +24,8 @@ import { BADGE_TONE, navIcon, pageRoute } from "./extensions/ExtensionSlots";
 import { NavPageIcon } from "./extensions/NavPageIcon";
 import { href, inWorkView, navigate, parse, type Route } from "../lib/router";
 import { scoped, useScope } from "../lib/current-assistant";
+import { currentCountsHub, todosNeedsYouCount } from "../lib/counts-view";
+import { useRoster } from "../lib/managers";
 import { useChosenManager, useShownManager } from "../lib/manager-choice";
 import { useOverviewActions as useScopedCounts } from "./overview/use-overview-actions";
 import { useOwnerNeeds, useTodoRead } from "../lib/todo-owner-needs";
@@ -203,6 +205,11 @@ export function buildSidebarPages({
   ]);
 }
 
+function useLegacyTodoBadge(layoutReady: boolean, boardCount: number | undefined, enabled: boolean) {
+  const legacyNeeds = useOwnerNeeds(enabled && layoutReady && boardCount === undefined);
+  return boardCount ?? legacyNeeds.size;
+}
+
 /** The sidebar's pages ("Overview" … "Settings", the extensions' pages) and the connection, shared by the sidebar and its rail. */
 export function useNavPages(readInboxBadge = true) {
   const phase = connPhase(useStore((s) => s.conn), useStore((s) => s.link));
@@ -216,8 +223,11 @@ export function useNavPages(readInboxBadge = true) {
   const todosSupported = useStore((s) => s.todosSupported);
   const todoScope = useScope("installed");
   const { layout, board: todoBoard } = useTodoRead(todoScope);
-  const legacyNeeds = useOwnerNeeds(layout !== null && !todoBoard);
-  const todosBadge = todoBoard?.counts.needs_you ?? legacyNeeds.size;
+  // The workspace board counts every request for filtering, including quiet and recheck rows.
+  const roster = useRoster();
+  const attention = useStore((s) => s.readOnlySession ? undefined : todosNeedsYouCount(s.countsViews, currentCountsHub(), s.features, roster, todoScope.id));
+  const legacyBadge = useLegacyTodoBadge(layout !== null, todoBoard?.counts.needs_you, attention === undefined);
+  const todosBadge = attention ?? legacyBadge;
   const counts = useScopedCounts();
   const grading = useStore((s) => s.pushGrading);
   // Keep every request on the page. Only the navigation alert follows push grading.

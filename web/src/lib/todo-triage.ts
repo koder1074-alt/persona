@@ -343,6 +343,18 @@ export function hubNeedsYouSection(todo: Pick<Todo, "view" | "phase">): boolean 
   return CORE_TASK_PHASES.some((phase) => phase === todo.phase) ? todo.phase === "needs_you" : undefined;
 }
 
+/** An aged decision does not demote a separate live request, such as a tool approval or a failed start. */
+export function recheckDecision(todo: Pick<Todo, "freshness" | "needs" | "view" | "ask_pending" | "ask" | "supervision">): boolean {
+  if (todo.freshness !== "recheck") return false;
+  if (todo.view) {
+    if (todo.view.reason !== "owner_decides" && todo.view.reason !== "can_wait") return false;
+    if (todo.view.asks?.some((ask) => ask.kind !== "decision" || ask.home !== "todo")) return false;
+  } else if (todo.needs) {
+    return todo.needs.kind === "decision";
+  }
+  return Boolean(todo.ask_pending || todo.ask || todo.supervision?.state === "needs_user");
+}
+
 /** Core uses pending_review for user_check even when the delivery still requires the owner. */
 export function ownerDeliveryApproval(todo: Todo): boolean {
   if (heldDelivery(todo)?.unblock !== "user" || isCancelled(todo) || isClosedForHistory(todo)) return false;
@@ -453,6 +465,7 @@ export function ownerNeeds(todos: Todo[], lookup: SessionLookup | undefined, now
   const counted = new Map<string, OwnerNeed>();
   const open = openByView(todos);
   for (const td of todos) {
+    if (recheckDecision(td) && !ownerDeliveryApproval(td)) continue;
     const hub = hubNeedsYou(td, open);
     if (hub !== undefined) {
       if (hub) {

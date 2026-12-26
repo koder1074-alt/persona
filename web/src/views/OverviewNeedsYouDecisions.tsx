@@ -83,8 +83,8 @@ function OverviewDecisionRow({ todo, interactions, recheck = false }: { todo: To
   const detail = rawDetail && normalizedLine(rawDetail) !== normalizedLine(todo.title) ? rawDetail : undefined;
   const waitingAge = ask?.asked_at && !answered ? ago(ask.asked_at) : undefined;
   const options = ask ? askOptions(ask) : [];
-  const kept = blockedChoice(ask) || (refused && refused.round === ask?.asked_at ? refused.choice : "");
-  const canQuickPick = !runQuestion && Boolean(ask?.asked_at && options.length > 0 && !requiresDetailReview(todo));
+  const kept = recheck ? "" : blockedChoice(ask) || (refused && refused.round === ask?.asked_at ? refused.choice : "");
+  const canQuickPick = !recheck && !runQuestion && Boolean(ask?.asked_at && options.length > 0 && !requiresDetailReview(todo));
   const to: Route = { name: "todos", id: todo.id, ...(todo.manager ? { manager: todo.manager } : {}) };
   const evidenceCards = evidence.map(({ id, label, raw }) => (
     <div key={id} className="mx-3 mb-2">
@@ -119,7 +119,7 @@ function OverviewDecisionRow({ todo, interactions, recheck = false }: { todo: To
     >
       <a href={href(to)} onClick={(e) => onLinkClick(e, to)} className="flex min-w-0 items-start gap-2.5 px-3 py-2.5">
         <span className="mt-1 flex w-4 shrink-0 justify-center">
-          <StatusMark state={answered ? "idle" : "needs_you"} finished={Boolean(answered)} />
+          <StatusMark state={answered || recheck ? "idle" : "needs_you"} finished={Boolean(answered)} />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-1.5">
@@ -144,7 +144,7 @@ function OverviewDecisionRow({ todo, interactions, recheck = false }: { todo: To
             </span>
           )}
         </span>
-        {!answered && (
+        {!answered && !recheck && (
           <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-field px-1.5 text-submeta font-medium whitespace-nowrap text-status-needs-ink">
             {t("assistant-tasks.review_needs_user")}
           </span>

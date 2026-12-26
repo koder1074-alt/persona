@@ -272,7 +272,7 @@ func (s *Service) countTodosLight(ctx context.Context) error {
 		}
 	}
 	s.todos.mu.RUnlock()
-	list, err = s.hydrateTodoReadRows(ctx, list, false, true, false, liveIDs, loc)
+	list, err = s.hydrateTodoReadRows(ctx, list, false, true, true, liveIDs, loc)
 	if err != nil {
 		return err
 	}

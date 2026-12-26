@@ -2582,7 +2582,9 @@ async function enrichDomainWaitingRows(
   const pending: NonNullable<DomainTasksPage["tasks"]> = [];
   for (const summary of candidates) {
     const kept = cache.get(summary.id);
-    if (kept && kept.updatedAt === summary.updated_at && now - kept.at < DOMAIN_DETAIL_REMEMBER_MS) {
+    // A clock boundary can change the decision group without a task edit.
+    if (kept && kept.updatedAt === summary.updated_at && kept.todo.freshness === summary.freshness &&
+        kept.todo.freshness_reason === summary.freshness_reason && now - kept.at < DOMAIN_DETAIL_REMEMBER_MS) {
       details.set(summary.id, kept.todo);
     } else {
       cache.delete(summary.id);

@@ -96,6 +96,7 @@ type Facts struct {
 	LifecycleState assistantwire.OverviewLifecycleState `json:"-"`
 	ExpiresAt      time.Time                            `json:"-"`
 	AskTodo        bool                                 `json:"-"`
+	Freshness      assistantwire.TodoFreshnessGroup     `json:"freshness,omitempty"`
 	// RestoredAt: the owner's latest restore from Inactive, which counts as activity; SomedayUntil: until when the owner
 	// put it off (somedayNoDate and later: with no date), which counts as activity once it passed. The list carries both
 	// once the hub keeps them (#10226).

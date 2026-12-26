@@ -6,6 +6,24 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
+// A decision due for recheck stays in its section. A separate live request, delivery
+// approval or carried step still alerts the owner.
+func (f *Facts) needsAttention(view assistantwire.TodoSummary) bool {
+	if f.Quiet || view.Section != assistantwire.TodoListSectionNeedsYou {
+		return false
+	}
+	if f.Freshness != assistantwire.TodoFreshnessRecheck || (view.Reason != assistantwire.TodoReasonOwnerDecides && view.Reason != assistantwire.TodoReasonCanWait) ||
+		(f.Ask == nil && (f.Supervision == nil || f.Supervision.State != reviewNeedsUser)) || (f.Delivery != nil && f.Delivery.Owner) {
+		return true
+	}
+	for _, ask := range view.Asks {
+		if ask.Kind != assistantwire.OwnerAskKindDecision || ask.Home != assistantwire.OwnerAskHomeTodo {
+			return true
+		}
+	}
+	return false
+}
+
 // DecisionWaitingSince is when a row's owner wait began: the open ask's asked_at, the latest
 // supervision review, else creation for a question-to-do. ok=false when the row does not wait on
 // an owner decision.
