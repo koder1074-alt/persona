@@ -13,7 +13,7 @@
 // lib/extension-chart-shape.ts.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { barPath, centerLines, curvePath, dotsFit, glide, readoutOrder, tipTransform, tipWidth } from "../../lib/extension-chart-shape";
-import { barSpans, chartExtent, compactNumber, edgeLabels, labelWidth, linear, niceTicks, pointText, valueAxis, seriesColors, sliceColors, stackedShare, thinLabels, type SharePart } from "../../lib/extension-ui-presentation";
+import { barSpans, chartExtent, chartLabels, compactNumber, edgeLabels, labelWidth, linear, niceTicks, pointText, valueAxis, seriesColors, sliceColors, stackedShare, thinLabels, type SharePart } from "../../lib/extension-ui-presentation";
 import type { ChartPoint, UIItem } from "../../lib/extension-ui";
 import { arcPath, areaBands, candleColors, candleExtent, candleOf, shareText, slices } from "../../lib/extension-ui-v6";
 import { t } from "../../i18n";
@@ -100,7 +100,7 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
   // a candlestick has one series (the hub checks it); a point that is not a whole candle is drawn as its close
   const series = useMemo(() => (kind === "candlestick" ? all.slice(0, 1) : all), [kind, all]);
   const stacked = (kind === "bar" || kind === "area") && !!item.stacked && series.length > 1;
-  const labels = useMemo(() => (series[0]?.points ?? []).map((p) => p.label), [series]);
+  const labels = useMemo(() => chartLabels(series), [series]);
   const n = labels.length;
   const compactWeek = compact === true && kind === "bar" && series.length === 1 && n === 7 && labels.every((label) => /^\d{2}-\d{2}$/.test(label));
   const colors = useMemo(() => seriesColors(series), [series]);
@@ -505,7 +505,7 @@ function Tip({ item, at, x, plotW, colors, kind, stacked }: { item: UIItem; at: 
   const series = item.series ?? [];
   const points = series.map((s) => s.points[at]);
   const order = readoutOrder(points.map((p) => p?.value), series.map((s) => s.name), kind === "line" || (kind === "area" && !stacked));
-  const label = series[0]?.points[at]?.label ?? "";
+  const label = chartLabels(series)[at] ?? "";
   const rows = order.map((k) => [series[k]?.name ?? "", pointText(points[k]!, item.unit)] as const);
   return (
     <div role="status" className={tipClass} style={tipStyle(x, plotW, tipWidth(label, rows))}>
