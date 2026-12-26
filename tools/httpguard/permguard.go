@@ -325,7 +325,7 @@ func permGuardScanParsedFile(fset *token.FileSet, relPath string, file *ast.File
 
 	var findings []Finding
 
-	// Package-level var initializers are scanned with no function locals.
+	// Package-level var initializers are scanned with no function scope.
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
 		if !ok || gen.Tok != token.VAR {
@@ -348,31 +348,93 @@ func permGuardScanParsedFile(fset *token.FileSet, relPath string, file *ast.File
 		if !ok || fn.Body == nil {
 			continue
 		}
-		locals := permGuardFunctionLocals(fn.Body)
-		findings = append(findings, permGuardScanExprCalls(fset, relPath, fn.Body, info, pkgConsts, locals)...)
+		scope := permGuardFunctionScope(fn)
+		findings = append(findings, permGuardScanExprCalls(fset, relPath, fn.Body, info, pkgConsts, scope)...)
 	}
 
 	return findings
 }
 
-// permGuardFunctionLocals records each single-assignment local identifier's
-// initializer expression. Names assigned more than once are marked unstable
-// and are not resolved.
-func permGuardFunctionLocals(body *ast.BlockStmt) map[string]ast.Expr {
-	assignCount := map[string]int{}
-	initExpr := map[string]ast.Expr{}
+// permGuardFuncScope describes identifiers bound inside one function:
+// parameters/results and local var/const declarations, their initializers and
+// assignment expressions. A name bound to this scope must never resolve to a
+// same-named package-level constant or dot-imported identifier.
+type permGuardFuncScope struct {
+	// inits holds the initializer expression for names assigned exactly once.
+	inits map[string]ast.Expr
+	// bound is every name declared in this function scope (params, results,
+	// receiver, locals, range vars and nested closure params).
+	bound map[string]bool
+	// opaque names must never be constant-folded even when an assignment RHS
+	// is present: parameters/results/receiver/range variables, closure params,
+	// compound-assignment targets and multi-return unpacking LHS.
+	opaque map[string]bool
+	// assigns holds every simple assignment RHS expression per name, used to
+	// resolve a reassigned local when all of its assignments are the same const.
+	assigns map[string][]ast.Expr
+}
 
-	ast.Inspect(body, func(n ast.Node) bool {
+// permGuardFunctionScope collects the scope bindings of a function declaration.
+func permGuardFunctionScope(fn *ast.FuncDecl) *permGuardFuncScope {
+	scope := &permGuardFuncScope{
+		inits:   map[string]ast.Expr{},
+		bound:   map[string]bool{},
+		opaque:  map[string]bool{},
+		assigns: map[string][]ast.Expr{},
+	}
+	// Parameters, results and the receiver are always opaque: their runtime
+	// value is not known from a same-named package constant or a later branch
+	// assignment.
+	markFieldList := func(fl *ast.FieldList, isOpaque bool) {
+		if fl == nil {
+			return
+		}
+		for _, field := range fl.List {
+			for _, name := range field.Names {
+				if name.Name != "_" {
+					scope.bound[name.Name] = true
+					if isOpaque {
+						scope.opaque[name.Name] = true
+					}
+				}
+			}
+		}
+	}
+	markFieldList(fn.Type.Params, true)
+	markFieldList(fn.Type.Results, true)
+	markFieldList(fn.Recv, true)
+
+	assignCount := map[string]int{}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		switch node := n.(type) {
+		case *ast.FuncLit:
+			// Nested closures introduce their own parameter/result scope;
+			// register them here as opaque bindings so they cannot fall back to
+			// an outer/package constant of the same name.
+			markFieldList(node.Type.Params, true)
+			markFieldList(node.Type.Results, true)
 		case *ast.AssignStmt:
+			// Compound assignment (`|=`, `+=`, ...) or multi-return unpacking
+			// (`a, b = f()`) cannot be mapped to a per-name constant, so mark
+			// every LHS opaque and do not fold it.
+			compound := node.Tok != token.ASSIGN && node.Tok != token.DEFINE
+			multiReturn := len(node.Lhs) > len(node.Rhs)
 			for i, lhs := range node.Lhs {
 				id, ok := lhs.(*ast.Ident)
 				if !ok || id.Name == "_" {
 					continue
 				}
+				scope.bound[id.Name] = true
+				if compound || multiReturn {
+					scope.opaque[id.Name] = true
+					continue
+				}
 				assignCount[id.Name]++
-				if i < len(node.Rhs) && node.Tok == token.DEFINE && assignCount[id.Name] == 1 {
-					initExpr[id.Name] = node.Rhs[i]
+				if i < len(node.Rhs) {
+					scope.assigns[id.Name] = append(scope.assigns[id.Name], node.Rhs[i])
+				}
+				if node.Tok == token.DEFINE && assignCount[id.Name] == 1 && i < len(node.Rhs) {
+					scope.inits[id.Name] = node.Rhs[i]
 				}
 			}
 		case *ast.ValueSpec:
@@ -381,26 +443,63 @@ func permGuardFunctionLocals(body *ast.BlockStmt) map[string]ast.Expr {
 				if name.Name == "_" {
 					continue
 				}
+				scope.bound[name.Name] = true
 				assignCount[name.Name]++
 				if i < len(node.Values) && node.Values[i] != nil {
-					initExpr[name.Name] = node.Values[i]
+					scope.inits[name.Name] = node.Values[i]
+					scope.assigns[name.Name] = append(scope.assigns[name.Name], node.Values[i])
+				}
+			}
+		case *ast.RangeStmt:
+			for _, v := range []ast.Expr{node.Key, node.Value} {
+				if id, ok := v.(*ast.Ident); ok && id.Name != "_" {
+					scope.bound[id.Name] = true
+					scope.opaque[id.Name] = true
 				}
 			}
 		}
 		return true
 	})
 
-	stable := map[string]ast.Expr{}
-	for name, expr := range initExpr {
-		if assignCount[name] == 1 {
-			stable[name] = expr
+	// Keep an initializer only when the name has a single assignment and is
+	// not an opaque binding.
+	for name := range scope.inits {
+		if assignCount[name] != 1 || scope.opaque[name] {
+			delete(scope.inits, name)
 		}
 	}
-	return stable
+	return scope
+}
+
+// permGuardLocalConstant resolves a function-local name that was reassigned,
+// but only when every simple assignment RHS evaluates to the same constant.
+// It never consults package scope and refuses opaque bindings (parameters,
+// results, receiver, range vars, closure params, compound/multi-return LHS).
+func (s *permGuardFuncScope) permGuardLocalConstant(name string, info *permGuardImportInfo, consts *permGuardConstEval, depth int) (int64, bool) {
+	if s.opaque[name] {
+		return 0, false
+	}
+	exprs := s.assigns[name]
+	if len(exprs) == 0 || depth > 32 {
+		return 0, false
+	}
+	var want int64
+	for i, expr := range exprs {
+		value, ok := permGuardEval(expr, info, consts, s, depth+1)
+		if !ok {
+			return 0, false
+		}
+		if i == 0 {
+			want = value
+		} else if value != want {
+			return 0, false
+		}
+	}
+	return want, true
 }
 
 // permGuardScanExprCalls walks a node and appends findings for sink calls.
-func permGuardScanExprCalls(fset *token.FileSet, relPath string, node ast.Node, info permGuardImportInfo, consts *permGuardConstEval, locals map[string]ast.Expr) []Finding {
+func permGuardScanExprCalls(fset *token.FileSet, relPath string, node ast.Node, info permGuardImportInfo, consts *permGuardConstEval, scope *permGuardFuncScope) []Finding {
 	var findings []Finding
 	ast.Inspect(node, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -422,9 +521,9 @@ func permGuardScanExprCalls(fset *token.FileSet, relPath string, node ast.Node, 
 			return true
 		}
 
-		pathAtoms := permGuardExprAtoms(call.Args[sink.pathIdx], locals, consts, 0)
+		pathAtoms := permGuardExprAtoms(call.Args[sink.pathIdx], scope, consts, 0)
 		pathText := permGuardAtomsText(pathAtoms)
-		permVal, permKnown := permGuardEval(call.Args[sink.permIdx], &info, consts, locals, 0)
+		permVal, permKnown := permGuardEval(call.Args[sink.permIdx], &info, consts, scope, 0)
 
 		// OpenFile create semantics. World-writable is reported when O_CREATE
 		// is statically present, or when creation cannot be excluded while
@@ -434,8 +533,8 @@ func permGuardScanExprCalls(fset *token.FileSet, relPath string, node ast.Node, 
 		flagsKnown := true
 		if sink.openFile && sink.flagsIdx < len(call.Args) {
 			flagsExpr := call.Args[sink.flagsIdx]
-			hasCreate = permGuardExprRefsOSCreate(flagsExpr, info, locals, consts, 0)
-			_, flagsKnown = permGuardEval(flagsExpr, &info, consts, locals, 0)
+			hasCreate = permGuardExprRefsOSCreate(flagsExpr, info, scope, consts, 0)
+			_, flagsKnown = permGuardEval(flagsExpr, &info, consts, scope, 0)
 		}
 
 		worldEligible := !sink.openFile
@@ -515,7 +614,7 @@ func permGuardResolveCall(fun ast.Expr, info permGuardImportInfo) (pkg, fn strin
 // permGuardExprRefsOSCreate walks an expression for an os.O_CREATE selector
 // (or dot-imported O_CREATE identifier), following same-function local
 // initializers and package-level const definitions so aliased flags resolve.
-func permGuardExprRefsOSCreate(expr ast.Expr, info permGuardImportInfo, locals map[string]ast.Expr, consts *permGuardConstEval, depth int) bool {
+func permGuardExprRefsOSCreate(expr ast.Expr, info permGuardImportInfo, scope *permGuardFuncScope, consts *permGuardConstEval, depth int) bool {
 	if expr == nil || depth > 32 {
 		return false
 	}
@@ -525,14 +624,21 @@ func permGuardExprRefsOSCreate(expr ast.Expr, info permGuardImportInfo, locals m
 			info.osAliases[id.Name] && e.Sel.Name == "O_CREATE" {
 			return true
 		}
-		return permGuardExprRefsOSCreate(e.X, info, locals, consts, depth+1)
+		return permGuardExprRefsOSCreate(e.X, info, scope, consts, depth+1)
 	case *ast.Ident:
-		if init, ok := locals[e.Name]; ok {
-			return permGuardExprRefsOSCreate(init, info, locals, consts, depth+1)
+		if scope != nil && scope.bound[e.Name] {
+			if scope.opaque[e.Name] {
+				return false
+			}
+			if init, ok := scope.inits[e.Name]; ok {
+				return permGuardExprRefsOSCreate(init, info, scope, consts, depth+1)
+			}
+			// Param/reassigned local: do not follow a same-named package const.
+			return false
 		}
 		if consts != nil {
 			if ent, ok := consts.entry(e.Name); ok {
-				return permGuardExprRefsOSCreate(ent.expr, ent.info, locals, consts, depth+1)
+				return permGuardExprRefsOSCreate(ent.expr, ent.info, nil, consts, depth+1)
 			}
 		}
 		if e.Obj == nil && info.dotOS && e.Name == "O_CREATE" {
@@ -540,13 +646,13 @@ func permGuardExprRefsOSCreate(expr ast.Expr, info permGuardImportInfo, locals m
 		}
 		return false
 	case *ast.BinaryExpr:
-		return permGuardExprRefsOSCreate(e.X, info, locals, consts, depth+1) ||
-			permGuardExprRefsOSCreate(e.Y, info, locals, consts, depth+1)
+		return permGuardExprRefsOSCreate(e.X, info, scope, consts, depth+1) ||
+			permGuardExprRefsOSCreate(e.Y, info, scope, consts, depth+1)
 	case *ast.ParenExpr:
-		return permGuardExprRefsOSCreate(e.X, info, locals, consts, depth+1)
+		return permGuardExprRefsOSCreate(e.X, info, scope, consts, depth+1)
 	case *ast.CallExpr:
 		for _, arg := range e.Args {
-			if permGuardExprRefsOSCreate(arg, info, locals, consts, depth+1) {
+			if permGuardExprRefsOSCreate(arg, info, scope, consts, depth+1) {
 				return true
 			}
 		}
@@ -559,7 +665,7 @@ func permGuardExprRefsOSCreate(expr ast.Expr, info permGuardImportInfo, locals m
 // callers must not report. The qualifier/dot-import info of the file that
 // defines the expression is required so same-named constants or conversions
 // from unrelated packages are not mistaken for os/io-fs values.
-func permGuardEval(expr ast.Expr, info *permGuardImportInfo, consts *permGuardConstEval, locals map[string]ast.Expr, depth int) (int64, bool) {
+func permGuardEval(expr ast.Expr, info *permGuardImportInfo, consts *permGuardConstEval, scope *permGuardFuncScope, depth int) (int64, bool) {
 	if expr == nil || depth > 32 {
 		return 0, false
 	}
@@ -577,7 +683,7 @@ func permGuardEval(expr ast.Expr, info *permGuardImportInfo, consts *permGuardCo
 		}
 		return v, true
 	case *ast.ParenExpr:
-		return permGuardEval(e.X, info, consts, locals, depth+1)
+		return permGuardEval(e.X, info, consts, scope, depth+1)
 	case *ast.CallExpr:
 		// os.FileMode(...) / fs.FileMode(...) conversion wrapper, also under
 		// a custom alias or dot import; unrelated X.FileMode is not evaluated.
@@ -600,7 +706,7 @@ func permGuardEval(expr ast.Expr, info *permGuardImportInfo, consts *permGuardCo
 		if len(e.Args) != 1 {
 			return 0, false
 		}
-		return permGuardEval(e.Args[0], info, consts, locals, depth+1)
+		return permGuardEval(e.Args[0], info, consts, scope, depth+1)
 	case *ast.SelectorExpr:
 		id, ok := e.X.(*ast.Ident)
 		if !ok || id.Obj != nil {
@@ -619,9 +725,18 @@ func permGuardEval(expr ast.Expr, info *permGuardImportInfo, consts *permGuardCo
 		}
 		return 0, false
 	case *ast.Ident:
-		// Function-local var/const initializer wins over package scope.
-		if init, ok := locals[e.Name]; ok {
-			return permGuardEval(init, info, consts, locals, depth+1)
+		// Function-bound identifiers never fall back to a same-named package
+		// const or dot-imported constant. Resolve a stable initializer, or a
+		// reassigned local whose every assignment is one constant value;
+		// parameters and divergent locals stay unknown.
+		if scope != nil && scope.bound[e.Name] {
+			if scope.opaque[e.Name] {
+				return 0, false
+			}
+			if init, ok := scope.inits[e.Name]; ok {
+				return permGuardEval(init, info, consts, scope, depth+1)
+			}
+			return scope.permGuardLocalConstant(e.Name, info, consts, depth)
 		}
 		if consts != nil {
 			if v, ok := consts.lookup(e.Name); ok {
@@ -642,8 +757,8 @@ func permGuardEval(expr ast.Expr, info *permGuardImportInfo, consts *permGuardCo
 		}
 		return 0, false
 	case *ast.BinaryExpr:
-		lv, lok := permGuardEval(e.X, info, consts, locals, depth+1)
-		rv, rok := permGuardEval(e.Y, info, consts, locals, depth+1)
+		lv, lok := permGuardEval(e.X, info, consts, scope, depth+1)
+		rv, rok := permGuardEval(e.Y, info, consts, scope, depth+1)
 		if !lok || !rok {
 			return 0, false
 		}
@@ -663,7 +778,7 @@ func permGuardEval(expr ast.Expr, info *permGuardImportInfo, consts *permGuardCo
 		}
 		return 0, false
 	case *ast.UnaryExpr:
-		v, ok := permGuardEval(e.X, info, consts, locals, depth+1)
+		v, ok := permGuardEval(e.X, info, consts, scope, depth+1)
 		if !ok {
 			return 0, false
 		}
@@ -721,7 +836,7 @@ type permGuardPathAtoms struct {
 	words    []string
 }
 
-func permGuardExprAtoms(expr ast.Expr, locals map[string]ast.Expr, consts *permGuardConstEval, depth int) permGuardPathAtoms {
+func permGuardExprAtoms(expr ast.Expr, scope *permGuardFuncScope, consts *permGuardConstEval, depth int) permGuardPathAtoms {
 	var a permGuardPathAtoms
 	if expr == nil || depth > 32 {
 		return a
@@ -738,36 +853,42 @@ func permGuardExprAtoms(expr ast.Expr, locals map[string]ast.Expr, consts *permG
 			}
 		}
 	case *ast.ParenExpr:
-		add(permGuardExprAtoms(e.X, locals, consts, depth+1))
+		add(permGuardExprAtoms(e.X, scope, consts, depth+1))
 	case *ast.BinaryExpr:
-		add(permGuardExprAtoms(e.X, locals, consts, depth+1))
-		add(permGuardExprAtoms(e.Y, locals, consts, depth+1))
+		add(permGuardExprAtoms(e.X, scope, consts, depth+1))
+		add(permGuardExprAtoms(e.Y, scope, consts, depth+1))
 	case *ast.Ident:
-		// Always keep the identifier: the parser leaves package-level
+		// Always keep the identifier word: the parser leaves package-level
 		// const/var references with Obj == nil, so dropping it would lose
 		// cross-file names such as a sibling-file tokenFile constant.
 		a.words = append(a.words, e.Name)
-		if init, ok := locals[e.Name]; ok {
-			add(permGuardExprAtoms(init, locals, consts, depth+1))
+		if scope != nil && scope.bound[e.Name] {
+			// Function-bound name: follow only a stable, non-opaque local
+			// initializer; never substitute a same-named package constant.
+			if !scope.opaque[e.Name] {
+				if init, ok := scope.inits[e.Name]; ok {
+					add(permGuardExprAtoms(init, scope, consts, depth+1))
+				}
+			}
 		} else if consts != nil {
 			if s, ok := consts.lookupString(e.Name); ok {
 				a.literals = append(a.literals, s)
 			}
 		}
 	case *ast.SelectorExpr:
-		add(permGuardExprAtoms(e.X, locals, consts, depth+1))
+		add(permGuardExprAtoms(e.X, scope, consts, depth+1))
 		a.words = append(a.words, e.Sel.Name)
 	case *ast.CallExpr:
 		// Only arguments carry path data. Constructor function names such as
 		// Join/Clean/Abs/Dir/Base/Sprintf are intentionally not collected.
 		for _, arg := range e.Args {
-			add(permGuardExprAtoms(arg, locals, consts, depth+1))
+			add(permGuardExprAtoms(arg, scope, consts, depth+1))
 		}
 	case *ast.IndexExpr:
-		add(permGuardExprAtoms(e.X, locals, consts, depth+1))
-		add(permGuardExprAtoms(e.Index, locals, consts, depth+1))
+		add(permGuardExprAtoms(e.X, scope, consts, depth+1))
+		add(permGuardExprAtoms(e.Index, scope, consts, depth+1))
 	case *ast.StarExpr:
-		add(permGuardExprAtoms(e.X, locals, consts, depth+1))
+		add(permGuardExprAtoms(e.X, scope, consts, depth+1))
 	}
 	return a
 }

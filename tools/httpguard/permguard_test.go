@@ -749,6 +749,211 @@ func write() { _ = os.WriteFile(tokenFile, nil, mode) }
 	}
 }
 
+func TestPermGuardScopeShadowing(t *testing.T) {
+	t.Run("parameter shadows risky package const and is not reported", func(t *testing.T) {
+		src := `package p
+import "os"
+const mode = 0o666
+func f(mode os.FileMode) { _ = os.WriteFile("notes.txt", nil, mode) }
+`
+		if findings := permGuardScanSource(t, src); len(findings) != 0 {
+			t.Fatalf("parameter must not resolve to package const 0666: %v", findings)
+		}
+	})
+
+	t.Run("parameter on sensitive path stays unknown instead of package value", func(t *testing.T) {
+		src := `package p
+import "os"
+const mode = 0o666
+func f(mode os.FileMode) { _ = os.WriteFile("token.json", nil, mode) }
+`
+		if findings := permGuardScanSource(t, src); len(findings) != 0 {
+			t.Fatalf("parameter must not be substituted with package const: %v", findings)
+		}
+	})
+
+	t.Run("parameter flags shadow package O_CREATE const", func(t *testing.T) {
+		src := `package p
+import "os"
+const flags = os.O_CREATE | os.O_WRONLY
+func f(flags int) { _, _ = os.OpenFile("token.json", flags, 0o644) }
+`
+		if findings := permGuardScanSource(t, src); len(findings) != 0 {
+			t.Fatalf("parameter flags must not inherit package O_CREATE const: %v", findings)
+		}
+	})
+
+	t.Run("reassigned local with constant risky value is still detected", func(t *testing.T) {
+		src := `package p
+import "os"
+const mode = 0o600
+func f() {
+	mode := os.FileMode(0o644)
+	mode = 0o644
+	_ = os.WriteFile("token.json", nil, mode)
+}
+`
+		findings := permGuardScanSource(t, src)
+		counts := permGuardCountKinds(findings)
+		if counts[PermGuardKindSensitiveFile] != 1 || counts[PermGuardKindWorldWritable] != 0 {
+			t.Fatalf("reassigned local should resolve to its own 0644 value, got %v", findings)
+		}
+	})
+
+	t.Run("var then risky assignment is detected", func(t *testing.T) {
+		src := `package p
+import "os"
+const mode = 0o600
+func f() {
+	var mode os.FileMode
+	mode = 0o644
+	_ = os.WriteFile("token.json", nil, mode)
+}
+`
+		findings := permGuardScanSource(t, src)
+		if len(findings) != 1 || findings[0].Kind != PermGuardKindSensitiveFile {
+			t.Fatalf("assignment-only local should resolve 0644, got %v", findings)
+		}
+	})
+
+	t.Run("divergent reassignment stays unknown and never uses package const", func(t *testing.T) {
+		src := `package p
+import "os"
+const mode = 0o666
+func f() {
+	mode := 0o644
+	mode = 0o600
+	_ = os.WriteFile("token.json", nil, mode)
+}
+`
+		if findings := permGuardScanSource(t, src); len(findings) != 0 {
+			t.Fatalf("divergent local must not fall back to package const 0666: %v", findings)
+		}
+	})
+
+	t.Run("unshadowed package const still resolves", func(t *testing.T) {
+		src := `package p
+import "os"
+const mode = 0o666
+func f() { _ = os.WriteFile("notes.txt", nil, mode) }
+`
+		findings := permGuardScanSource(t, src)
+		counts := permGuardCountKinds(findings)
+		if counts[PermGuardKindWorldWritable] != 1 {
+			t.Fatalf("unshadowed package const should resolve, got %v", findings)
+		}
+	})
+}
+
+func TestPermGuardOpaqueBindings(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "parameter assigned inside a branch is not folded",
+			src: `package p
+import "os"
+const mode = 0o666
+func f(mode os.FileMode) {
+	if mode == 0 {
+		mode = 0o666
+	}
+	_ = os.WriteFile("notes.txt", nil, mode)
+}
+`,
+		},
+		{
+			name: "parameter compound assignment is opaque",
+			src: `package p
+import "os"
+const mode = 0o666
+func f(mode os.FileMode) {
+	mode |= 0o006
+	_ = os.WriteFile("notes.txt", nil, mode)
+}
+`,
+		},
+		{
+			name: "receiver name shadows package const and is opaque",
+			src: `package p
+import "os"
+const mode = 0o666
+type worker struct{}
+func (mode worker) run() { _ = os.WriteFile("notes.txt", nil, mode) }
+`,
+		},
+		{
+			name: "range variable is opaque",
+			src: `package p
+import "os"
+const mode = 0o666
+func f(modes []os.FileMode) {
+	for _, mode := range modes {
+		_ = os.WriteFile("notes.txt", nil, mode)
+	}
+}
+`,
+		},
+		{
+			name: "multi-return unpacking target is opaque",
+			src: `package p
+import "os"
+const mode = 0o666
+func newMode() (os.FileMode, error) { return 0, nil }
+func f() {
+	mode, _ := newMode()
+	_ = os.WriteFile("notes.txt", nil, mode)
+}
+`,
+		},
+		{
+			name: "nested closure parameter shadows package const",
+			src: `package p
+import "os"
+const mode = 0o666
+func f() {
+	g := func(mode os.FileMode) { _ = os.WriteFile("notes.txt", nil, mode) }
+	_ = g
+}
+`,
+		},
+		{
+			name: "nested closure result shadows package const",
+			src: `package p
+import "os"
+const mode = 0o666
+func f() {
+	g := func() (mode os.FileMode) { return 0 }
+	_ = g
+}
+`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if findings := permGuardScanSource(t, tc.src); len(findings) != 0 {
+				t.Fatalf("opaque binding must not resolve to a constant: %v", findings)
+			}
+		})
+	}
+
+	// Positive control: a plain local with a constant value is still detected.
+	t.Run("plain local constant still folds", func(t *testing.T) {
+		src := `package p
+import "os"
+func f() {
+	mode := 0o666
+	_ = os.WriteFile("notes.txt", nil, mode)
+}
+`
+		findings := permGuardScanSource(t, src)
+		if len(findings) != 1 || findings[0].Kind != PermGuardKindWorldWritable {
+			t.Fatalf("plain local constant should still be reported: %v", findings)
+		}
+	})
+}
+
 func TestPermGuardBaselineRatchet(t *testing.T) {
 	baseline := map[string]int{
 		"extensions/a/client.go": 1,
