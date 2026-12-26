@@ -11,12 +11,17 @@ func TestDefaultRestoreLockDirIsPrivate(t *testing.T) {
 	cacheRoot := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cacheRoot)
 	t.Setenv("HOME", cacheRoot)
+	t.Setenv("LocalAppData", cacheRoot)
 
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatalf("UserCacheDir: %v", err)
+	}
 	got, err := defaultRestoreLockDir()
 	if err != nil {
 		t.Fatalf("defaultRestoreLockDir: %v", err)
 	}
-	want := filepath.Join(cacheRoot, "persona-search-as-code", "restore-locks")
+	want := filepath.Join(cacheDir, "persona-search-as-code", "restore-locks")
 	if got != want {
 		t.Fatalf("lock dir = %q, want %q", got, want)
 	}
@@ -30,6 +35,13 @@ func TestLockRestoreEmptyDirUsesPrivateCacheAndSerializes(t *testing.T) {
 	cacheRoot := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cacheRoot)
 	t.Setenv("HOME", cacheRoot)
+	t.Setenv("LocalAppData", cacheRoot)
+
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatalf("UserCacheDir: %v", err)
+	}
+	wantDir := filepath.Join(cacheDir, "persona-search-as-code", "restore-locks")
 
 	const entryID = "entry-temp-guard-01"
 	unlock, err := lockRestore("", entryID)
@@ -37,7 +49,6 @@ func TestLockRestoreEmptyDirUsesPrivateCacheAndSerializes(t *testing.T) {
 		t.Fatalf("first lockRestore: %v", err)
 	}
 
-	wantDir := filepath.Join(cacheRoot, "persona-search-as-code", "restore-locks")
 	lockFile := filepath.Join(wantDir, "restore-"+entryID+".lock")
 	if fi, err := os.Stat(lockFile); err != nil {
 		t.Fatalf("lock file %s missing: %v", lockFile, err)

@@ -23,12 +23,21 @@ func TestScreenshotSaveDirFallbackIsPrivateCache(t *testing.T) {
 	cacheRoot := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cacheRoot)
 	t.Setenv("HOME", cacheRoot)
+	t.Setenv("LocalAppData", cacheRoot)
+
+	// os.UserCacheDir honours XDG_CACHE_HOME on Linux, HOME/Library/Caches on
+	// macOS and LocalAppData on Windows; derive the expectation the same way
+	// production code does instead of hard-coding a platform prefix.
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatalf("UserCacheDir: %v", err)
+	}
+	want := filepath.Join(cacheDir, "persona-phone", "screenshots")
 
 	got, err := screenshotSaveDir("  ")
 	if err != nil {
 		t.Fatalf("screenshotSaveDir: %v", err)
 	}
-	want := filepath.Join(cacheRoot, "persona-phone", "screenshots")
 	if got != want {
 		t.Fatalf("fallback dir = %q, want %q", got, want)
 	}
@@ -74,6 +83,12 @@ func TestFormatScreenshotCaptureFallbackUsesPrivateCache(t *testing.T) {
 	cacheRoot := t.TempDir()
 	t.Setenv("XDG_CACHE_HOME", cacheRoot)
 	t.Setenv("HOME", cacheRoot)
+	t.Setenv("LocalAppData", cacheRoot)
+
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatalf("UserCacheDir: %v", err)
+	}
 
 	obs := screenObserveResponse{
 		Screenshot: &screenScreenshot{
@@ -85,7 +100,7 @@ func TestFormatScreenshotCaptureFallbackUsesPrivateCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("formatScreenshotCapture: %v", err)
 	}
-	wantDir := filepath.Join(cacheRoot, "persona-phone", "screenshots")
+	wantDir := filepath.Join(cacheDir, "persona-phone", "screenshots")
 	if !strings.Contains(report, wantDir) {
 		t.Fatalf("report does not mention private cache dir %s:\n%s", wantDir, report)
 	}
