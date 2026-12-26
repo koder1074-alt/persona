@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { nonDaemonShell, toolName, toolString } from "./background.js";
+import { normalizeStepStatus, normalizeStepType } from "./errors.js";
 import { completedReply } from "./map.js";
 import { explicitInput, lastRelevantStep, liveToolStep, selectForegroundCompletion } from "./turn-lifecycle.js";
 
@@ -122,7 +123,7 @@ interface Foreground {
 export function exportProgress(turn: Foreground, exported: Export, now: number, epoch: number): number | undefined {
   if (exported.branch !== turn.exportBranch || turn.wakeScan?.exportedInputs !== turn.inputCount) return;
   const last = lastRelevantStep(exported.steps, turn.exportProgressIndex ?? turn.exportedBaseMax);
-  if (last?.type !== "PLANNER_RESPONSE" || last.step_index === undefined) return;
+  if (normalizeStepType(last?.type) !== "PLANNER_RESPONSE" || last?.step_index === undefined) return;
   turn.exportProgressIndex = last.step_index;
   const woke = turn.bgSettledIndex !== undefined && turn.wakeCheckedMax > turn.bgSettledIndex;
   if (completedReply(last) && !woke) return;
@@ -133,14 +134,15 @@ export function exportProgress(turn: Foreground, exported: Export, now: number, 
 function waitsForSwarm(steps: readonly Step[], after: number) {
   const last = lastRelevantStep(steps, after);
   if (last?.step_index === undefined) return false;
-  if (last.type === "PLANNER_RESPONSE") return last.tool_calls?.some(isSwarmWait);
-  const status = typeof last.status === "string" ? last.status.trim().toUpperCase().replace(/^CORTEX_STEP_STATUS_/, "") : "";
+  const lastType = normalizeStepType(last.type);
+  if (lastType === "PLANNER_RESPONSE") return last.tool_calls?.some(isSwarmWait);
+  const status = normalizeStepStatus(last.status);
   // agy closes the swarm_wait result at once (DONE) and then stays silent until a board message wakes it (#40640).
-  if (last.type !== "GENERIC" || (status !== "PENDING" && status !== "RUNNING" && status !== "DONE")) return false;
+  if (lastType !== "GENERIC" || (status !== "PENDING" && status !== "RUNNING" && status !== "DONE")) return false;
   for (let i = steps.length - 1; i >= 0; i--) {
     const step = steps[i]!;
     if ((step.step_index ?? i) <= after || explicitInput(step)) break;
-    if (step.type === "PLANNER_RESPONSE") return isSwarmWait(step.tool_calls?.[last.step_index - (step.step_index ?? i) - 1]);
+    if (normalizeStepType(step.type) === "PLANNER_RESPONSE") return isSwarmWait(step.tool_calls?.[last.step_index - (step.step_index ?? i) - 1]);
   }
   return false;
 }

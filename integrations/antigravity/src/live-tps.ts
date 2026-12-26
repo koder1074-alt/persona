@@ -1,3 +1,5 @@
+import { normalizeStepStatus, normalizeStepType } from "./errors.js";
+
 const DEFAULT_LIVE_THROTTLE_MS = 600;
 const DEFAULT_LIVE_HEARTBEAT_MS = 5000;
 
@@ -96,7 +98,7 @@ export function turnOutputTokensFromSteps(steps: readonly LiveStepLike[] | undef
   let total = 0;
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
-    if (!step || step.type !== "PLANNER_RESPONSE") continue;
+    if (!step || normalizeStepType(step.type) !== "PLANNER_RESPONSE") continue;
     const idx = typeof step.step_index === "number" && Number.isInteger(step.step_index) ? step.step_index : i;
     if (idx <= baseMax) continue;
     const out = Number(step.output_tokens ?? step.usage?.output_tokens ?? 0);
@@ -110,8 +112,7 @@ export function turnOutputTokensFromSteps(steps: readonly LiveStepLike[] | undef
 const AGY_RETRY_RE = /^API error \(attempt (\d+)\):[ \t]*([\s\S]*)$/;
 
 function failedStatus(status: unknown): boolean {
-  if (typeof status !== "string") return false;
-  const norm = status.startsWith("CORTEX_STEP_STATUS_") ? status.slice(19) : status;
+  const norm = normalizeStepStatus(status);
   return norm === "ERROR" || norm === "CANCELLED" || norm === "CANCELED";
 }
 
@@ -126,14 +127,15 @@ export function turnRetryFromSteps(steps: readonly LiveStepLike[] | undefined | 
     if (!step) continue;
     const idx = typeof step.step_index === "number" && Number.isInteger(step.step_index) ? step.step_index : i;
     if (idx <= baseMax) continue;
-    if (step.type === "ERROR_MESSAGE") {
+    const type = normalizeStepType(step.type);
+    if (type === "ERROR_MESSAGE") {
       const text = typeof step.error === "string" && step.error ? step.error : typeof step.content === "string" ? step.content : "";
       const m = AGY_RETRY_RE.exec(text.trim());
       const failed = m ? Number(m[1]) : 0;
       retry = m && Number.isSafeInteger(failed) && failed >= 1 ? { error: (m[2] ?? "").trim(), attempt: failed + 1 } : null;
       continue;
     }
-    if (step.type === "PLANNER_RESPONSE" && failedStatus(step.status)) continue;
+    if (type === "PLANNER_RESPONSE" && failedStatus(step.status)) continue;
     retry = null;
   }
   return retry;

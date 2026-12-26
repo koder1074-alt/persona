@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import type { capturePendingInput } from "./prompt-session.js";
 import { backgroundNotice } from "./background.js";
+import { isDoneStepStatus, normalizeStepSource, normalizeStepStatus, normalizeStepType } from "./errors.js";
 import { completedReply, modelWork } from "./map.js";
+
+export { isDoneStepStatus };
 
 export const BG_WAIT_GRACE_MS = 5_000;
 export const TURN_COMPLETION = ".persona-turn-completion";
@@ -42,14 +45,6 @@ interface TurnActivity {
   pendingDetach?: boolean;
   compaction?: unknown;
   latestPromptEndedAt?: number;
-}
-
-function normalizeStepType(type: string | undefined): string {
-  return typeof type === "string" ? type.trim().toUpperCase().replace(/^CORTEX_STEP_TYPE_/, "") : "";
-}
-
-function normalizeStepSource(source: string | undefined): string {
-  return typeof source === "string" ? source.trim().toUpperCase().replace(/^CORTEX_STEP_SOURCE_/, "") : "";
 }
 
 export function explicitInput(step: TurnStep | null | undefined): boolean {
@@ -147,15 +142,6 @@ export function replyMatchesStep(step: TurnStep, reply: string, displayOnly = fa
   const { bytes, head, tail } = truncated;
   // Compact exports can omit a longer display span than their marker says. This match is only used to replace an overlay.
   return (displayOnly || bytes === Buffer.byteLength(reply)) && reply.startsWith(head) && reply.endsWith(tail);
-}
-
-function normalizeStepStatus(status: string | undefined): string {
-  return typeof status === "string" ? status.trim().toUpperCase().replace(/^CORTEX_STEP_STATUS_/, "") : "";
-}
-
-export function isDoneStepStatus(status: string | undefined): boolean {
-  const norm = normalizeStepStatus(status);
-  return norm === "DONE" || norm === "FINISHED";
 }
 
 // Live steps still open on ACP; agy may report a backgrounded command as PENDING or QUEUED as well as RUNNING.

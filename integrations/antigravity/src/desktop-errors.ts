@@ -1,4 +1,4 @@
-import { nativeErrorStep, type NativeErrorStepInput, type TurnErrorInfo } from "./errors.js";
+import { isDoneStepStatus, nativeErrorStep, normalizeStepType, type NativeErrorStepInput, type TurnErrorInfo } from "./errors.js";
 
 interface ExportedStep {
   type?: string;
@@ -24,10 +24,10 @@ interface Probe {
 // A single unexported step immediately after an input can be a native failure.
 // Keep only the step identity in the list cache, never its prompt or attachments.
 export function desktopInputTail(step?: ExportedStep) {
-  if (step?.type !== "USER_INPUT" || (step.status && step.status !== "DONE" && step.status !== "CORTEX_STEP_STATUS_DONE")) return;
-  const index = step.step_index;
+  if (normalizeStepType(step?.type) !== "USER_INPUT" || (step?.status && !isDoneStepStatus(step.status))) return;
+  const index = step!.step_index;
   if (index === undefined || !Number.isSafeInteger(index) || index < 0) return;
-  return { index, at: Date.parse(step.created_at ?? "") };
+  return { index, at: Date.parse(step!.created_at ?? "") };
 }
 
 type InputTail = ReturnType<typeof desktopInputTail>;
@@ -37,7 +37,7 @@ function errorAtTail(steps: unknown, index: number, after: number) {
   if (!Array.isArray(steps) || steps.length !== 1) return;
   const step: NativeStep | undefined = steps[0];
   if (!step || (step.stepIndex !== undefined && step.stepIndex !== index)) return;
-  if (step.status !== "CORTEX_STEP_STATUS_DONE" && step.status !== "DONE") return;
+  if (!isDoneStepStatus(step.status)) return;
   const at = step.metadata?.createdAt;
   if (typeof at === "string" && Date.parse(at) < after) return;
   return nativeErrorStep(step, index)?.turn_error;

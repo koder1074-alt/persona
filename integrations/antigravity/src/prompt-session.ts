@@ -209,7 +209,7 @@ export class PromptSession {
 }
 import { setTimeout as delay } from "node:timers/promises";
 import { contextWrapped, findContextBlocks, findLeadingContextBlocks, hasContextKind, stripViewErrors } from "../../runtime-sdk/lib/compat.js";
-import { acpResourceError, exportedNotFound, streamedNotFound } from "./errors.js";
+import { acpResourceError, exportedNotFound, normalizeStepStatus, normalizeStepType, streamedNotFound } from "./errors.js";
 import type { PromptRetryMarker as RetryMarker } from "./prompt-notice.js";
 import { inspectImage } from "./media-guard.js";
 import { cleanUserText, completedReply, isCompactCommand } from "./map.js";
@@ -299,8 +299,9 @@ export function buildPromptBlocks({ context, text }: PromptSource, images: reado
 }
 
 export function exportedWork(step: TurnStep) {
-  return step.type === "GENERIC" || step.type === "CHECKPOINT" || step.tool_calls?.length ||
-    step.type === "PLANNER_RESPONSE" && typeof step.content === "string" && step.content.trim();
+  const type = normalizeStepType(step.type);
+  return type === "GENERIC" || type === "CHECKPOINT" || step.tool_calls?.length ||
+    type === "PLANNER_RESPONSE" && typeof step.content === "string" && step.content.trim();
 }
 
 interface RetryTurn {
@@ -360,8 +361,9 @@ export function observePromptTool(turn: RetryTurn, update: {
 }
 
 function concreteFailure(step: TurnStep) {
-  if (step.type === "ERROR_MESSAGE" && !exportedNotFound(step)) return step.error || step.content;
-  if (step.type === "PLANNER_RESPONSE") return step.error;
+  const type = normalizeStepType(step.type);
+  if (type === "ERROR_MESSAGE" && !exportedNotFound(step)) return step.error || step.content;
+  if (type === "PLANNER_RESPONSE") return step.error;
   return undefined;
 }
 
@@ -438,9 +440,9 @@ export function capturePendingInput(turn: RetryTurn & { exportBaseInputs: number
 
 function emptyPrompt(turn: RetryTurn, result: PromptResult | undefined, steps: readonly TurnStep[]) {
   return !isCompactCommand(turn.userText) && result?.stopReason === "end_turn" &&
-    turn.liveSteps[0]?.type === "USER_INPUT" && !promptWork(turn, steps) && !steps.some(step =>
-      step.type === "ERROR_MESSAGE" ||
-      ["ERROR", "CANCELLED", "CANCELED"].includes((step.status ?? "").replace(/^CORTEX_STEP_STATUS_/, "")));
+    normalizeStepType(turn.liveSteps[0]?.type) === "USER_INPUT" && !promptWork(turn, steps) && !steps.some(step =>
+      normalizeStepType(step.type) === "ERROR_MESSAGE" ||
+      ["ERROR", "CANCELLED", "CANCELED"].includes(normalizeStepStatus(step.status)));
 }
 
 export function createPromptRetries(options: {
@@ -491,7 +493,7 @@ export function createPromptRetries(options: {
             }
             // An empty planner after an error would reset the transcript's
             // last error. Keep tool-bearing planners and real replies intact.
-            const planner = step.type === "PLANNER_RESPONSE";
+            const planner = normalizeStepType(step.type) === "PLANNER_RESPONSE";
             const warning = planner && streamedNotFound(step.content ?? "");
             if (afterFailure && planner && !step.error && !step.tool_calls?.length &&
                 !step.thinking && isDoneStepStatus(step.status) && (!step.content?.trim() || warning)) {
@@ -513,7 +515,7 @@ export function createPromptRetries(options: {
             if (first && (retry.recovery === "continue" || retry.recovery === "stop")) continue;
             break;
           }
-          if (!retry.recovery && step.type === "ERROR_MESSAGE" && at <= retry.retriedAt && transient401(step)) hidden.add(step);
+          if (!retry.recovery && normalizeStepType(step.type) === "ERROR_MESSAGE" && at <= retry.retriedAt && transient401(step)) hidden.add(step);
         }
       }
     }
@@ -536,14 +538,15 @@ export function createPromptRetries(options: {
     const reads = [];
     for (const { step, idx, resultStep } of turn.liveToolsById?.values() ?? []) {
       const name = repeatableRead(step.tool_calls?.[idx]);
-      if (!name || resultStep?.status !== "DONE" || resultStep.error || backgroundNotice(resultStep.content)) return;
+      if (!name || !isDoneStepStatus(resultStep?.status) || resultStep?.error || backgroundNotice(resultStep?.content)) return;
       reads.push(name);
     }
     if (!reads.length && (turn.toolActivity || turn.liveSteps.some(exportedWork))) return;
 
     let owner = false, calls = 0, results = 0, nextResult = 0;
     for (const step of steps) {
-      const { type, status, content, tool_calls, step_index } = step;
+      const { status, content, tool_calls, step_index } = step;
+      const type = normalizeStepType(step.type);
       const done = isDoneStepStatus(status);
       if (step.truncated_fields?.length || status && !done || tool_calls?.length && type !== "PLANNER_RESPONSE") return;
       if (exportedNotFound(step)) continue;
@@ -585,7 +588,7 @@ export function createPromptRetries(options: {
       let stop = result?.stopReason;
       for (let attempt = 0; attempt < 2 && !cancelled() && stop === "end_turn"; attempt++) {
         if (turn.unverifiedTool || request.blocked() || isCompactCommand(turn.userText) ||
-            turn.liveSteps[0]?.type !== "USER_INPUT") break;
+            normalizeStepType(turn.liveSteps[0]?.type) !== "USER_INPUT") break;
         const next = await retryOnce(id, turn, request, turn.toolActivity ? "continue" : "replay");
         if (!next) break;
         if (next.failure || !next.result) return next;
@@ -607,8 +610,8 @@ export function createPromptRetries(options: {
         promptWork(turn, []) || failure && (!allowAuthRetry || !transient401(failure))) return;
     const steps = promptSteps(id, turn);
     const last = lastRelevantStep(steps);
-    const authRetry = allowAuthRetry && (failure || last?.type === "ERROR_MESSAGE" &&
-      atOrAfter(Date.parse(last.created_at!), Date.parse(turn.startedIso)) && transient401(last));
+    const authRetry = allowAuthRetry && (failure || normalizeStepType(last?.type) === "ERROR_MESSAGE" &&
+      atOrAfter(Date.parse(last!.created_at!), Date.parse(turn.startedIso)) && transient401(last));
     if (promptWork(turn, steps) || !authRetry && !emptyPrompt(turn, result, steps)) return;
     return retryOnce(id, turn, request, authRetry ? "auth" : "empty");
   }

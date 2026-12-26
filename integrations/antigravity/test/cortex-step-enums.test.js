@@ -5,10 +5,16 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createDesktopRuntime } from '../lib/desktop.js'
+import { desktopInputTail } from '../lib/desktop-errors.js'
+import { exportedNotFound, isInterruptedErrorStep } from '../lib/errors.js'
+import { turnOutputTokensFromSteps, turnRetryFromSteps } from '../lib/live-tps.js'
 import { completedReply, readTranscript, rememberObservedWake, stepsToItems, transcriptState } from '../lib/map.js'
+import { createPromptRetries, exportedWork } from '../lib/prompt-session.js'
+import { createQueuedInputs } from '../lib/queued-inputs.js'
 import { isAgentIntroducedHead, isOrcaWorkerHead, isScheduledHead, ORCA_WORKER_PREAMBLE } from '../lib/summary-db.js'
+import { recordOf, workOf } from '../lib/turn-end.js'
 import { completionDue, createTurnCompletions, explicitInput, isRelevantTurnStep, joinedTurnFailure, scanLiveWakes, turnCompletionEvidence } from '../lib/turn-lifecycle.js'
-import { createWorkProgress } from '../lib/work-progress.js'
+import { createWorkProgress, exportProgress } from '../lib/work-progress.js'
 
 const transcriptStatus = (steps, summary) => transcriptState(steps, summary).status
 
@@ -386,4 +392,118 @@ test('turn-lifecycle helpers normalize CORTEX_STEP_TYPE_* and CORTEX_STEP_SOURCE
     explicitInputCount: 1,
     genericAfterBase: () => 1,
   }), 'idle')
+})
+
+test('turn-end, desktop-errors, work-progress, live-tps, errors, queued-inputs, and prompt-session normalize CORTEX_STEP_* enums', async (t) => {
+  // turn-end: workOf and recordOf
+  const turnSteps = [
+    { step_index: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT', status: 'CORTEX_STEP_STATUS_DONE', created_at: AT0, content: 'Inspect' },
+    { step_index: 1, type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', created_at: AT1, model: 'gemini-4-neon', tool_calls: [{ name: 'run_command', args: { CommandLine: 'ls' } }] },
+    { step_index: 2, type: 'CORTEX_STEP_TYPE_GENERIC', status: 'CORTEX_STEP_STATUS_DONE', created_at: AT1, content: 'ok' },
+    { step_index: 3, type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', created_at: AT2, model: 'gemini-4-neon', content: 'All clear.' },
+    { step_index: 4, type: 'CORTEX_STEP_TYPE_CHECKPOINT', status: 'CORTEX_STEP_STATUS_DONE', created_at: AT2 },
+  ]
+  const w = workOf(turnSteps.slice(0, 4))
+  assert.equal(w.tools, 1, 'workOf should count tools')
+  assert.equal(w.reply, 10, 'workOf should measure CORTEX_STEP_TYPE_PLANNER_RESPONSE reply')
+  assert.equal(w.last, 'thinking', 'workOf should classify trailing CORTEX_STEP_TYPE_PLANNER_RESPONSE')
+  const rec = recordOf(turnSteps, Date.parse(AT0), Date.parse(AT2))
+  assert.equal(rec.shown, true, 'recordOf should see reply on CORTEX_STEP_TYPE_* steps')
+  assert.equal(rec.model, 'gemini-4-neon', 'recordOf should extract model from CORTEX_STEP_TYPE_PLANNER_RESPONSE')
+  const errRec = recordOf([
+    { step_index: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', created_at: AT0, content: 'Run' },
+    { step_index: 1, type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', created_at: AT1, error: 'boom' },
+    { step_index: 2, type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE', created_at: AT1 },
+  ], Date.parse(AT0), Date.parse(AT2))
+  assert.equal(errRec.shown, true, 'recordOf should recognize CORTEX_STEP_TYPE_ERROR_MESSAGE behind CORTEX_STEP_TYPE_SYSTEM_MESSAGE note')
+
+  // desktop-errors: desktopInputTail
+  assert.deepEqual(
+    desktopInputTail({ type: 'CORTEX_STEP_TYPE_USER_INPUT', status: 'CORTEX_STEP_STATUS_DONE', step_index: 3, created_at: AT0 }),
+    { index: 3, at: Date.parse(AT0) },
+  )
+
+  // work-progress: exportProgress
+  const progressTurn = {
+    exportBranch: 'b1',
+    exportedBaseMax: 0,
+    inputCount: 1,
+    foregroundAt: 0,
+    wakeCheckedMax: -1,
+    wakeScan: { exportedInputs: 1 },
+  }
+  const progressAt = exportProgress(progressTurn, {
+    branch: 'b1',
+    steps: [
+      { step_index: 1, type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_RUNNING', created_at: AT1, content: 'Working' },
+    ],
+  }, Date.parse(AT2), 0)
+  assert.equal(progressAt, Date.parse(AT1), 'exportProgress should advance on CORTEX_STEP_TYPE_PLANNER_RESPONSE')
+
+  // live-tps: turnOutputTokensFromSteps and turnRetryFromSteps
+  assert.equal(
+    turnOutputTokensFromSteps([{ step_index: 1, type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', output_tokens: 42 }], 0),
+    42,
+  )
+  assert.deepEqual(
+    turnRetryFromSteps([
+      { step_index: 1, type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', error: 'API error (attempt 1): stream reading error' },
+      { step_index: 2, type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_ERROR' },
+    ], 0),
+    { error: 'stream reading error', attempt: 2 },
+  )
+
+  // errors: isInterruptedErrorStep and exportedNotFound
+  assert.equal(isInterruptedErrorStep({ type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', error: 'The stream was interrupted.' }), true)
+  assert.equal(exportedNotFound({ type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', content: 'NOT_FOUND (code 404): Requested entity was not found' }), true)
+
+  // prompt-session: exportedWork and emptyPrompt retry with CORTEX_STEP_TYPE_*
+  assert.ok(exportedWork({ type: 'CORTEX_STEP_TYPE_GENERIC' }))
+  assert.ok(exportedWork({ type: 'CORTEX_STEP_TYPE_CHECKPOINT' }))
+  assert.ok(exportedWork({ type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', content: 'Hi' }))
+  let retried = 0
+  const retries = createPromptRetries({
+    exported: () => [{ step_index: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT', status: 'CORTEX_STEP_STATUS_DONE', created_at: AT0, content: 'Ping' }],
+    signInRequired: /sign in/i,
+    delayMs: 0,
+  })
+  const retryTurn = {
+    userText: 'Ping',
+    streamingText: '',
+    exportedBaseMax: -1,
+    inputCount: 1,
+    priorPending: [],
+    liveSteps: [{ step_index: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT', status: 'CORTEX_STEP_STATUS_DONE', created_at: AT0, content: 'Ping' }],
+    startedIso: AT0,
+    activeThoughtStep: null,
+    pendingThought: '',
+  }
+  await retries.retryPrompt(PARENT, retryTurn, {
+    result: { stopReason: 'end_turn' },
+    cancelled: () => false,
+    closeError: () => undefined,
+    blocked: () => false,
+    allowAuthRetry: false,
+    send: async () => {
+      retried++
+      return { result: { stopReason: 'end_turn' } }
+    },
+  })
+  assert.equal(retried, 1, 'retryPrompt should retry empty end_turn with CORTEX_STEP_TYPE_USER_INPUT')
+
+  // queued-inputs: echo matching for CORTEX_STEP_TYPE_USER_INPUT + CORTEX_STEP_STATUS_DONE
+  const dir = mkdtempSync(join(tmpdir(), 'agy-queued-cortex-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const qi = createQueuedInputs(dir, { runtime: 'agy', launcher: 'agy', prefix: 'agy-' })
+  const input = { text: 'Follow-up', images: [], clientMsgId: 'msg-cortex-1' }
+  qi.replace(PARENT, [], [input])
+  qi.dispatch(PARENT, input, 1, 0)
+  const createdAt = new Date(Date.now() + 1000).toISOString()
+  const exportedQueued = [
+    { step_index: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT', status: 'CORTEX_STEP_STATUS_DONE', created_at: AT0, content: 'First' },
+    { step_index: 1, native_step_index: 1, type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT', status: 'CORTEX_STEP_STATUS_DONE', created_at: createdAt, content: 'Follow-up' },
+  ]
+  await qi.reconcile(PARENT, exportedQueued, () => false)
+  assert.equal(qi.lookup(PARENT, 'msg-cortex-1'), 'confirmed', 'queued-inputs reconcile should confirm CORTEX_STEP_TYPE_USER_INPUT + CORTEX_STEP_STATUS_DONE')
+  assert.equal(qi.needsReconcile(PARENT, exportedQueued), false)
 })

@@ -35,10 +35,27 @@ export function streamedNotFound(text: string, partial = false) {
   return partial ? !!line && (WARNING + ".").startsWith(line) : line === WARNING || line === WARNING + ".";
 }
 
+export function normalizeStepType(type: unknown): string {
+  return typeof type === "string" ? type.trim().toUpperCase().replace(/^CORTEX_STEP_TYPE_/, "") : "";
+}
+
+export function normalizeStepSource(source: unknown): string {
+  return typeof source === "string" ? source.trim().toUpperCase().replace(/^CORTEX_STEP_SOURCE_/, "") : "";
+}
+
+export function normalizeStepStatus(status: unknown): string {
+  return typeof status === "string" ? status.trim().toUpperCase().replace(/^CORTEX_STEP_STATUS_/, "") : "";
+}
+
+export function isDoneStepStatus(status: unknown): boolean {
+  const norm = normalizeStepStatus(status);
+  return norm === "DONE" || norm === "FINISHED";
+}
+
 // A native error can also be exported beside the streamed warning. Only collapse
 // an exact duplicate, never a more specific diagnostic or a permanent native verdict.
 export function exportedNotFound(step: { type?: string; content?: string; error?: string; turn_error?: TurnErrorInfo }) {
-  if (step.type !== "ERROR_MESSAGE") return false;
+  if (normalizeStepType(step.type) !== "ERROR_MESSAGE") return false;
   const native = step.turn_error;
   if (native && (native.turn_error_kind !== "transient" || native.turn_error_code)) return false;
   const texts = [step.error, step.content, native?.turn_error].filter(Boolean);
@@ -167,7 +184,7 @@ function isInterruptedErrorText(text: unknown): boolean {
 }
 
 function isInterruptedErrorStep(step: { type?: unknown; error?: unknown; content?: unknown } | null | undefined): boolean {
-  return step?.type === "ERROR_MESSAGE" && isInterruptedErrorText(step.error || step.content);
+  return normalizeStepType(step?.type) === "ERROR_MESSAGE" && isInterruptedErrorText(step?.error || step?.content);
 }
 
 function isInlineMediaBudgetError(text: unknown): boolean {
