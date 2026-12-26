@@ -834,3 +834,23 @@ func TestNextChangeBoundaryUsesFreshness(t *testing.T) {
 		t.Fatalf("NextChangeBoundary = %v, want freshness boundary %v", got, want)
 	}
 }
+
+func TestSourceReportExpiresOnTheQuietTaskRevision(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	checked := now.Add(-22 * time.Hour)
+	f := todoview.Facts{ID: "todo_ask_wait", LifecycleState: assistantwire.OverviewLifecycleNeedsRecheck,
+		Ask: &todoview.Ask{AskedAt: now.Add(-72 * time.Hour), SourceCheck: assistantwire.DecisionCheck{At: checked, Outcome: assistantwire.DecisionCheckValid}}}
+	view := assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseNeedsYou}
+	row := SummaryAt("assistant", &f, view, nil, false, now)
+	boundary := todoview.NextChangeBoundary(time.Time{}, &f, now)
+	if row.Freshness != "current" || row.FreshnessReason != "source_valid" || !row.FreshnessCheckedAt.Equal(checked) || !boundary.Equal(now.Add(2*time.Hour)) {
+		t.Fatalf("unexpected checked summary: %+v, boundary %v", row, boundary)
+	}
+	after := SummaryAt("assistant", &f, view, nil, false, boundary)
+	if todoview.ClassOf(view).ForPush(time.Time{}, &row) == todoview.ClassOf(view).ForPush(time.Time{}, &after) {
+		t.Fatal("a quiet expiry will not tell listening clients to re-read the row")
+	}
+	if after.Freshness != "recheck" || after.FreshnessReason != "source_check_due" || !after.FreshnessCheckedAt.Equal(checked) {
+		t.Fatalf("report stayed current: %+v", after)
+	}
+}

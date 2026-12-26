@@ -176,6 +176,7 @@ type Agent struct {
 // and whether it can wait. Risk is the manager's rule (askRisk), which reads what the list does not carry (whether
 // taking it at its deadline can be undone, also once that deadline passed): the view reads it as listed.
 type Ask struct {
+	SourceCheck assistantwire.DecisionCheck    `json:"-"`
 	Outcome     string                         `json:"outcome,omitempty"`
 	Verdict     string                         `json:"verdict"`
 	Recommend   string                         `json:"recommend,omitempty"`

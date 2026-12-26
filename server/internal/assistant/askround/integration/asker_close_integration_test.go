@@ -484,3 +484,54 @@ func TestAskTodoBacklogFromBeforeUpgrade(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceReportsInvalidateWarmReadsWithoutChangingTheRound(t *testing.T) {
+	e := newAskerDBEnv(t)
+	st := e.st.(*repositorystore.Store)
+	const id = "todo_ask_101010101010"
+	asked := time.Now().UTC().Add(-72 * time.Hour).Truncate(time.Second)
+	if err := st.CreateTodo(t.Context(), db.TodoRow{ID: id, Title: "Send the draft?", CreatedAt: asked, UpdatedAt: asked, LifecycleState: db.ItemLifecycleNeedsRecheck}); err != nil {
+		t.Fatal(err)
+	}
+	book := []askround.AskTodo{{TodoID: id, MachineID: "server", SessionID: "c1x1x1", AskedAt: asked, Questions: []string{"Send the draft?"}, CardSource: "decision_outward", Protected: true}}
+	if err := st.PutSetting(t.Context(), askround.Key, book); err != nil {
+		t.Fatal(err)
+	}
+	const private = "private source reference"
+	verify := func(group, reason string) {
+		t.Helper()
+		for _, path := range []string{"/api/v1/todos", "/api/v1/tasks?filter=active&limit=200&include=owner_rows&cards=waiting", "/api/v1/tasks/" + id} {
+			w := e.mustApp(http.MethodGet, path, "")
+			text := w.Body.String()
+			if strings.Contains(text, private) || !strings.Contains(text, `"freshness":"`+group+`"`) || !strings.Contains(text, `"freshness_reason":"`+reason+`"`) || strings.Contains(text, "freshness_checked_at") != (reason != "needs_recheck_age") {
+				t.Fatalf("%s missing %s/%s or leaked the basis: %.900s", path, group, reason, text)
+			}
+			if path == "/api/v1/todos" {
+				var list struct {
+					Counts struct {
+						NeedsYou int `json:"needs_you"`
+					} `json:"counts"`
+				}
+				if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || (list.Counts.NeedsYou == 1) != (group == "current") {
+					t.Fatalf("attention count for %s: %d (%v)", group, list.Counts.NeedsYou, err)
+				}
+				if !strings.Contains(text, `"asked_at":"`+asked.Format(time.RFC3339)+`"`) {
+					t.Fatalf("round changed: %.800s", text)
+				}
+			}
+		}
+		w := e.mustApp(http.MethodGet, "/api/v1/assistant/overview-digest", "")
+		if strings.Contains(w.Body.String(), private) || strings.Contains(w.Body.String(), `"recheck":true`) != (group == "recheck") {
+			t.Fatalf("digest disagrees: %.700s", w.Body.String())
+		}
+	}
+	verify("recheck", "needs_recheck_age")
+	for _, step := range []struct{ field, group, reason string }{{"ask_valid", "current", "source_valid"}, {"ask_unknown", "recheck", "source_unknown"}} {
+		args, _ := json.Marshal(map[string]string{"id": id, step.field: private})
+		res := e.s.Tool(t.Context(), assistant.ToolCall{Name: "todo_update", MachineID: "server", SessionID: "c1x1x1", Arguments: args})
+		if res.IsError {
+			t.Fatalf("record check: %+v", res)
+		}
+		verify(step.group, step.reason)
+	}
+}

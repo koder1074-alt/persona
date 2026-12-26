@@ -385,11 +385,13 @@ type TaskSummary struct {
 	// managers: a client then shows the phase alone.
 	Needs *CoreTaskNeeds `json:"needs,omitempty"`
 	// Server-owned decision freshness group for an open owner decision: current or recheck
-	// (assistantwire.DecisionFreshness). Absent on closed or non-decision rows and from older managers; clients fall
-	// back to their local rule.
+	// (assistantwire.DecisionCheck.DecisionFreshness). Absent on closed or non-decision rows and from older managers;
+	// clients fall back to their local rule.
 	Freshness string `json:"freshness,omitempty"`
-	// Stable reason code behind freshness (needs_recheck_age, source_expired, lifecycle_state, aged).
+	// Stable freshness reason, including source_valid, source_unknown and source_check_due.
 	FreshnessReason string `json:"freshness_reason,omitempty"`
+	// When the asking conversation checked the source. Never the sweep or the decision identity.
+	FreshnessCheckedAt time.Time `json:"freshness_checked_at,omitzero"`
 	// Owner-only progress for an open task, omitted when there is no dated claim or the manager predates Story progress.
 	StoryProgress *TaskStoryProgress `json:"story_progress,omitempty"`
 	// The collaboration-role pipeline projection while that Labs switch is on; absent while it is off.

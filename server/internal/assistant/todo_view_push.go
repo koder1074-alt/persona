@@ -162,19 +162,24 @@ func (s *Service) todoViewsSeen(gen, writes uint64, p todoProjection, ids map[st
 	next := make(map[string]time.Time, len(p.facts))
 	for i, f := range p.facts {
 		var row todoListedClass
-		var pipeline *assistantwire.RolePipelineSummary
+		var summary *assistantwire.TaskSummary
 		if i < len(p.tasks) {
 			task := &p.tasks[i]
-			pipeline = task.summary.RolePipeline
+			summary = &task.summary
 			if task.listed || task.own {
 				row.task = taskview.Fingerprint(task.summary)
 				task.fingerprint = row.task
 				row.taskNextChangeAt = task.nextChangeAt
 			}
 		}
-		row.view = projection.ClassOf(p.views[i]).ForPush(f.DecisionLaterUntil, pipeline)
+		row.view = projection.ClassOf(p.views[i]).ForPush(f.DecisionLaterUntil, summary)
 		listed[f.ID] = row
-		if at := p.views[i].NextChangeAt; !at.IsZero() {
+		at := p.views[i].NextChangeAt
+		// A source check can lapse without changing the to-do's phase or section.
+		if boundary := row.taskNextChangeAt; !boundary.IsZero() && (at.IsZero() || boundary.Before(at)) {
+			at = boundary
+		}
+		if !at.IsZero() {
 			next[f.ID] = at
 		}
 	}

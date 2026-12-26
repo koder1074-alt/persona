@@ -40,11 +40,11 @@ func (r *AskRotation) Retain(all []prompts.SnapshotAsked) {
 
 // Select runs after privacy filtering, before truncation. Only this machine
 // and session can consume its rotation; reserve the remaining slots for news.
-func (r *AskRotation) Select(s *prompts.Snapshot, machine, self string, limit int) {
+func (r *AskRotation) Select(s *prompts.Snapshot, machine, self string, limit int, outward bool) {
 	lines := MarkAskedBy(s.Asked, machine, self)
 	var due []int
 	for i, a := range lines {
-		if a.Mine && a.NeedsRecheck {
+		if !outward && a.Mine && a.NeedsRecheck {
 			due = append(due, i)
 		}
 		lines[i].NeedsRecheck = false

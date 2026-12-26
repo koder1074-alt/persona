@@ -428,14 +428,18 @@ data class TaskSummary(
     val needs: CoreTaskNeeds? = null,
     /**
      * Server-owned decision freshness group for an open owner decision: current or recheck
-     * (assistantwire.DecisionFreshness). Absent on closed or non-decision rows and from older managers; clients fall
-     * back to their local rule.
+     * (assistantwire.DecisionCheck.DecisionFreshness). Absent on closed or non-decision rows and from older managers;
+     * clients fall back to their local rule.
      */
     val freshness: String? = null,
     /**
-     * Stable reason code behind freshness (needs_recheck_age, source_expired, lifecycle_state, aged).
+     * Stable freshness reason, including source_valid, source_unknown and source_check_due.
      */
     @SerialName("freshness_reason") val freshnessReason: String? = null,
+    /**
+     * When the asking conversation checked the source. Never the sweep or the decision identity.
+     */
+    @SerialName("freshness_checked_at") val freshnessCheckedAt: String? = null,
     /**
      * Owner-only progress for an open task, omitted when there is no dated claim or the manager predates Story
      * progress.

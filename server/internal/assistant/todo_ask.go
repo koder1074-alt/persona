@@ -41,6 +41,7 @@ import (
 // takes besides an option. A decision from before #3804 has none of them.
 type todoAsk struct {
 	assistantwire.TodoDecisionAsk
+	SourceCheck assistantwire.DecisionCheck `json:"-"`
 	// Questions retains an expired ask_user card's original form, including multiple questions/selections.
 	Questions []proto.Question `json:"questions,omitempty"`
 	// AskConversation is the session whose ask_user card expired into this todo (#1617): the ask record's

@@ -65,6 +65,7 @@ func summary(manager assistantwire.TaskManagerID, facts *todoview.Facts, view as
 	if !now.IsZero() {
 		if group, reason, ok := todoview.DecisionFreshnessAt(facts, now); ok {
 			task.Freshness, task.FreshnessReason = string(group), reason
+			task.FreshnessCheckedAt = facts.SourceCheck().CheckedAt(reason)
 		}
 	}
 	return task

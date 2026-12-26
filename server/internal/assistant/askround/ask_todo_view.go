@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // OpenLifecycle reads the same live sweep data as the overview. The to-do
@@ -24,7 +25,7 @@ func OpenLifecycle(ctx context.Context, h Host) map[string]overviewdigest.Lifecy
 // SnapshotNeedsRecheck keeps the asking conversation's work eligible after the
 // owner-facing card has moved to Recheck. A sweep is not a source check.
 func SnapshotNeedsRecheck(state string, expiresAt, askedAt, now time.Time) bool {
-	group, _ := assistantwire.DecisionFreshness(assistantwire.OverviewLifecycleState(state), expiresAt, askedAt, true, now)
+	group, _ := (assistantwire.DecisionCheck{}).DecisionFreshness(assistantwire.OverviewLifecycleState(state), expiresAt, askedAt, true, now)
 	return state == db.ItemLifecycleNeedsRecheck || group == assistantwire.TodoFreshnessRecheck
 }
 
@@ -120,4 +121,26 @@ func AskTodoGetText(a AskTodo, found bool, row overviewdigest.LifecycleSignals, 
 // AskTodoMatchesConversation reports whether a question to-do belongs to the asking conversation.
 func AskTodoMatchesConversation(a AskTodo, convID string) bool {
 	return string(a.SessionID) == convID
+}
+
+// Decision keeps the original question and round identity independent of
+// source checks. The caller has already filtered empty question records.
+func (a AskTodo) Decision(questions []proto.Question) assistantwire.TodoDecisionAsk {
+	ask := assistantwire.TodoDecisionAsk{Outcome: "decide", Verdict: strings.Join(a.Questions, " / "), Question: a.Questions[0], AskedAt: a.AskedAt, WhyOwner: a.WhyOwner()}
+	ask.Deadline, ask.Default = ExpiredQuestionDeadline(a)
+	// Legacy rows mark their first option as recommended. Only use that contract for a real recommendation;
+	// the questions above always retain the original order and choices without inventing one.
+	if len(questions) == 1 && !questions[0].MultiSelect {
+		q := questions[0]
+		if i := slices.IndexFunc(q.Options, func(o proto.QuestionOption) bool { return o.Label == q.Recommend }); i >= 0 {
+			ask.Recommend = q.Recommend
+			ask.Options = append(ask.Options, assistantwire.TodoDecisionOption{Label: q.Options[i].Label, LeadsTo: q.Options[i].Description})
+			for j, o := range q.Options {
+				if j != i {
+					ask.Options = append(ask.Options, assistantwire.TodoDecisionOption{Label: o.Label, LeadsTo: o.Description})
+				}
+			}
+		}
+	}
+	return ask
 }

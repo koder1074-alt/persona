@@ -528,11 +528,13 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     /// managers: a client then shows the phase alone.
     public var needs: CoreTaskNeeds?
     /// Server-owned decision freshness group for an open owner decision: current or recheck
-    /// (assistantwire.DecisionFreshness). Absent on closed or non-decision rows and from older managers; clients fall
-    /// back to their local rule.
+    /// (assistantwire.DecisionCheck.DecisionFreshness). Absent on closed or non-decision rows and from older
+    /// managers; clients fall back to their local rule.
     public var freshness: String?
-    /// Stable reason code behind freshness (needs_recheck_age, source_expired, lifecycle_state, aged).
+    /// Stable freshness reason, including source_valid, source_unknown and source_check_due.
     public var freshnessReason: String?
+    /// When the asking conversation checked the source. Never the sweep or the decision identity.
+    public var freshnessCheckedAt: String?
     /// Owner-only progress for an open task, omitted when there is no dated claim or the manager predates Story
     /// progress.
     public var storyProgress: TaskStoryProgress?
@@ -581,7 +583,7 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     /// Server close blocker; absent when completion is allowed or the task is closed.
     public var closeGuard: TodoCloseGuard?
 
-    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, working: CoreTaskWorking? = nil, needs: CoreTaskNeeds? = nil, freshness: String? = nil, freshnessReason: String? = nil, storyProgress: TaskStoryProgress? = nil, rolePipeline: RolePipelineSummary? = nil, createdAt: String? = nil, doneAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, seenAt: String? = nil, partOf: TaskID? = nil, project: String? = nil, effectiveDirectionId: ConversationID? = nil, effectiveDirectionName: String? = nil, origin: ConversationID? = nil, supervisor: ConversationID? = nil, askPending: Bool? = nil, quiet: Bool? = nil, priority: CoreTaskPriority? = nil, failedStartSuperseded: Bool? = nil, closeGuard: TodoCloseGuard? = nil) {
+    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, working: CoreTaskWorking? = nil, needs: CoreTaskNeeds? = nil, freshness: String? = nil, freshnessReason: String? = nil, freshnessCheckedAt: String? = nil, storyProgress: TaskStoryProgress? = nil, rolePipeline: RolePipelineSummary? = nil, createdAt: String? = nil, doneAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, seenAt: String? = nil, partOf: TaskID? = nil, project: String? = nil, effectiveDirectionId: ConversationID? = nil, effectiveDirectionName: String? = nil, origin: ConversationID? = nil, supervisor: ConversationID? = nil, askPending: Bool? = nil, quiet: Bool? = nil, priority: CoreTaskPriority? = nil, failedStartSuperseded: Bool? = nil, closeGuard: TodoCloseGuard? = nil) {
         self.id = id
         self.manager = manager
         self.title = title
@@ -593,6 +595,7 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.needs = needs
         self.freshness = freshness
         self.freshnessReason = freshnessReason
+        self.freshnessCheckedAt = freshnessCheckedAt
         self.storyProgress = storyProgress
         self.rolePipeline = rolePipeline
         self.createdAt = createdAt
@@ -625,6 +628,7 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         case needs
         case freshness
         case freshnessReason = "freshness_reason"
+        case freshnessCheckedAt = "freshness_checked_at"
         case storyProgress = "story_progress"
         case rolePipeline = "role_pipeline"
         case createdAt = "created_at"
@@ -658,6 +662,7 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.needs = try c.decodeIfPresent(CoreTaskNeeds.self, forKey: .needs)
         self.freshness = try c.decodeIfPresent(String.self, forKey: .freshness)
         self.freshnessReason = try c.decodeIfPresent(String.self, forKey: .freshnessReason)
+        self.freshnessCheckedAt = try c.decodeIfPresent(String.self, forKey: .freshnessCheckedAt)
         self.storyProgress = try c.decodeIfPresent(TaskStoryProgress.self, forKey: .storyProgress)
         self.rolePipeline = try c.decodeIfPresent(RolePipelineSummary.self, forKey: .rolePipeline)
         self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)

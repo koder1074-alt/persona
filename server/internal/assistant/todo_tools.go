@@ -756,8 +756,12 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 			return "", errors.New("only a direct check from the asking conversation is allowed")
 		}
 		s.todos.writing.Lock()
-		defer s.todos.writing.Unlock()
-		return askround.RecordCheck(ctx, s, &s.askTodos, machine, self, t.ID, args, now, s.snapshotStale)
+		receipt, err := askround.RecordCheck(ctx, s, &s.askTodos, machine, self, t.ID, args, now, s.snapshotStale)
+		s.todos.writing.Unlock()
+		if err == nil {
+			s.askChanged(ctx)
+		}
+		return receipt, err
 	}
 	if e.Priority != nil && t.OwnerRequested && tododir.PriorityDemoted(*e.Priority) && s.verifiedOwnerRequestTurn(ctx, machine, self) {
 		override := true

@@ -109,15 +109,16 @@ func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, br
 	// the same current/recheck split. The read is observation only; it never closes or edits a row.
 	now := s.todoViewNow().UTC()
 	for i := range list {
-		if list[i].DoneAt != nil {
-			continue
+		row := &list[i]
+		since, waiting := todoDecisionWaitingSince(*row)
+		if row.DoneAt == nil && waiting {
+			var check assistantwire.DecisionCheck
+			if row.Ask != nil {
+				check = row.Ask.SourceCheck
+			}
+			row.Freshness, row.FreshnessReason = check.DecisionFreshness(row.LifecycleState, row.ExpiresAt, since, true, now)
+			row.FreshnessCheckedAt = check.CheckedAt(row.FreshnessReason)
 		}
-		since, waiting := todoDecisionWaitingSince(list[i])
-		if !waiting {
-			continue
-		}
-		group, reason := assistantwire.DecisionFreshness(list[i].LifecycleState, list[i].ExpiresAt, since, true, now)
-		list[i].Freshness, list[i].FreshnessReason = group, reason
 	}
 	var links briefLinks
 	if briefs {
@@ -565,6 +566,7 @@ func (s *Service) OverviewDigestInput(ctx context.Context) (assistantwire.Overvi
 		item.LifecycleState, item.ExpiresAt, item.ReviewAt = assistantwire.OverviewLifecycleState(t.LifecycleState), t.ExpiresAt, t.ReviewAt
 		if t.Ask != nil {
 			overviewdigest.ApplyAskHydration(&item, t.ID, t.Ask.TodoDecisionAsk)
+			item.SourceCheck = t.Ask.SourceCheck
 		} else if strings.HasPrefix(t.ID, "todo_od_") && s.outsideBackingPending(t.ID) {
 			// An outside decision's backing to-do may not carry the hydrated ask in this read; the accept book
 			// is the durable pending truth.

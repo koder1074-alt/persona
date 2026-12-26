@@ -64,9 +64,9 @@ export const DECISION_NEEDS_RECHECK_MS = 48 * 60 * 60 * 1000;
 
 /** Explicit server verdicts that the decision's premise is gone (the ask expired, or its recipient is invalid). */
 const REVALIDATE_LIFECYCLE_STATES = new Set(["expired", "recipient_invalid"]);
-const DECISION_REVALIDATION_REASONS = new Set<DecisionRevalidationReason>(["lifecycle_state", "source_expired", "needs_recheck_age", "aged"]);
+const DECISION_REVALIDATION_REASONS = new Set<DecisionRevalidationReason>(["lifecycle_state", "source_expired", "needs_recheck_age", "aged", "source_unknown", "source_check_due"]);
 
-export type DecisionRevalidationReason = "lifecycle_state" | "source_expired" | "needs_recheck_age" | "aged";
+export type DecisionRevalidationReason = "lifecycle_state" | "source_expired" | "needs_recheck_age" | "aged" | "source_unknown" | "source_check_due";
 export type DecisionFreshnessGroup = "current" | "recheck";
 
 export interface DecisionFreshness {

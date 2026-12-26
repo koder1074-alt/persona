@@ -93,7 +93,9 @@ describe("setCachedTaskDetail list cache synchronization", () => {
       title: "Refreshed title",
       phase: "needs_you",
       freshness: "recheck",
-      freshness_reason: "aged",
+      freshness_reason: "source_unknown",
+      freshness_checked_at: "2026-12-05T09:30:00Z",
+      story_progress: { at: "2026-12-05T08:00:00Z", criterion: "Drafted the update", verification: "verified" },
       updated_at: "2026-12-01T09:30:00Z",
       effective_direction_id: conversationID("dir_1"),
       effective_direction_name: "Release Ops",
@@ -123,7 +125,9 @@ describe("setCachedTaskDetail list cache synchronization", () => {
       ...existing,
       title: "Refreshed title",
       freshness: "recheck",
-      freshness_reason: "aged",
+      freshness_reason: "source_unknown",
+      freshness_checked_at: "2026-12-05T09:30:00Z",
+      story_progress: { at: "2026-12-05T08:00:00Z", criterion: "Drafted the update", verification: "verified" },
       updated_at: "2026-12-01T09:30:00Z",
     });
     expect(Object.prototype.hasOwnProperty.call(synced, "notes")).toBe(false);

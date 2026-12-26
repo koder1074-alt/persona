@@ -12,9 +12,10 @@ import (
 // each is answered by (interaction: a card that lands after the run came to ask changes how its row answers it), its
 // marks (Inactive, Can wait, seen) and its steps' count. Comparable: two rows filed alike are ==.
 type Class struct {
-	view       revisionView
-	laterUntil int64
-	pipeline   assistantwire.RolePipelineEffectiveState
+	view            revisionView
+	laterUntil      int64
+	pipeline        assistantwire.RolePipelineEffectiveState
+	freshnessReason string
 }
 
 // ClassOf is the classification of view v.
@@ -37,12 +38,15 @@ func ClassOf(v assistantwire.TodoSummary) Class {
 }
 
 // ForPush includes changes that prompt a refresh without changing the list validator.
-func (c Class) ForPush(later time.Time, pipeline *assistantwire.RolePipelineSummary) Class {
+func (c Class) ForPush(later time.Time, task *assistantwire.TaskSummary) Class {
 	if !later.IsZero() {
 		c.laterUntil = later.UnixNano()
 	}
-	if pipeline != nil {
-		c.pipeline = pipeline.EffectiveState
+	if task != nil {
+		c.freshnessReason = task.FreshnessReason
+		if task.RolePipeline != nil {
+			c.pipeline = task.RolePipeline.EffectiveState
+		}
 	}
 	return c
 }

@@ -253,7 +253,7 @@ func TestAskRotationReachesOldQuestionsDespiteOtherAskersAndNewArrivals(t *testi
 		rotation.Retain(cached.Asked)
 		for _, viewer := range [][2]string{{"other-computer", "mine"}, {"computer", "other"}, {"computer", "mine"}} {
 			snap := Visible(cached, map[string]bool{"hidden": true}, nil)
-			rotation.Select(&snap, viewer[0], viewer[1], 8)
+			rotation.Select(&snap, viewer[0], viewer[1], 8, false)
 			if len(snap.Asked) != 8 || snap.AskedTotal != len(cached.Asked)-11 {
 				t.Fatalf("visible: %d/%d", len(snap.Asked), snap.AskedTotal)
 			}

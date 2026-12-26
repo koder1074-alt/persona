@@ -3,6 +3,7 @@ package askround
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,20 +12,28 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/askround/askroundwire"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// Only a recorded source check paces the next request. A sweep or a snapshot
-// read cannot make an unanswered question current or settle it.
-func (a AskTodo) recheckDue(now time.Time) bool {
+// SourceCheck drops the private basis and any report predating the
+// owner's reopening of this question.
+func (a AskTodo) SourceCheck(reopened *time.Time) assistantwire.DecisionCheck {
 	c := a.Recheck
-	if c == nil || c.At.IsZero() || c.At.After(now) || c.At.Before(a.AskedAt) || strings.TrimSpace(c.Basis) == "" {
-		return true
+	if c == nil || c.At.IsZero() || c.At.Before(a.AskedAt) || !a.AskerClosedAt.IsZero() || reopened != nil && !c.At.After(*reopened) || strings.TrimSpace(c.Basis) == "" {
+		return assistantwire.DecisionCheck{}
 	}
 	switch c.Outcome {
-	case askroundwire.RecheckValid, askroundwire.RecheckUnknown:
-		return now.Sub(c.At) >= 24*time.Hour
+	case askroundwire.RecheckValid:
+		return assistantwire.DecisionCheck{At: c.At, Outcome: assistantwire.DecisionCheckValid}
+	case askroundwire.RecheckUnknown:
+		return assistantwire.DecisionCheck{At: c.At, Outcome: assistantwire.DecisionCheckUnknown}
 	}
-	return true
+	return assistantwire.DecisionCheck{}
+}
+
+func (a AskTodo) recheckDue(now time.Time) bool {
+	check := a.SourceCheck(nil)
+	return check.At.IsZero() || check.At.After(now) || now.Sub(check.At) >= assistantwire.DecisionCheckPeriod
 }
 
 func (a AskTodo) asker(machine, self string) bool {
@@ -41,22 +50,22 @@ func (a AskTodo) CheckNote(machine, self string, outward bool) string {
 }
 
 func parseCheck(raw json.RawMessage, now time.Time) (*askroundwire.AskRecheck, error) {
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
+	var fields map[string]string
+	if err := jsonv2.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
-	if len(fields) != 2 || fields["id"] == nil {
+	if len(fields) != 2 || strings.TrimSpace(fields["id"]) == "" {
 		return nil, errors.New("record a question check separately: id and either ask_valid or ask_unknown")
 	}
 	c := &askroundwire.AskRecheck{At: now.UTC()}
-	value := fields["ask_valid"]
-	if value != nil {
+	if value, ok := fields["ask_valid"]; ok {
+		c.Basis = value
 		c.Outcome = askroundwire.RecheckValid
 	} else {
-		value = fields["ask_unknown"]
+		c.Basis = fields["ask_unknown"]
 		c.Outcome = askroundwire.RecheckUnknown
 	}
-	if json.Unmarshal(value, &c.Basis) != nil || strings.TrimSpace(c.Basis) == "" || utf8.RuneCountInString(c.Basis) > 500 || strings.ContainsRune(c.Basis, 0) {
+	if strings.TrimSpace(c.Basis) == "" || utf8.RuneCountInString(c.Basis) > 500 || strings.ContainsRune(c.Basis, 0) {
 		return nil, errors.New("give the source checked or what prevented verification in 1 to 500 characters")
 	}
 	c.Basis = strings.TrimSpace(c.Basis)
