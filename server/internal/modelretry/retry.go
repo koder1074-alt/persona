@@ -65,7 +65,7 @@ func hasASCIIWordToken(text, lowerToken string) bool {
 // Temporary requires positive evidence of a recoverable failure. Permanent
 // evidence wins even when an error also quotes an upstream temporary failure.
 func Temporary(text string) bool {
-	return !Permanent(text) && (AccountExhausted(text) || LocalNetworkFailure(text) || RateLimited(text) || upstreamFailure(text) ||
+	return assistantwire.BareNotFound(text) || !Permanent(text) && (AccountExhausted(text) || LocalNetworkFailure(text) || RateLimited(text) || upstreamFailure(text) ||
 		gatewayFailure(text) || containsMarker(text, transientNetworkWords))
 }
 
@@ -263,7 +263,7 @@ func GatewayOrUpstreamFailure(text string) bool {
 // PermanentClientError recognizes non-quota 4xx, auth, request, context, or user-abort
 // permanent errors (excluding quota_exhausted / insufficient_quota markers).
 func PermanentClientError(text string) bool {
-	return httpstatus.Has(text, permanentStatusCodes...) || containsMarker(text, assistantwire.AuthErrorWords) ||
+	return httpstatus.Has(text, permanentStatusCodes...) && !assistantwire.BareNotFound(text) || containsMarker(text, assistantwire.AuthErrorWords) ||
 		assistantwire.InlineMediaBudgetErrorText(text) || containsMarker(text, permanentClientWords)
 }
 

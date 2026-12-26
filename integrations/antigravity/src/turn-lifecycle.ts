@@ -13,6 +13,8 @@ export interface TurnStep {
   source?: string;
   created_at?: string;
   content?: string;
+  error?: string;
+  thinking?: string;
   tool_calls?: readonly unknown[];
   truncated_fields?: readonly string[];
 }
@@ -141,7 +143,7 @@ function normalizeStepStatus(status: string | undefined): string {
   return typeof status === "string" ? status.trim().toUpperCase().replace(/^CORTEX_STEP_STATUS_/, "") : "";
 }
 
-function isDoneStepStatus(status: string | undefined): boolean {
+export function isDoneStepStatus(status: string | undefined): boolean {
   const norm = normalizeStepStatus(status);
   return norm === "DONE" || norm === "FINISHED";
 }

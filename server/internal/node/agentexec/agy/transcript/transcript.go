@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/agyfulltext"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/agyinput"
@@ -458,15 +459,40 @@ func StepIndex(step AgyStep) int {
 	return step.seq - 1
 }
 
-// agyFilterRetriedInputs mirrors the companion's withoutRetriedInputs using persisted automatic-retry markers.
+func duplicateNotFound(step AgyStep) bool {
+	if step.typ != "ERROR_MESSAGE" {
+		return false
+	}
+	messages := []string{step.content, step.error}
+	if e := step.turnError; e != nil {
+		if e.turnErrorKind != proto.TurnErrorTransient || e.turnErrorCode != "" {
+			return false
+		}
+		messages = append(messages, e.turnError)
+	}
+	found := false
+	for _, s := range messages {
+		if s == "" {
+			continue
+		}
+		if !strings.HasPrefix(s, "NOT_FOUND ") || !assistantwire.BareNotFound(s) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// filterRetriedInputs mirrors the companion's withoutRetriedInputs using persisted automatic-retry markers.
 // Without a marker, a repeated prompt is never hidden: deliberate user resends stay visible.
 func filterRetriedInputs(Steps []AgyStep, retries *agyinput.Retries) []AgyStep {
 	if retries == nil || len(retries.Markers()) == 0 {
 		return Steps
 	}
 	hidden := map[int]bool{}
+	warnings := map[int]bool{}
 	for _, marker := range retries.Markers() {
-		inputs, First := 0, false
+		inputs, foundOwner, afterFailure := 0, false, false
 		for i, step := range Steps {
 			if hidden[i] {
 				continue
@@ -488,33 +514,63 @@ func filterRetriedInputs(Steps []AgyStep, retries *agyinput.Retries) []AgyStep {
 				}
 			}
 			if input {
-				if step.steered || promptnotice.ComparableText(agyUserText(step.content)) != marker.Text() {
+				if step.steered {
 					break
 				}
-				if First {
-					if hasAt && agyinput.AtOrAfter(atMs, marker.RetriedAt()) {
+				text := promptnotice.ComparableText(agyUserText(step.content))
+				if foundOwner {
+					if hasAt && agyinput.AtOrAfter(atMs, marker.RetriedAt()) && marker.MatchesRetry(step.content, text) {
 						hidden[i] = true
 					}
 					break
 				}
-				First = true
+				if text != marker.Text() {
+					break
+				}
+				foundOwner = true
 				continue
 			}
+			if foundOwner && marker.IsNotFound() {
+				if duplicateNotFound(step) {
+					hidden[i] = true
+					continue
+				}
+				warning := strings.HasPrefix(strings.TrimSpace(step.content), "⚠ ") && assistantwire.BareNotFound(step.content)
+				// An empty follow-up planner must not clear a concrete error.
+				if afterFailure && step.typ == "PLANNER_RESPONSE" && step.error == "" && len(step.toolCalls) == 0 &&
+					step.thinking == "" && (stepIsDone(step.status) || stepStatus(step.status) == "FINISHED") &&
+					(strings.TrimSpace(step.content) == "" || warning) {
+					hidden[i] = true
+					continue
+				}
+				afterFailure = step.typ == "ERROR_MESSAGE" && (step.error != "" || step.content != "") ||
+					step.typ == "PLANNER_RESPONSE" && step.error != ""
+				if step.typ == "PLANNER_RESPONSE" && warning {
+					warnings[i] = true
+					continue
+				}
+			}
 			if exportedWork(step) {
+				if foundOwner && marker.FollowsWork() {
+					continue
+				}
 				break
 			}
 			// As in the companion's withoutRetriedInputs: a non-401 error between the owner and the retried
 			// input stays visible; only exported work, an out-of-window step or another explicit input stops the scan.
-			if step.typ == "ERROR_MESSAGE" && hasAt && atMs <= marker.RetriedAt() && agyinput.Transient401(step.error, step.content) {
+			if !marker.IsNotFound() && step.typ == "ERROR_MESSAGE" && hasAt && atMs <= marker.RetriedAt() && agyinput.Transient401(step.error, step.content) {
 				hidden[i] = true
 			}
 		}
 	}
-	if len(hidden) == 0 {
+	if len(hidden) == 0 && len(warnings) == 0 {
 		return Steps
 	}
 	out := make([]AgyStep, 0, len(Steps)-len(hidden))
 	for i, step := range Steps {
+		if warnings[i] {
+			step.content = "" // Keep tool calls on the same planner step.
+		}
 		if !hidden[i] {
 			out = append(out, step)
 		}

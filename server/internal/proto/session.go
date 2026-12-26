@@ -616,6 +616,10 @@ const (
 	// overflow turn from the Claude Code transcript before a compaction. Like images_too_large it is a user error
 	// with no automatic Continue or retry.
 	TurnErrorContextTooLong = "context_too_long"
+	// TurnErrorRuntimeRetryStopped marks a transient failure whose runtime exhausted
+	// its retry budget or could not verify that continuing was safe. Only a new
+	// user action may resume it, even after the session is reloaded.
+	TurnErrorRuntimeRetryStopped = "runtime_retry_stopped"
 	// TurnErrorRuntimeStepDesync: the agent runtime itself cancelled the turn's queued tool steps and then failed on them
 	// (agy 1.5.19's "expected pending tool step at index N, got status CORTEX_STEP_STATUS_CANCELED" when another agy
 	// process revived the running conversation, #18239). The runtime sets it only when it did not cancel the turn itself

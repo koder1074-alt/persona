@@ -1355,17 +1355,33 @@ fields, including a subscription reset timestamp supplied in native quota metada
 generic `Agent execution terminated due to error.`, the text is the native short error with the `ErrorInfo` reason
 (`INVALID_ARGUMENT (code 400): … (INVALID_MEDIA)`). A 4xx other than 401, 408 and 429 is a request the service refuses
 as it is (a picture in the history it cannot decode, an invalid argument): a Continue sends it again, so it is published
-as `turn_error_kind: "user"` (#11742). The one exception is the service's bare generic 400 with nothing naming a cause (no
+as `turn_error_kind: "user"` (#11742). One exception is the service's bare generic 400 with nothing naming a cause (no
 reason, no field violation, the generic provider message): it is `turn_error_kind: "transient"` with `turn_error_code:
 "upstream_invalid_argument"`, which the default tier never continues by itself and only the autonomous tier recovers within a bounded 1+1 budget (`docs/assistant/agent-work.md`, "Upstream invalid
 argument"). New input clears the session's `turn_error` while the error stays in the
 history; a rewind drops recovered errors past its cut. Rejected ACP prompts also publish their failure through the session's error state.
 agy can also stream a failed model request as the turn's only message text, `⚠ FAILED_PRECONDITION (code 400): …`, end
-the prompt normally, leave the error out of the export and leave its summary behind (#14628). When a turn with no thinking
-or tool activity streams exactly that one-line shape (`streamedErrorInfo` in `integrations/antigravity/lib/errors.js`), it
-is the turn's error, classified by its code like a native error, not a reply. It is kept as an `API Error:` notice on the
+the prompt normally, leave the error out of the export and leave its summary behind (#14628). A standalone terminal
+warning is classified like a native error even after tool activity (`streamedErrorInfo` in
+`integrations/antigravity/src/errors.ts`). It is kept as an `API Error:` notice on the
 turn's input, so it stays in history after later steps export, and that input settles the session `idle`.
 The history token includes the error format so connected clients refresh items cached before this representation.
+
+The other exception is `NOT_FOUND (code 404): Requested entity was not found.` without a specific cause (#19451).
+When agy streams just this warning and ends the prompt normally, the companion can make up to two more attempts.
+After each cancellable delay it checks the session, queued input and transcript again. It needs the original
+user input in the export before sending anything. Before work starts it can reuse the original prompt blocks.
+
+After tool work the companion can ask the same session to continue from its results only for completed local
+file reads, directory listings and searches. Each live call must match an exported call and its completed result.
+A command, write, unknown tool, permission request, ambiguous tool ID or missing result stops automatic recovery.
+This limits the effect of a model repeating a previous action. A continuation can still request another read.
+Both transcript readers hide the automatic inputs and intermediate warnings while preserving user messages,
+tool results and specific errors. Cancellation takes precedence over the warning. A missing model stays a user error.
+
+If recovery stops or exhausts its budget, the remaining warning is a `transient` error with
+`turn_error_code: "runtime_retry_stopped"`. The manager, scheduled runs and Inbox respect that decision so
+the same input does not start a second round of automatic retries. The user can still continue manually.
 
 **Gemini API key provider** (#13762). agy can run on a Gemini API key (`"modelProvider": "gemini"` in agy's `settings.json`, with
 `GEMINI_API_KEY` and, for a self-hosted gateway, `GOOGLE_GEMINI_BASE_URL`) instead of a Google sign-in. The companion is in this mode when

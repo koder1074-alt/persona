@@ -191,3 +191,109 @@ test('a finished session counts its open requests as answered and cannot finish 
   assert.deepEqual([session.open, session.canFinish, sent], [false, false, ['more']])
   session.finish()
 })
+
+test('bare 404 rechecks late work and ownership after backoff', async () => {
+  for (const change of ['queued', 'export', 'tool', 'sign-in', 'abort']) {
+    const startedIso = new Date().toISOString()
+    const steps = [{ type: 'USER_INPUT', step_index: 0, content: 'Run example.', created_at: startedIso }]
+    const turn = {
+      userText: 'Run example.', streamingText: '⚠ NOT_FOUND (code 404): Requested entity was not found.',
+      liveSteps: [{ type: 'USER_INPUT' }], exportedBaseMax: -1, priorPending: [], inputCount: 1,
+      startedIso,
+    }
+    const retries = createPromptRetries({ exported: () => steps, signInRequired: /$^/, delayMs: 5 })
+    let sent = 0, blocked = false, closeError
+    const result = retries.retryPrompt('s1', turn, {
+      result: { stopReason: 'end_turn' }, cancelled: () => false, blocked: () => blocked,
+      closeError: () => closeError,
+      async send(_, prepare) {
+        try { prepare?.() } catch (failure) { return { failure } }
+        sent++
+        return { result: { stopReason: 'end_turn' } }
+      },
+    })
+    assert.ok(turn.retry)
+    if (change === 'queued') blocked = true
+    if (change === 'export') steps.push({ step_index: 1, type: 'PLANNER_RESPONSE', content: 'Already done.' })
+    if (change === 'tool') turn.toolActivity = true
+    if (change === 'sign-in') closeError = Object.assign(new Error('changed'), { signInReplaced: true })
+    if (change === 'abort') turn.retry.abort()
+    const outcome = await result
+    assert.equal(sent, 0, change)
+    assert.equal(outcome?.failure, closeError)
+    assert.equal(turn.retry, undefined)
+  }
+})
+
+test('bare 404 requires matching input and tool result indices at the end of backoff', async () => {
+  for (const change of ['matched', 'gap', 'wrong owner', 'still missing']) {
+    const startedIso = new Date().toISOString()
+    const steps = []
+    const step = { step_index: 1, type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'view_file' }], status: 'DONE' }
+    const resultStep = { step_index: 2, type: 'GENERIC', content: 'ok', status: 'DONE' }
+    const turn = {
+      userText: 'Read.', streamingText: '⚠ NOT_FOUND (code 404): Requested entity was not found.',
+      liveSteps: [{ type: 'USER_INPUT' }, step, resultStep], exportedBaseMax: -1, priorPending: [], inputCount: 1,
+      toolActivity: true, liveToolsById: new Map([['read', { step, idx: 0, resultStep }]]), startedIso,
+    }
+    const retries = createPromptRetries({ exported: () => steps, signInRequired: /$^/, delayMs: 5 })
+    let sent = 0
+    const done = retries.retryPrompt('s1', turn, {
+      result: { stopReason: 'end_turn' }, cancelled: () => false, blocked: () => false, closeError: () => undefined,
+      async send(text, prepare) {
+        try { prepare?.() } catch (failure) { return { failure } }
+        assert.match(text, /^<persona-context>Continue/)
+        sent++
+        turn.streamingText = 'Recovered.'
+        return { result: { stopReason: 'end_turn' } }
+      },
+    })
+    assert.ok(turn.retry)
+    steps.push({ step_index: 0, type: 'USER_INPUT', content: change === 'wrong owner' ? 'Other.' : 'Read.', created_at: startedIso }, step)
+    if (change !== 'still missing') steps.push({ ...resultStep, step_index: change === 'gap' ? 3 : 2 })
+    await done
+    assert.equal(sent, change === 'matched' ? 1 : 0, change)
+  }
+})
+
+test('bare 404 checks ownership and tool evidence at the ACP write, after the proxy check', async () => {
+  for (const change of ['queue', 'live write', 'exported action', 'truncated arguments']) {
+    const startedIso = new Date().toISOString()
+    const warning = '⚠ NOT_FOUND (code 404): Requested entity was not found.'
+    const steps = [{ step_index: 0, type: 'USER_INPUT', content: 'Read.', created_at: startedIso }]
+    const turn = {
+      userText: 'Read.', streamingText: warning, liveSteps: [...steps], exportedBaseMax: -1,
+      priorPending: [], inputCount: 1, startedIso,
+    }
+    let queued = false, writes = 0
+    const acp = {
+      proc: {},
+      async prompt(id, blocks, options) {
+        await Promise.resolve()
+        if (change === 'queue') queued = true
+        if (change === 'live write') turn.unverifiedTool = true
+        if (change === 'exported action') steps.push({ step_index: 1, type: 'RUN_COMMAND', status: 'DONE' })
+        if (change === 'truncated arguments') steps.push({
+          step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', truncated_fields: ['tool_calls'],
+        })
+        options.prepareParams?.({ sessionId: id, prompt: blocks })
+        writes++
+        options.onSent?.()
+        return { stopReason: 'end_turn' }
+      },
+    }
+    const session = new PromptSession(acp, 's1')
+    const retries = createPromptRetries({ exported: () => steps, signInRequired: /$^/, delayMs: 1 })
+    const result = await retries.retryPrompt('s1', turn, {
+      result: { stopReason: 'end_turn' }, cancelled: () => false, blocked: () => queued,
+      closeError: () => undefined,
+      send: (text, beforeSend) => session.run([{ type: 'text', text: text ?? turn.userText }], {
+        beforeSend, onSent() {}, cancelled: () => false, continuing: true, stopSteering() {}, drain: () => false,
+      }),
+    })
+    assert.equal(writes, 0, change)
+    assert.equal(result, undefined)
+    assert.equal(turn.streamingText, warning)
+    assert.deepEqual(retries.promptRetries.get('s1').map(m => m.recovery), ['stop'])
+  }
+})

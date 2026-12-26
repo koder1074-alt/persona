@@ -3716,14 +3716,17 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 	briefing := t.PreparedBriefing
 	now := time.Now()
 	hasPendingWake := c.hasPendingTransientWake(m.ID, run.SessionID)
+	// The runtime already tried recovery or could not safely continue. Preserve
+	// failure reporting, but never spend another retry on this logical input.
+	runtimeStopped := sessionCode == proto.TurnErrorRuntimeRetryStopped
 	rec := scheduledRecovery{}
-	if !run.Retried && !hasPendingWake && backoffCode == "" {
+	if !runtimeStopped && !run.Retried && !hasPendingWake && backoffCode == "" {
 		rec = c.runRecovery(ctx, m.ID, run.SessionID, failedSession, hasSession, full, now)
 	}
 	retryPolicy := c.transientRetryPolicy()
 	legacyFinalRetry := run.Retried && run.transientAttempt == 0
 	alreadyNotified := c.turnAlreadyNotified(ctx, m.ID, run.SessionID, failedSession)
-	transientTurn := isTransientTurnFailure(failedSession, sessionCode, textCode, full)
+	transientTurn := !runtimeStopped && isTransientTurnFailure(failedSession, sessionCode, textCode, full)
 	if !run.Manual && !briefing && !hasPendingWake && !rec.ok && !alreadyNotified &&
 		retryPolicy.canRetryWatch(legacyFinalRetry, run.transientAttempt) &&
 		transientTurn {
@@ -3788,7 +3791,7 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 	}
 	usageLimitFallback := rec.ok && rec.usageLimit
 	launcherFallback := isLauncherFallbackTurnFailure(failedSession, sessionCode, textCode, full)
-	fallbackEligible := !hasPendingWake && !rec.resumes && !failedSession.TurnErrorResumes && !alreadyNotified && (usageLimitFallback || launcherFallback)
+	fallbackEligible := !runtimeStopped && !hasPendingWake && !rec.resumes && !failedSession.TurnErrorResumes && !alreadyNotified && (usageLimitFallback || launcherFallback)
 	reran, escalated := c.fallBackOrEscalate(ctx, t, run, m.ID, text, fallbackEligible)
 	delivered := true
 	if reran || escalated {
@@ -3806,7 +3809,7 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 	if reran {
 		return
 	}
-	if run.Retried {
+	if run.Retried || runtimeStopped {
 		return
 	}
 	if hasPendingWake {
