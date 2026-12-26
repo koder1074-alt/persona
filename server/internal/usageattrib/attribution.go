@@ -1,11 +1,17 @@
 package usageattrib
 
 import (
+	"cmp"
 	"sort"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+type orphanMirrorKey struct {
+	source    string
+	requestID RequestID
+}
 
 // Deduplicate collapses the source universe to one fact per stable identity.
 //
@@ -41,6 +47,7 @@ func Deduplicate(records []Record) ([]Record, DedupStats) {
 	}
 
 	byKey := make(map[string]int, len(records))
+	var byOrphanMirror map[orphanMirrorKey]int
 	kept := make([]Record, 0, len(records))
 
 	drop := func(r Record) {
@@ -65,12 +72,20 @@ func Deduplicate(records []Record) ([]Record, DedupStats) {
 				drop(r)
 				continue
 			}
-			// Orphan mirror: treat its own key as canonical identity.
-			key := r.DedupKey
-			if key == "" {
-				key = "mirror:" + r.Source + ":" + string(r.RequestID)
+			// Orphan mirror: treat its own DedupKey as canonical identity;
+			// fall back to (Source, RequestID) in an isolated map so it cannot
+			// collide with non-mirror DedupKeys, and never collapse anonymous
+			// orphan mirrors carrying neither DedupKey nor RequestID.
+			if r.DedupKey != "" {
+				merge(r.DedupKey, r, &kept, byKey, drop)
+			} else if r.RequestID != "" {
+				if byOrphanMirror == nil {
+					byOrphanMirror = make(map[orphanMirrorKey]int)
+				}
+				merge(orphanMirrorKey{source: r.Source, requestID: r.RequestID}, r, &kept, byOrphanMirror, drop)
+			} else {
+				kept = append(kept, r)
 			}
-			merge(key, r, &kept, byKey, drop)
 			continue
 		}
 		if r.DedupKey == "" {
@@ -85,7 +100,7 @@ func Deduplicate(records []Record) ([]Record, DedupStats) {
 }
 
 // merge folds r into the slot for key, keeping the strongest observation.
-func merge(key string, r Record, kept *[]Record, index map[string]int, drop func(Record)) {
+func merge[K comparable](key K, r Record, kept *[]Record, index map[K]int, drop func(Record)) {
 	if i, ok := index[key]; ok {
 		cur := (*kept)[i]
 		if stronger(r, cur) {
@@ -101,16 +116,93 @@ func merge(key string, r Record, kept *[]Record, index map[string]int, drop func
 }
 
 // stronger reports whether candidate r should replace current c. Largest
-// observed totals win; evidence richness and non-empty identities break ties.
+// observed totals win; evidence richness, non-empty identities, association
+// strength, and deterministic field ordering break ties so results remain
+// independent of batch order.
 func stronger(r, c Record) bool {
-	rt, ct := r.Tokens.Total(), c.Tokens.Total()
-	if rt != ct {
-		return rt > ct
+	if d := cmp.Compare(r.Tokens.Total(), c.Tokens.Total()); d != 0 {
+		return d > 0
 	}
-	if r.Tokens.Requests != c.Tokens.Requests {
-		return r.Tokens.Requests > c.Tokens.Requests
+	if d := cmp.Compare(r.Tokens.Requests, c.Tokens.Requests); d != 0 {
+		return d > 0
 	}
-	return evidenceRank(r.Evidence) > evidenceRank(c.Evidence)
+	if d := cmp.Compare(evidenceRank(r.Evidence), evidenceRank(c.Evidence)); d != 0 {
+		return d > 0
+	}
+	if d := cmp.Compare(identityRank(r), identityRank(c)); d != 0 {
+		return d > 0
+	}
+	if d := cmp.Compare(r.Association, c.Association); d != 0 {
+		return d > 0
+	}
+	if d := cmp.Compare(servedRank(r), servedRank(c)); d != 0 {
+		return d > 0
+	}
+	if r.SummaryOnly != c.SummaryOnly {
+		return !r.SummaryOnly
+	}
+	if r.MissingEvidence != c.MissingEvidence {
+		return !r.MissingEvidence
+	}
+	return cmp.Or(
+		cmp.Compare(r.Tokens.In, c.Tokens.In),
+		cmp.Compare(r.Tokens.CacheRead, c.Tokens.CacheRead),
+		cmp.Compare(r.Tokens.CacheWrite, c.Tokens.CacheWrite),
+		cmp.Compare(r.Tokens.Out, c.Tokens.Out),
+		cmp.Compare(r.Source, c.Source),
+		cmp.Compare(r.DedupKey, c.DedupKey),
+		cmp.Compare(r.MirrorOf, c.MirrorOf),
+		cmp.Compare(r.MachineID, c.MachineID),
+		cmp.Compare(r.SessionID, c.SessionID),
+		cmp.Compare(r.RequestID, c.RequestID),
+		cmp.Compare(r.Evidence, c.Evidence),
+		cmp.Compare(r.ServedModel, c.ServedModel),
+		cmp.Compare(r.ServedEffort, c.ServedEffort),
+		cmp.Compare(r.RequestedModel, c.RequestedModel),
+		cmp.Compare(r.RequestedEffort, c.RequestedEffort),
+		cmp.Compare(r.Model, c.Model),
+		cmp.Compare(r.Agent, c.Agent),
+		cmp.Compare(r.Dir, c.Dir),
+		cmp.Compare(r.ParentKey, c.ParentKey),
+		r.Start.Compare(c.Start),
+		r.End.Compare(c.End),
+		cmpBool(r.WholeMinute, c.WholeMinute),
+	) > 0
+}
+
+func identityRank(r Record) int {
+	rank := 0
+	if r.MachineID != "" {
+		rank |= 4
+	}
+	if r.SessionID != "" {
+		rank |= 2
+	}
+	if r.RequestID != "" {
+		rank |= 1
+	}
+	return rank
+}
+
+func servedRank(r Record) int {
+	rank := 0
+	if r.ServedModel != "" {
+		rank++
+	}
+	if r.ServedEffort != "" {
+		rank++
+	}
+	return rank
+}
+
+func cmpBool(a, b bool) int {
+	if a == b {
+		return 0
+	}
+	if a {
+		return 1
+	}
+	return -1
 }
 
 func evidenceRank(e Evidence) int {
@@ -393,6 +485,7 @@ func attributeOne(r Record, idx *bindingIndex) Result {
 			if b.TodoID != "" {
 				if firstTodo == "" {
 					firstTodo = b.TodoID
+					firstMatch = b
 				} else if b.TodoID != firstTodo {
 					secondTodo = b.TodoID
 					break
