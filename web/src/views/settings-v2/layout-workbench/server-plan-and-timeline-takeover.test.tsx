@@ -271,6 +271,8 @@ describe("server-driven plan UI, error handling, and timeline takeover (#42204 /
 
   beforeEach(async () => {
     localStorage.clear();
+    // The complete workbench: some of these controls are advanced.
+    localStorage.setItem("persona.ui-layout.advanced-options", "1");
     setPairedToken("test-session");
     setRosterDefault("layout-manager");
     chooseManager(null);

@@ -250,6 +250,8 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   localStorage.clear();
+  // The complete workbench. The default, with advanced options off, is in layout-workbench/advanced-options.test.tsx.
+  localStorage.setItem("persona.ui-layout.advanced-options", "1");
   resetHiddenNavPages();
   resetSidebarPrefs();
   adoptOverview([]);
@@ -810,7 +812,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     // Zero network requests, zero localStorage writes, zero pseudo module power switches!
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(setItemSpy).not.toHaveBeenCalled();
-    expect(host.querySelectorAll('[role="switch"]')).toHaveLength(0);
+    expect(host.querySelectorAll('[role="switch"]:not([data-testid="uil-advanced-toggle"])')).toHaveLength(0);
   });
 
   it("keeps identical header folding (ChatHeaderActions + overflow) at 54% zoom and 100% zoom via pre-scale logical width", async () => {

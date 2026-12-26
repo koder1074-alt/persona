@@ -74,6 +74,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  localStorage.removeItem("persona.ui-layout.advanced-options");
   act(() => {
     root.unmount();
   });
@@ -514,6 +515,8 @@ describe("WorkbenchToolbar & WorkbenchSearch secondary scene integration", () =>
   }
 
   it("switches all 5 secondary scenes via the unified Scene dropdown and via WorkbenchSearch auto-scene navigation", async () => {
+    // Two of these scenes have advanced controls only.
+    localStorage.setItem("persona.ui-layout.advanced-options", "1");
     await act(async () => {
       root.render(<Harness />);
     });

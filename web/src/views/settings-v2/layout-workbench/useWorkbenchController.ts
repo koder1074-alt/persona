@@ -116,7 +116,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
   const restore = useWorkbenchRestore(layout, persistence, navigation.toolbar);
   const {
     snapshot, displaySnapshot, privateSnapshot, capabilities, timelineTakenOver, sidebarPrefs, overviewPrefs, shownManagerId,
-    effectiveScope, resolvedRegions, regionsById, privateResolved, publicWritable, privateWritable,
+    effectiveScope, resolvedRegions, regionsById, shownRegionsById, privateResolved, publicWritable, privateWritable,
   } = layout;
   const { runPlacementPatch, runPrivatePlacementPatch, applyLocalEdit, saving, privateSaving, protectedUndoing } = persistence;
   const { restoringAll, restoringHistoryId, retryingSource } = restore;
@@ -127,7 +127,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
   const canWritePlacements = publicWritable && !restoring && !protectedUndoing;
   const canWritePrivate = privateWritable && !restoring;
   const canResetRegion = ({ region, modified }: ResolvedWorkbenchRegion) =>
-    modified && (region.owner === "navigation" || canWritePlacements);
+    (regionsById.get(region.id)?.modified ?? modified) && (region.owner === "navigation" || canWritePlacements);
   const canResetIndent = (resolved: ResolvedWorkbenchRegion) =>
     Boolean(
       canWritePlacements &&
@@ -221,8 +221,18 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     [effectiveScope, runPlacementPatch, displaySnapshot],
   );
 
+  // Panels pass the region as shown. Writes are computed on the complete one, and a step passes over the controls
+  // advanced options leave out, so it always moves the control on screen.
   const handleReorder = useCallback(
-    (resolved: ResolvedWorkbenchRegion, itemId: string, direction: -1 | 1) => {
+    (shown: ResolvedWorkbenchRegion, itemId: string, direction: -1 | 1) => {
+      const resolved = regionsById.get(shown.region.id) ?? shown;
+      const shownIds = new Set(shown.items.map((row) => row.item.id));
+      const leftOut = new Set<string>(resolved.items.map((row) => row.item.id).filter((id) => !shownIds.has(id)));
+      const stepFrom = (ids: readonly string[], index: number) => {
+        let next = index + direction;
+        while (next >= 0 && next < ids.length && leftOut.has(ids[next]!)) next += direction;
+        return next;
+      };
       const regionId = uIPlacementRegionID(resolved.region.id);
       const targetId = uIPlacementID(itemId);
       const pos = direction > 0 ? "after" : "before";
@@ -232,7 +242,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
         : t("settings-ui-layout.undo_saved_generic");
       const liveIds = resolved.liveEntryIds;
       const liveIdx = liveIds.indexOf(targetId);
-      const liveNextIdx = liveIdx + direction;
+      const liveNextIdx = stepFrom(liveIds, liveIdx);
       // When moving a live entry within live entries, emit pure move_before without adopting unrelated entries.
       if (liveIdx >= 0 && liveNextIdx >= 0 && liveNextIdx < liveIds.length) {
         const ops = buildReorderOps(regionId, liveIds, liveIds[liveIdx]!, liveIds[liveNextIdx]!, pos);
@@ -241,7 +251,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       }
       const { order, adoptable, visibilityById } = reorderableOrderOf(resolved);
       const idx = order.indexOf(targetId);
-      const nextIdx = idx + direction;
+      const nextIdx = stepFrom(order, idx);
       if (idx < 0 || nextIdx < 0 || nextIdx >= order.length || !snapshot) return;
       const ops = buildAdoptAndReorderOps(
         snapshot,
@@ -256,11 +266,12 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       );
       if (ops.length) void runPlacementPatch(ops, { undoLabel, singleEdit: true });
     },
-    [effectiveScope, runPlacementPatch, snapshot],
+    [effectiveScope, regionsById, runPlacementPatch, snapshot],
   );
 
   const handleMoveItem = useCallback(
-    (resolved: ResolvedWorkbenchRegion, fromId: string, toId: string, pos: "before" | "after") => {
+    (shown: ResolvedWorkbenchRegion, fromId: string, toId: string, pos: "before" | "after") => {
+      const resolved = regionsById.get(shown.region.id) ?? shown;
       const regionId = uIPlacementRegionID(resolved.region.id);
       const fromPid = uIPlacementID(fromId);
       const toPid = uIPlacementID(toId);
@@ -288,7 +299,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       );
       if (ops.length) void runPlacementPatch(ops, { undoLabel, singleEdit: true });
     },
-    [effectiveScope, runPlacementPatch, snapshot],
+    [effectiveScope, regionsById, runPlacementPatch, snapshot],
   );
 
   // Canvas cross-slot drag & drop commit: one atomic PATCH for set_visibility + set_slot + move_before (#28869 Phase 12-2).
@@ -340,12 +351,14 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
               (row.visibility !== "pinned" || activeDestinationOf(row) === activeDest),
           )
         : legacyPeers.filter((row) => (row.item.targetRegionId ?? composerResolved.region.id) === entryTargetRegion);
-      const idx = slotPeers.findIndex((row) => row.item.id === entryId);
-      const neighbor = slotPeers[idx + direction];
+      const shownIds = new Set(shownRegionsById.get(COMPOSER_ACTIONS_REGION)?.items.map((row) => row.item.id));
+      const shownPeers = slotPeers.filter((row) => shownIds.has(row.item.id));
+      const idx = shownPeers.findIndex((row) => row.item.id === entryId);
+      const neighbor = shownPeers[idx + direction];
       if (idx < 0 || !neighbor) return;
       handleMoveItem(composerResolved, entryId, neighbor.item.id, direction > 0 ? "after" : "before");
     },
-    [canWritePlacements, handleMoveItem, regionsById, snapshot],
+    [canWritePlacements, handleMoveItem, regionsById, shownRegionsById, snapshot],
   );
 
   // Keyboard & button non-drag alternative: switch a Composer item between in-composer and bottom-bar (#28869 Phase 12-2).
@@ -489,7 +502,8 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
   );
 
   const handleResetRegion = useCallback(
-    (resolved: ResolvedWorkbenchRegion) => {
+    (shown: ResolvedWorkbenchRegion) => {
+      const resolved = regionsById.get(shown.region.id) ?? shown;
       const { region } = resolved;
       if (region.id === "core/navigation.sidebar-pages") {
         const before = getSidebarPrefs();
@@ -539,7 +553,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
         undoLabel: label,
       });
     },
-    [effectiveScope, applyLocalEdit, cancelIndentDebounce, runPlacementPatch, displaySnapshot],
+    [effectiveScope, applyLocalEdit, cancelIndentDebounce, regionsById, runPlacementPatch, displaySnapshot],
   );
 
   const copyDiffPlan = useMemo<CopyScopeDiffPlan | null>(() => {

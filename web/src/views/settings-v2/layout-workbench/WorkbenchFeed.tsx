@@ -6,7 +6,6 @@ import { COMPOSER_SAVED_PROMPTS_REGION } from "../../chat/composer-saved-prompt-
 import { WORKBENCH_DOMAINS } from "../interface-layout-catalog";
 import type { ResolvedWorkbenchRegion } from "../interface-layout-model";
 import { PrivateSavedPromptsEditor } from "./PrivateSavedPromptsEditor";
-import { visibleWorkbenchRegions } from "./projection";
 import { RegionAdoptButton } from "./RegionAdoptButton";
 import { RegionEditorBody } from "./RegionEditorBody";
 import { isRegionSelected } from "./selection";
@@ -42,7 +41,6 @@ export function WorkbenchFeed({ controller }: WorkbenchFeedProps) {
     assistantName,
     shownManagerId,
     effectiveScope,
-    resolvedRegions,
     visibleRegions,
     privateResolved,
     totalHiddenCount,
@@ -130,17 +128,16 @@ export function WorkbenchFeed({ controller }: WorkbenchFeedProps) {
 
   const feedDomains = useMemo(() => {
     if (!isRetainingFilter || activeRetainedRegions.size === 0) return baseFeedDomains;
-    const allVisible = visibleWorkbenchRegions(resolvedRegions);
     return WORKBENCH_DOMAINS.map((domain) => ({
       domain,
-      regions: allVisible.filter((resolved) => {
+      regions: visibleRegions.filter((resolved) => {
         if (resolved.region.domain !== domain.id) return false;
         if (activeRetainedRegions.has(resolved.region.id)) return true;
         if (feedFilter === "modified") return resolved.modified;
         return resolved.items.some((entry) => entry.visibility === "hidden");
       }),
     })).filter((group) => group.regions.length > 0);
-  }, [activeRetainedRegions, baseFeedDomains, feedFilter, isRetainingFilter, resolvedRegions]);
+  }, [activeRetainedRegions, baseFeedDomains, feedFilter, isRetainingFilter, visibleRegions]);
 
   const showPrivateSavedPromptsInFeed =
     baseShowPrivateSavedPromptsInFeed ||

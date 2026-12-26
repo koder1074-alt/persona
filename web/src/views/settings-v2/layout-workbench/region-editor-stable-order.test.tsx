@@ -793,6 +793,7 @@ describe("Workbench anti-jump stable list, popover, floatbar & filter retention 
         layout: {
           assistantName: "Persona",
           regionsById,
+          shownRegionsById: regionsById,
           privateResolved: { items: [], liveEntryIds: [], modified: false, hasRecommendedEntries: false },
         },
         sidebar,

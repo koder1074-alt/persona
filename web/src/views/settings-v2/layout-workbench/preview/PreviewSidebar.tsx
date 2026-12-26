@@ -253,6 +253,7 @@ export function PreviewSidebar({
   const sidebarConvRegion = regionsById.get("core/navigation.sidebar-conversations")!;
   const sidebarAgentsRegion = regionsById.get("core/navigation.sidebar-agents")!;
   const sidebarFooterRegion = regionsById.get("core/navigation.sidebar-footer")!;
+  const leftOut = (regionId: string) => Boolean(regionsById.get(regionId)?.leftOut);
 
   const sidebarAsRail = sidebarHeaderRegion.variant === "rail";
   const sidebarCompact = sidebarHeaderRegion.variant === "compact";
@@ -265,7 +266,9 @@ export function PreviewSidebar({
   const localMaskedRowMeta = (entry: ReturnType<typeof entryOf>, localAllowed: boolean) =>
     Boolean(entry && entry.visibility !== "hidden" && !localAllowed);
 
-  const localRowMaskCount = isDefaultRowDisplay(localRowDisplay)
+  // These details are all advanced options: say nothing about them while those are left out.
+  const rowDetailsShown = Boolean(entryOf(sidebarConvRegion, "core/navigation.conversation-row-timestamp"));
+  const localRowMaskCount = !rowDetailsShown || isDefaultRowDisplay(localRowDisplay)
     ? 0
     : (localRowDisplay.todoTag ? 0 : 1) +
       (localRowDisplay.directionBadge ? 0 : 1) +
@@ -1012,7 +1015,7 @@ export function PreviewSidebar({
                                   <span>{t("settings-ui-layout.item_sidebar_conv_hover_card")}</span>
                                 </button>
                               )}
-                              <button
+                              {!leftOut("core/navigation.sidebar-hover-card") && <button
                                 type="button"
                                 className="uil-preview-row-more"
                                 data-testid="uil-preview-hover-card-trigger"
@@ -1025,7 +1028,7 @@ export function PreviewSidebar({
                                 }}
                               >
                                 <Icon name="sliders" size={10} />
-                              </button>
+                              </button>}
                             </div>
                           }
                         />
@@ -1092,7 +1095,7 @@ export function PreviewSidebar({
                                 </button>
                               )}
                               {chat.active ? (
-                                <button
+                                !leftOut("core/navigation.sidebar-conversation-menu") && <button
                                   type="button"
                                   className="uil-preview-row-more"
                                   data-testid="uil-preview-conv-menu-trigger"
@@ -1436,7 +1439,7 @@ export function PreviewSidebar({
                     </span>
                   </button>
                 )}
-                <button
+                {!leftOut("core/usage.popover") && <button
                   type="button"
                   className="uil-preview-row-more shrink-0"
                   data-testid="uil-preview-usage-popover-trigger"
@@ -1449,7 +1452,7 @@ export function PreviewSidebar({
                   }}
                 >
                   <Icon name="sliders" size={11} />
-                </button>
+                </button>}
               </div>
             );
           })()}

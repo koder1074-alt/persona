@@ -63,7 +63,7 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
     handleSelectZone,
     handleSelectItem,
   } = navigation;
-  const { assistantName, regionsById, previewPinnedSavedPrompts } = layout;
+  const { assistantName, regionsById, shownRegionsById, previewPinnedSavedPrompts } = layout;
   const { navArrangement } = sidebar;
   const { canWritePlacements } = status;
 
@@ -142,7 +142,7 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
       assistantName={assistantName}
       formFactor={formFactor}
       scene={scene}
-      regionsById={regionsById}
+      regionsById={shownRegionsById}
       navArrangement={navArrangement}
       activeRegionId={activeRegionId}
       focusedItemId={focusedItemId}

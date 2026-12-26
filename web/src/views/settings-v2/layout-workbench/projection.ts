@@ -7,7 +7,7 @@ import { COMPOSER_ACTIONS_REGION } from "../../chat/composer-actions-placements"
 import { COMPOSER_STATUS_BAR_REGION } from "../../chat/composer-status-bar-placements";
 import { MESSAGE_BACKGROUND_ACTIVITY } from "../../chat/message-process-blocks-placements";
 import { NAV_CONVERSATION_ROW_DIRECTION_BADGE, SIDEBAR_CONVERSATIONS_REGION } from "../../sidebar-placements";
-import { WORKBENCH_DOMAINS, WORKBENCH_REGIONS, type WorkbenchDomainId } from "../interface-layout-catalog";
+import { isAdvancedItem, isAdvancedRegion, WORKBENCH_DOMAINS, WORKBENCH_REGIONS, type WorkbenchDomainId } from "../interface-layout-catalog";
 import {
   COMPOSER_TRAILING_ACTIONS_REGION,
   resolveOverviewWorkbenchRegion,
@@ -93,11 +93,38 @@ export function visibleWorkbenchRegions(regions: readonly ResolvedWorkbenchRegio
   });
 }
 
+/** A region as the workbench shows it with advanced options off. Never compute a write from it: it is incomplete. */
+function withoutAdvanced(resolved: ResolvedWorkbenchRegion): ResolvedWorkbenchRegion {
+  if (isAdvancedRegion(resolved.region)) return { ...resolved, items: [], modified: false, leftOut: true };
+  const items = resolved.items.filter((entry) => !isAdvancedItem(entry.item));
+  if (items.length === resolved.items.length) return resolved;
+  return { ...resolved, items, modified: Boolean(resolved.areaModified) || items.some((entry) => entry.overridden) };
+}
+
+/** How many advanced settings are customized. The style, limit and order of a left-out region count as one: nothing else tells. */
+function countCustomizedAdvanced(regions: readonly ResolvedWorkbenchRegion[]): number {
+  return regions.reduce(
+    (sum, { region, items, areaModified }) =>
+      sum +
+      items.filter((entry) => entry.overridden && isAdvancedItem(entry.item)).length +
+      (areaModified && isAdvancedRegion(region) ? 1 : 0),
+    0,
+  );
+}
+
+const byRegionId = (regions: readonly ResolvedWorkbenchRegion[]): ReadonlyMap<string, ResolvedWorkbenchRegion> =>
+  new Map(regions.map((resolved) => [resolved.region.id, resolved]));
+
+/**
+ * `resolvedRegions` and `regionsById` are always complete: every write, plan and copy reads them. `visibleRegions` and
+ * `shownRegionsById` are what the canvas, panels, filters and counts show, without advanced controls while those are off.
+ */
 export function withNavigationPreferences(
   regions: readonly ResolvedWorkbenchRegion[],
   overviewPrefs: readonly OverviewEntry[],
   sidebarModified: boolean,
   localDirectionBadge?: boolean,
+  advancedOptions = true,
 ) {
   const resolvedRegions = regions.map((resolved): ResolvedWorkbenchRegion => {
     switch (resolved.region.id) {
@@ -118,23 +145,29 @@ export function withNavigationPreferences(
         return resolved;
     }
   });
-  const visibleRegions = visibleWorkbenchRegions(resolvedRegions);
-  const regionsById: ReadonlyMap<string, ResolvedWorkbenchRegion> = new Map(
-    resolvedRegions.map((resolved) => [resolved.region.id, resolved]),
-  );
+  const regionsById = byRegionId(resolvedRegions);
+  const searchableRegions = visibleWorkbenchRegions(resolvedRegions);
+  const shownRegions = advancedOptions ? resolvedRegions : resolvedRegions.map(withoutAdvanced);
+  const visibleRegions = advancedOptions
+    ? searchableRegions
+    : visibleWorkbenchRegions(shownRegions.filter((resolved) => !resolved.leftOut));
+  const shownRegionsById = advancedOptions ? regionsById : byRegionId(shownRegions);
   return {
     resolvedRegions,
-    visibleRegions,
     regionsById,
+    searchableRegions,
+    visibleRegions,
+    shownRegionsById,
+    customizedAdvancedCount: countCustomizedAdvanced(searchableRegions),
     overviewModified: regionsById.get("core/overview.cards-and-sections")?.modified ?? false,
     activeRegion: (regionId: string) => {
-      const target = regionsById.get(regionId);
+      const target = shownRegionsById.get(regionId);
       const isVisible = target && visibleRegions.some((r) => r.region.id === target.region.id);
       if (isVisible) {
         return target;
       }
       if (regionId === COMPOSER_STATUS_BAR_REGION || regionId === COMPOSER_TRAILING_ACTIONS_REGION) {
-        return regionsById.get(COMPOSER_ACTIONS_REGION) ?? visibleRegions[0] ?? resolvedRegions[0]!;
+        return shownRegionsById.get(COMPOSER_ACTIONS_REGION) ?? visibleRegions[0] ?? resolvedRegions[0]!;
       }
       return visibleRegions[0] ?? resolvedRegions[0]!;
     },
