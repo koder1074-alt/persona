@@ -88,7 +88,26 @@ export function isExprCall(v: unknown): v is ExprObject {
 }
 
 function utf8Bytes(s: string): number {
-  return new TextEncoder().encode(s).length;
+  let bytes = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < s.length) {
+      const low = s.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
 
 function runeLength(s: string): number {
@@ -252,6 +271,91 @@ function finiteOrNull(n: number): number | null {
   return Number.isFinite(n) ? (Object.is(n, -0) ? 0 : n) : null;
 }
 
+function normalizeValue(v: unknown): unknown {
+  if (v === undefined) return null;
+  return typeof v === "number" ? finiteOrNull(v) : v;
+}
+
+function formatFixedNumber(value: number, digits: number): string {
+  const fixed = value.toFixed(digits);
+  return fixed === "-0" || /^-0\.0+$/.test(fixed) ? fixed.slice(1) : fixed;
+}
+
+function matchFmtPlaceholder(tpl: string, start: number, argCount: number): { index: number; end: number } | null {
+  let j = start + 1;
+  if (j >= tpl.length) return null;
+  const first = tpl.charCodeAt(j);
+  if (first < 0x30 || first > 0x39) return null;
+  if (first === 0x30 && j + 1 < tpl.length) {
+    const next = tpl.charCodeAt(j + 1);
+    if (next >= 0x30 && next <= 0x39) return null;
+  }
+  let n = 0;
+  while (j < tpl.length) {
+    const code = tpl.charCodeAt(j);
+    if (code < 0x30 || code > 0x39) break;
+    n = n * 10 + (code - 0x30);
+    if (n >= argCount) return null;
+    j += 1;
+  }
+  if (j >= tpl.length || tpl.charCodeAt(j) !== 0x7d) return null;
+  return { index: n, end: j + 1 };
+}
+
+function evalFmt(tpl: string, rawArgs: unknown[], maxBytes: number, state: EvalState): string | null {
+  if (rawArgs.length === 0) {
+    if (utf8Bytes(tpl) > maxBytes) {
+      state.error = `expr: formatted string exceeds ${maxBytes} bytes`;
+      return null;
+    }
+    return tpl;
+  }
+  const args = rawArgs.map(exprString);
+  const argBytes = args.map(utf8Bytes);
+  const parts: string[] = [];
+  let outBytes = 0;
+  let litStart = 0;
+  let i = 0;
+  while (i < tpl.length) {
+    if (tpl.charCodeAt(i) === 0x7b) {
+      const matched = matchFmtPlaceholder(tpl, i, args.length);
+      if (matched !== null) {
+        if (i > litStart) {
+          const lit = tpl.slice(litStart, i);
+          const lb = utf8Bytes(lit);
+          if (lb > maxBytes - outBytes) {
+            state.error = `expr: formatted string exceeds ${maxBytes} bytes`;
+            return null;
+          }
+          parts.push(lit);
+          outBytes += lb;
+        }
+        const ab = argBytes[matched.index];
+        if (ab > maxBytes - outBytes) {
+          state.error = `expr: formatted string exceeds ${maxBytes} bytes`;
+          return null;
+        }
+        parts.push(args[matched.index]);
+        outBytes += ab;
+        i = matched.end;
+        litStart = i;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  if (litStart < tpl.length) {
+    const lit = tpl.slice(litStart);
+    const lb = utf8Bytes(lit);
+    if (lb > maxBytes - outBytes) {
+      state.error = `expr: formatted string exceeds ${maxBytes} bytes`;
+      return null;
+    }
+    parts.push(lit);
+  }
+  return parts.join("");
+}
+
 function toNumber(v: unknown): number | null {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   return null;
@@ -268,6 +372,7 @@ function truthy(v: unknown): boolean {
 }
 
 function exprEqual(a: unknown, b: unknown, depth = 0): boolean {
+  if (a == null || b == null) return a == null && b == null;
   if (a === b) return true;
   const na = toNumber(a);
   const nb = toNumber(b);
@@ -514,16 +619,23 @@ function evalCall(
     }
     case "fmt": {
       if (vals.length === 0) return "";
-      const tpl = exprString(vals[0]);
-      if (vals.length === 1) return tpl;
-      const replacements = vals.slice(1).map(exprString);
-      return tpl.replace(/\{(0|[1-9]\d*)\}/g, (match, rawIdx: string) => {
-        const idx = Number(rawIdx);
-        return idx < replacements.length ? replacements[idx] : match;
-      });
+      return evalFmt(exprString(vals[0]), vals.slice(1), DATA_MODEL_BYTES_MOST, state);
     }
-    case "concat":
-      return vals.map(exprString).join("");
+    case "concat": {
+      const parts: string[] = [];
+      let outBytes = 0;
+      for (const v of vals) {
+        const s = exprString(v);
+        const sb = utf8Bytes(s);
+        if (sb > DATA_MODEL_BYTES_MOST - outBytes) {
+          state.error = `expr: concatenated string exceeds ${DATA_MODEL_BYTES_MOST} bytes`;
+          return null;
+        }
+        parts.push(s);
+        outBytes += sb;
+      }
+      return parts.join("");
+    }
     case "fixed": {
       if (vals.length < 1) return "";
       const n = toNumber(vals[0]);
@@ -533,7 +645,7 @@ function evalCall(
         const d = toNumber(vals[1]);
         if (d !== null) digits = Math.max(0, Math.min(10, Math.trunc(d)));
       }
-      return n.toFixed(digits);
+      return formatFixedNumber(n, digits);
     }
     case "percent": {
       if (vals.length < 1) return "";
@@ -546,11 +658,11 @@ function evalCall(
         const d = toNumber(vals[1]);
         if (d !== null) digits = Math.max(0, Math.min(10, Math.trunc(d)));
       }
-      return `${scaled.toFixed(digits)}%`;
+      return `${formatFixedNumber(scaled, digits)}%`;
     }
     case "get": {
       let cur: unknown = model;
-      if (vals.length === 1 && vals[0] === "$item") return item;
+      if (vals.length === 1 && vals[0] === "$item") return normalizeValue(item);
       let start = 0;
       if (vals.length > 0 && vals[0] === "$item") {
         cur = item;
@@ -573,7 +685,7 @@ function evalCall(
           return null;
         }
       }
-      return typeof cur === "number" ? finiteOrNull(cur) : cur;
+      return normalizeValue(cur);
     }
     case "len": {
       if (vals.length < 1) return 0;
@@ -588,7 +700,7 @@ function evalCall(
       const idxNum = toNumber(vals[1]);
       if (idxNum === null) return null;
       const idx = Math.trunc(idxNum);
-      if (Array.isArray(vals[0]) && idx >= 0 && idx < vals[0].length) return vals[0][idx];
+      if (Array.isArray(vals[0]) && idx >= 0 && idx < vals[0].length) return normalizeValue(vals[0][idx]);
       return null;
     }
     case "lookup": {
@@ -597,10 +709,9 @@ function evalCall(
       if (isForbiddenProtoKey(key)) return null;
       if (isPlainObject(vals[1])) {
         if (hasOwn(vals[1], key)) {
-          const val = vals[1][key];
-          return typeof val === "number" ? finiteOrNull(val) : val;
+          return normalizeValue(vals[1][key]);
         }
-        return vals.length >= 3 ? vals[2] : null;
+        return vals.length >= 3 ? normalizeValue(vals[2]) : null;
       }
       return null;
     }
