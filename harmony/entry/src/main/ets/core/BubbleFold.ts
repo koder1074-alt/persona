@@ -15,9 +15,14 @@ export interface BubbleFoldDecision {
   readonly foldedText: string;
 }
 
+function sanitizeFontScale(fontScale: number): number {
+  return Number.isFinite(fontScale) && fontScale > 0 ? fontScale : 1;
+}
+
 export function bubbleFoldSpec(fontScale: number): BubbleFoldSpec {
+  const safeScale = sanitizeFontScale(fontScale);
   // Large accessibility scales (>= 1.35x) fold earlier so 10 lines never exceed screen height.
-  if (fontScale >= 1.35) {
+  if (safeScale >= 1.35) {
     return { limit: 9, shown: 5 };
   }
   return { limit: 14, shown: 10 };
@@ -33,25 +38,37 @@ export function charEmWidth(codePoint: number): number {
  */
 export function evaluateBubbleFold(text: string, bubbleWidthVp: number, fontScale: number): BubbleFoldDecision {
   const raw = text || '';
-  if (raw.length < 120 && !raw.includes('\n')) {
+  if (raw.length === 0) {
     return { foldable: false, estimatedLines: 1, foldedText: raw };
   }
-  const spec = bubbleFoldSpec(fontScale);
-  const effectiveFontVp = 17 * Math.max(1, Math.min(fontScale, 2.2));
-  const innerWidth = Math.max(140, (bubbleWidthVp > 0 ? bubbleWidthVp : 260) - 28);
+  const safeScale = sanitizeFontScale(fontScale);
+  const spec = bubbleFoldSpec(safeScale);
+  const effectiveFontVp = 17 * Math.max(1, Math.min(safeScale, 2.2));
+  const safeWidth = Number.isFinite(bubbleWidthVp) && bubbleWidthVp > 0 ? bubbleWidthVp : 260;
+  const innerWidth = Math.max(140, safeWidth - 28);
   const emsPerLine = Math.max(8, innerWidth / effectiveFontVp);
 
   let lines = 1;
   let lineEms = 0;
   let cutIndex = -1;
 
-  for (let i = 0; i < raw.length; i++) {
-    const code = raw.charCodeAt(i);
-    if (code === 10) {
+  for (let i = 0; i < raw.length; ) {
+    const codePoint = raw.codePointAt(i) ?? 0;
+    const step = codePoint > 0xffff ? 2 : 1;
+    if (codePoint === 13) {
+      lines++;
+      lineEms = 0;
+      if (cutIndex < 0 && lines > spec.shown) {
+        cutIndex = i;
+      }
+      i += (i + 1 < raw.length && raw.charCodeAt(i + 1) === 10) ? 2 : 1;
+      continue;
+    }
+    if (codePoint === 10) {
       lines++;
       lineEms = 0;
     } else {
-      const w = charEmWidth(code);
+      const w = charEmWidth(codePoint);
       if (lineEms > 0 && lineEms + w > emsPerLine) {
         lines++;
         lineEms = w;
@@ -62,23 +79,28 @@ export function evaluateBubbleFold(text: string, bubbleWidthVp: number, fontScal
     if (cutIndex < 0 && lines > spec.shown) {
       cutIndex = i;
     }
+    i += step;
   }
 
   if (lines <= spec.limit || cutIndex <= 0) {
     return { foldable: false, estimatedLines: lines, foldedText: raw };
   }
 
-  // Trim back to a clean whitespace boundary when possible (up to 24 chars back).
+  // Trim back to a clean whitespace boundary when possible (up to 24 code units back).
+  // ASCII whitespace is BMP, so cutting before it never splits a UTF-16 surrogate pair.
   let safeCut = cutIndex;
+  let foundWhitespace = false;
   for (let back = 0; back < 24 && safeCut > 0; back++) {
     const ch = raw.charCodeAt(safeCut - 1);
-    if (ch === 32 || ch === 10 || ch === 9) {
+    if (ch === 32 || ch === 10 || ch === 13 || ch === 9) {
       safeCut--;
+      foundWhitespace = true;
       break;
     }
     safeCut--;
   }
-  const prefix = (safeCut > cutIndex - 24 ? raw.slice(0, safeCut) : raw.slice(0, cutIndex)).trimEnd();
+  const trimmed = foundWhitespace ? raw.slice(0, safeCut).trimEnd() : '';
+  const prefix = trimmed.length > 0 ? trimmed : raw.slice(0, cutIndex).trimEnd();
   return {
     foldable: true,
     estimatedLines: lines,
