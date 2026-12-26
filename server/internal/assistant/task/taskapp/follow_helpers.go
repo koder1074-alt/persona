@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/softfail"
@@ -612,4 +613,14 @@ func RoutedSuccessorBody(text string, started proto.Session) map[string]string {
 		body["machine_id"], body["session_id"] = started.MachineID, started.SessionID
 	}
 	return body
+}
+
+// EmitSoftFailNotice hands write the feed id of res's notice when res asks for one and the task came from a chat.
+// The notice goes to that chat, which has no row of the Agent's turn: write gets a context without the turn anchor
+// its caller's context may carry for the turn's receipt, or a client holds the notice for a row that never arrives
+// and then leaves it under the newest message (#42620).
+func EmitSoftFailNotice(ctx context.Context, res softfail.Result, todoID, origin string, write func(ctx context.Context, feedID string)) {
+	if res.EmitNotice() && origin != "" {
+		write(feedwindow.WithoutTurnAnchor(ctx), res.NoticeFeedID(todoID))
+	}
 }

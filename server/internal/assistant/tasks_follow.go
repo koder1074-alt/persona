@@ -1196,9 +1196,9 @@ func (s *Service) observeTaskSoftFail(ctx context.Context, t Todo, sess proto.Se
 	}
 	leader := s.supervisionRoleOf(ctx, sess.SessionID).IsLeader() || s.isLeader(ctx, sess.SessionID) || s.isLeaderSession(sess.MachineID, sess.SessionID)
 	res := taskapp.ObserveTaskSoftFail(s.softFailTracker(), sess, s.isMain(ctx, sess.SessionID), leader, ro, items, isErr, skipZero, t.ReopenedAt)
-	if res.EmitNotice() && t.Origin != "" {
-		_, _ = s.appendFeedOnce(ctx, res.NoticeFeedID(t.ID), t.Origin, feedNotice, t.ID, noticeBody{Text: res.NoticeText(s.lang(ctx), t.Title)})
-	}
+	taskapp.EmitSoftFailNotice(ctx, res, t.ID, t.Origin, func(ctx context.Context, id string) {
+		_, _ = s.appendFeedOnce(ctx, id, t.Origin, feedNotice, t.ID, noticeBody{Text: res.NoticeText(s.lang(ctx), t.Title)})
+	})
 	return res
 }
 

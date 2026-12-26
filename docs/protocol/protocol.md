@@ -8469,7 +8469,9 @@ duplicates, pagination and reconnect converge on one server-assigned sequence an
 `after_item_id` anchors a card to the turn or item that caused it; a card anchored to the turn's user item renders
 after the assistant reply of that turn and before the next user item (`U7-CAUSAL-PRECEDENCE`). Cards whose anchor is
 not in the loaded transcript window stay held until the page that contains it arrives (`U7-ANCHOR-RESOLUTION`);
-unanchored or legacy cards use the deterministic settled fallback (`U7-SETTLED-LIVENESS`).
+unanchored or legacy cards use the deterministic settled fallback (`U7-SETTLED-LIVENESS`). A card the hub writes to
+another conversation than the one its turn ran in, such as a task's "paused automatic retries" notice in the chat the
+task came from, carries no `turn_id` or `after_item_id`: that conversation has no row of the turn to wait for.
 
 #### Clear floor and branch rewind for the feed
 
