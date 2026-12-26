@@ -265,17 +265,16 @@ func ParseUserStatusJSON(payload []byte) (userStatus, bool) {
 	return userStatus{Email: email, Name: name, Plan: plan}, true
 }
 
-// httpPort extracts the native HTTP port from an agy native.log blob, returning 0 when absent or invalid.
+// httpPort extracts the latest valid native HTTP port from an agy native.log blob, returning 0 when absent or invalid.
 func httpPort(log []byte) int {
-	m := portRE.FindSubmatch(log)
-	if m == nil {
-		return 0
+	matches := portRE.FindAllSubmatch(log, -1)
+	for i := len(matches) - 1; i >= 0; i-- {
+		port, err := strconv.Atoi(string(matches[i][1]))
+		if err == nil && port > 0 && port <= 65535 {
+			return port
+		}
 	}
-	port, err := strconv.Atoi(string(m[1]))
-	if err != nil || port <= 0 || port > 65535 {
-		return 0
-	}
-	return port
+	return 0
 }
 
 // clampPercent maps a parsed percentage onto [0,100]; NaN and negative values become zero.

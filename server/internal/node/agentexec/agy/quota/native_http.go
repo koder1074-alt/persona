@@ -2,6 +2,7 @@ package quota
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -87,6 +88,11 @@ func ProbeACP(out *json.Encoder, lines *bufio.Scanner) bool {
 	return acpCall(out, lines, 1, "initialize", init) && acpCall(out, lines, 2, "session/list", acpParams{})
 }
 
+func isNonNullJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
 // Skip shell startup output and unrelated notifications until the matching reply.
 func acpCall(out *json.Encoder, lines *bufio.Scanner, id int, method string, params acpParams) bool {
 	request := struct {
@@ -100,12 +106,12 @@ func acpCall(out *json.Encoder, lines *bufio.Scanner, id int, method string, par
 	}
 	for lines.Scan() {
 		var reply struct {
-			ID     int             `json:"id"`
+			ID     *int            `json:"id"`
 			Result json.RawMessage `json:"result"`
 			Error  json.RawMessage `json:"error"`
 		}
-		if json.Unmarshal(lines.Bytes(), &reply) == nil && reply.ID == id && (reply.Result != nil || reply.Error != nil) {
-			if reply.Result == nil || reply.Error != nil {
+		if json.Unmarshal(lines.Bytes(), &reply) == nil && reply.ID != nil && *reply.ID == id && (len(reply.Result) > 0 || len(reply.Error) > 0) {
+			if !isNonNullJSON(reply.Result) || isNonNullJSON(reply.Error) {
 				return false
 			}
 			if method == "initialize" {

@@ -27,6 +27,54 @@ func TestAgyUsageACPRequiresVersionOne(t *testing.T) {
 	}
 }
 
+func TestProbeACPJSONRPCNullErrorAndResult(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		{
+			name: "explicit null error on initialize and session/list",
+			input: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1},\"error\":null}\n" +
+				"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessions\":[]},\"error\":null}\n",
+			want: true,
+		},
+		{
+			name: "padded null error",
+			input: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1},\"error\": null }\n" +
+				"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{},\"error\": null }\n",
+			want: true,
+		},
+		{
+			name: "null result on session/list rejected",
+			input: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}\n" +
+				"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}\n",
+			want: false,
+		},
+		{
+			name: "non-null error with valid result rejected",
+			input: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1},\"error\":{\"code\":-32603}}\n" +
+				"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessions\":[]}}\n",
+			want: false,
+		},
+		{
+			name: "null result with error on session/list rejected",
+			input: "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}\n" +
+				"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null,\"error\":{\"code\":-32601}}\n",
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests strings.Builder
+			got := ProbeACP(json.NewEncoder(&requests), bufio.NewScanner(strings.NewReader(tc.input)))
+			if got != tc.want {
+				t.Fatalf("ProbeACP = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestNewCSRFTokenAndWithServerTokenEnv(t *testing.T) {
 	tok1, err := NewCSRFToken()
 	if err != nil || len(tok1) != 64 {

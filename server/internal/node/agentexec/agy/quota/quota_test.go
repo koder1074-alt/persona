@@ -49,4 +49,14 @@ func TestCandidates(t *testing.T) {
 	if got := usageObjects("  \n"); len(got) != 0 {
 		t.Fatalf("empty: %q", got)
 	}
+	// Indented multi-line JSON preceded by shell startup output is decoded.
+	indented := "  {\n    \"status\": \"SUCCESS\",\n    \"command\": {\n      \"name\": \"usage\",\n      \"data\": {\"buckets\": []}\n    }\n  }"
+	if got := usageObjects("welcome to zsh\n" + indented + "\ngoodbye\n"); len(got) != 1 {
+		t.Fatalf("indented multi-line: %q", got)
+	}
+	// Multi-line JSON whose opening line ends with '}' (not itself complete JSON) is still decoded.
+	braceEndOpen := "{\"meta\": {}\n  ,\"status\": \"SUCCESS\",\n  \"command\": {\"name\": \"usage\", \"data\": {\"buckets\": []}}\n}"
+	if got := usageObjects("welcome to zsh\n" + braceEndOpen + "\n"); len(got) != 1 {
+		t.Fatalf("brace-ending first line: %q", got)
+	}
 }

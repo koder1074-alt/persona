@@ -37,10 +37,11 @@ func candidates(out []byte) func(func([]byte) bool) {
 			off += len(l) + 1
 		}
 		for i := len(lines) - 1; i >= 0; i-- {
-			if !bytes.HasPrefix(lines[i], []byte("{")) || bytes.HasSuffix(bytes.TrimSpace(lines[i]), []byte("}")) {
+			trimmed := bytes.TrimSpace(lines[i])
+			if !bytes.HasPrefix(trimmed, []byte("{")) || json.Valid(trimmed) {
 				continue
 			}
-			start := lineStarts[i]
+			start := lineStarts[i] + bytes.IndexByte(lines[i], '{')
 			var obj json.RawMessage
 			dec := json.NewDecoder(bytes.NewReader(out[start:]))
 			if dec.Decode(&obj) != nil {
