@@ -150,6 +150,15 @@ func saveAndRestoreNodeLauncherState(t *testing.T) {
 	})
 }
 
+// emptyLauncherCache starts the test with no launcher list read yet; the cache comes back after it.
+func emptyLauncherCache(t *testing.T) {
+	t.Helper()
+	saveAndRestoreNodeLauncherState(t)
+	launcherCache.Lock()
+	launcherCache.at, launcherCache.list = time.Time{}, nil
+	launcherCache.Unlock()
+}
+
 func confirmedMissingFlag(err error) bool {
 	var re *rpc.Error
 	if !errors.As(err, &re) || re.Code != codeNotFound || len(re.Data) == 0 {

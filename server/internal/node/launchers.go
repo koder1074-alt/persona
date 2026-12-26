@@ -322,8 +322,7 @@ func launcherShellOutput(ctx context.Context, script string, env ...string) ([]b
 	cmd := loginShell(ctx, script)
 	cmd.Env = append(cmd.Environ(), env...)
 	// A shell's children can hold stdout open after it dies. Bound the group and the pipe wait (#10952).
-	killGroupOnCancel(cmd)
-	return cmd.Output()
+	return oneShot(cmd).Output()
 }
 
 // lastLaunchers answers a failed read of the login shell (launchers): the last list, kept for launcherRetry so the

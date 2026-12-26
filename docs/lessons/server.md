@@ -3575,6 +3575,11 @@ computer every 2 s): the manager allocated 555 MB and used about 2.1 s of CPU a 
 - Watch the context for as long as `Wait` runs and stop the group at the deadline, sharing one "stopped" flag with `Cancel` so the group gets one SIGTERM (`runSecretCommand`). Classify the result by that flag, not the exit status: the shell exited 0.
 - A command that never started because the time was used up gets no result. A timed-out result for it reads as a command that ran and was stopped, and makes the Agent check the computer for one that never ran.
 - The same hole sat in the node's launcher scan (`launchers.go`, #10952): a `~/.zshrc` that left a job running in the background (or the script's children when the 20 s cap killed only the shell) kept `Output()` waiting, under the lock every launcher read takes. Each `GET /machines/{mid}/launchers` then ran into the hub's 30 s and nothing was cached. A login-shell read whose output matters takes `killGroupOnCancel`; `time zsh -ic true | cat` against `time zsh -ic true` shows such an rc file.
+- A shell that returns normally can leave a process too (#42682): Powerlevel10k's gitstatus, started from a cached
+  `~/.zshrc` prompt, keeps a `zsh` in the shell's own group waiting on a pipe nobody opens, one per probe. Killing the
+  group on a timeout never reached it. Run a read-only one-shot command through `osproc.OneShot`, which gives it a
+  session of its own first and then sweeps that group; sweeping a command that shares the node's group would end the
+  node. A launcher that runs a model is left out: it may have started a proxy other sessions share.
 
 ## An id the node makes up for a message ends up on its line (2026-11-12, #5225)
 

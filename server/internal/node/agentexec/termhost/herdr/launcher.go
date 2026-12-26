@@ -75,7 +75,7 @@ var ErrBusy = errors.New("herdr did not answer within its probe timeout (busy or
 // through the login shell when PATH lookup misses.
 type BinaryDeps interface {
 	// LoginShellCommand builds the login-shell probe command for Binary.
-	LoginShellCommand(ctx context.Context, script string) *exec.Cmd
+	LoginShellCommand(ctx context.Context, script string) osproc.OneShot
 	// LocalCommandPath returns the shell snippet that resolves a command path.
 	LocalCommandPath(command string) string
 }

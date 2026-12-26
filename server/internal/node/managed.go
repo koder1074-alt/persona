@@ -1194,7 +1194,7 @@ func (n *Node) launcherDefinition(ctx context.Context, name string) (string, err
 	if runtime.GOOS == "windows" {
 		script = "(Get-Command -Name " + powerShellQuote(name) + " -ErrorAction Stop).Definition"
 	}
-	out, err := loginShell(ctx, script).Output()
+	out, err := oneShot(loginShell(ctx, script)).Output()
 	if err != nil && len(out) == 0 {
 		return "", fmt.Errorf("no launcher %s on this machine", name)
 	}

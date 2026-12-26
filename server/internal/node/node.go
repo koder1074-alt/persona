@@ -4820,9 +4820,7 @@ func claudeVersion(ctx context.Context) string {
 
 func claudeProbe(ctx context.Context) (version string, missing bool) {
 	return nodekit.ClaudeProbe(ctx, func(c context.Context) ([]byte, error) {
-		cmd := loginShell(c, localClaudeVersionCommand())
-		killGroupOnCancel(cmd) // and does not wait on for a child that keeps the output open
-		return cmd.Output()
+		return oneShot(loginShell(c, localClaudeVersionCommand())).Output()
 	}, claude.ProbeResult)
 }
 

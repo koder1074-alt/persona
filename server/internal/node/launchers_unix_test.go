@@ -6,31 +6,90 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// A startup file can leave a worker running in the shell's own process group (Powerlevel10k's gitstatus does, #42682).
+// Every read-only one-shot command starts in a session of its own, never the node's, and leaves nobody in it.
+func TestReadOnlyCommandsLeaveNothingRunning(t *testing.T) {
+	home := zshHome(t)
+	emptyLauncherCache(t)
+	n, _, _ := herdrNode(t)
+	started, bin := filepath.Join(home, "started"), t.TempDir()
+	leave := "sleep 300 >/dev/null 2>&1 &\necho $! $(cut -d' ' -f5,6 /proc/$$/stat 2>/dev/null || ps -o pgid= -o sess= -p $$) >> " + shellQuote(started) + "\n"
+	writeFile(t, filepath.Join(home, ".zshrc"), leave+"mine() { claude; }\n")
+	if err := os.WriteFile(filepath.Join(bin, "cursor-agent"), []byte("#!/bin/sh\n"+leave), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	t.Setenv("CURSOR_API_KEY", "")
+	ownSession, _ := unix.Getsid(0)
+	for name, run := range map[string]func(context.Context){
+		// These six had no session of their own.
+		"claude config dir":   func(ctx context.Context) { shellClaudeConfigDir(ctx) },
+		"switch config dir":   func(ctx context.Context) { loginShellConfigDir(ctx) },
+		"launcher definition": func(ctx context.Context) { _, _ = n.launcherDefinition(ctx, "mine") },
+		"start check":         func(ctx context.Context) { _, _ = n.workSessionOptions(ctx, "claude", "", "", false, false) },
+		"lark login PATH":     func(ctx context.Context) { larkShellOutput(ctx, "true") },
+		"herdr path":          func(ctx context.Context) { herdr.Binary(ctx, "no-such-herdr", herdrBinaryDeps{}) },
+		"shell environment":   func(ctx context.Context) { _, _ = shellEnvProbe(ctx) },
+		"launcher probe":      func(ctx context.Context) { _, _ = n.launcherProbe(ctx, "mine") },
+		"codex run probe":     func(ctx context.Context) { _, _ = n.codexRunProbe(ctx, "codex") },
+		"codex path":          func(ctx context.Context) { n.codexStartCLI(ctx, []string{"codex"}, nil, nil, home) },
+		"launcher list":       func(ctx context.Context) { _, _ = scanLaunchers(ctx) },
+		"claude sign-in":      func(ctx context.Context) { _, _ = n.claudeAuthStatusRun(ctx, "claude", "claude", "", false) },
+		"codex sign-in":       func(ctx context.Context) { codexLoginStatusDetail(ctx, proto.OwnServiceState{}) },
+		"cursor sign-in":      func(ctx context.Context) { n.cursorNativeNotLoggedIn(ctx) },
+		"claude version":      func(ctx context.Context) { claudeProbe(ctx) },
+		"shell proxy":         func(ctx context.Context) { readShellProxy(ctx) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			_ = os.Remove(started)
+			run(t.Context())
+			b, _ := os.ReadFile(started)
+			for line := range strings.SplitSeq(strings.TrimSpace(string(b)), "\n") {
+				var worker, group, session int
+				if _, err := fmt.Sscan(line, &worker, &group, &session); err != nil {
+					t.Fatalf("started %q: %v", b, err)
+				}
+				if group == syscall.Getpgrp() || (runtime.GOOS == "linux" && session == ownSession) {
+					t.Errorf("ran in the node's own group %d, session %d", group, session)
+				}
+				if osproc.Alive(worker) {
+					_ = osproc.Kill(worker)
+					t.Errorf("left process %d of group %d running", worker, group)
+				}
+			}
+		})
+	}
+}
 
 // A ~/.zshrc that leaves something running in the background, holding the shell's output open (#10952): the launcher
 // list comes back once the shell is done, not when that child is (the hub gives up on the computer after 30 s, and
 // every ask after it waited behind this one), and it is cached for the next ask within the minute.
 func TestLaunchersDoNotWaitForWhatTheRcFileLeavesRunning(t *testing.T) {
-	saveAndRestoreNodeLauncherState(t)
+	emptyLauncherCache(t)
 	home := zshHome(t)
 	pidFile := filepath.Join(home, "pid")
 	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("sleep 300 &\necho $! > "+pidFile+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	killPidFileAtCleanup(t, pidFile)
-
-	launcherCache.Lock()
-	launcherCache.at, launcherCache.list = time.Time{}, nil
-	launcherCache.Unlock()
 
 	type answer struct {
 		list []proto.Launcher
@@ -97,15 +156,12 @@ func isolatedZshHome(t *testing.T, extraBins ...string) (home, rc string) {
 }
 
 func TestLaunchersRefreshReplacesTheCachedList(t *testing.T) {
-	saveAndRestoreNodeLauncherState(t)
+	emptyLauncherCache(t)
 	_, rc := isolatedZshHome(t)
 	if err := os.WriteFile(rc, []byte("alias custom-a='claude'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	launcherCache.Lock()
-	launcherCache.at, launcherCache.list = time.Time{}, nil
-	launcherCache.Unlock()
 	n := &Node{}
 	first, err := n.launchers(context.Background())
 	if err != nil || byName(first)["custom-a"].Name != "custom-a" {
@@ -129,14 +185,11 @@ func TestLaunchersRefreshReplacesTheCachedList(t *testing.T) {
 }
 
 func TestLaunchersQueuedRefreshUsesDiscoveryCompletedWhileWaiting(t *testing.T) {
-	saveAndRestoreNodeLauncherState(t)
+	emptyLauncherCache(t)
 	home, rc := isolatedZshHome(t, "sleep")
 	if err := os.WriteFile(rc, []byte("alias custom-a='claude'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	launcherCache.Lock()
-	launcherCache.at, launcherCache.list = time.Time{}, nil
-	launcherCache.Unlock()
 
 	n, _ := testNode(t)
 	if _, err := n.launchers(context.Background()); err != nil {
@@ -268,7 +321,7 @@ func TestLaunchersRejectUnframedDiscovery(t *testing.T) {
 }
 
 func TestLaunchersCanceledQueuedRefreshDoesNotStartAnotherShell(t *testing.T) {
-	saveAndRestoreNodeLauncherState(t)
+	emptyLauncherCache(t)
 	home, rcPath := isolatedZshHome(t, "sleep")
 	started, release := filepath.Join(home, "discovery-started"), filepath.Join(home, "discovery-release")
 	starts := filepath.Join(home, "discovery-starts")
@@ -277,9 +330,6 @@ func TestLaunchersCanceledQueuedRefreshDoesNotStartAnotherShell(t *testing.T) {
 	if err := os.WriteFile(rcPath, []byte(rc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	launcherCache.Lock()
-	launcherCache.at, launcherCache.list = time.Time{}, nil
-	launcherCache.Unlock()
 	t.Cleanup(func() { _ = os.WriteFile(release, []byte("release\n"), 0o600) })
 
 	n := &Node{}
@@ -336,16 +386,13 @@ func TestLaunchersCanceledQueuedRefreshDoesNotStartAnotherShell(t *testing.T) {
 }
 
 func TestLaunchersListShellDiscoveryErrorWithRuntimeOnlyWhenForced(t *testing.T) {
-	saveAndRestoreNodeLauncherState(t)
 	n, _ := runtimeNode(t)
 	dialRuntime(t, n, dshHello())
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("SHELL", "bash")
 	t.Setenv("PATH", home) // neither zsh nor bash can be found, so shell discovery fails immediately
-	launcherCache.Lock()
-	launcherCache.at, launcherCache.list = time.Time{}, nil
-	launcherCache.Unlock()
+	emptyLauncherCache(t)
 	for _, cacheOnly := range []bool{false, true} {
 		if _, err := nodeCall(t, n, "launchers.list", map[string]any{"refresh": true, "cache_only": cacheOnly}); err == nil {
 			t.Fatalf("cache_only=%v: forced shell discovery should report its failure", cacheOnly)
@@ -371,7 +418,7 @@ func TestLaunchersListShellDiscoveryErrorWithRuntimeOnlyWhenForced(t *testing.T)
 // of plain claude alone for a minute (#11580); with no list yet, the read is an error. Forced recovery reads are covered
 // separately above and must return the error even when an older list exists.
 func TestLaunchersKeepTheLastListWhenTheShellEndsBeforeListing(t *testing.T) {
-	saveAndRestoreNodeLauncherState(t)
+	emptyLauncherCache(t)
 	home := zshHome(t)
 	rc := filepath.Join(home, ".zshrc")
 	write := func(defs string) {
@@ -381,9 +428,6 @@ func TestLaunchersKeepTheLastListWhenTheShellEndsBeforeListing(t *testing.T) {
 		}
 	}
 
-	launcherCache.Lock()
-	launcherCache.at, launcherCache.list = time.Time{}, nil
-	launcherCache.Unlock()
 	expire := func() {
 		launcherCache.Lock()
 		launcherCache.at = time.Time{}
