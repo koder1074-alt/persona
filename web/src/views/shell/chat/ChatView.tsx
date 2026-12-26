@@ -7070,7 +7070,7 @@ export const Header = memo(function Header({
       checked: s.session_id === session?.session_id,
       onSelect: () => navigate({ name: "session", mid: s.machine_id, sid: s.session_id }),
     }));
-  const { items: assistantItems, dialogs: assistantDialogs, newSegment } = useAssistantMenu(assistant && !session?.unlisted ? session : undefined);
+  const { items: assistantItems, dialogs: assistantDialogs, newSegment } = useAssistantMenu(assistant && !session?.unlisted ? session : undefined, undefined, direction);
   useImperativeHandle(freshAction, () => newSegment, [newSegment]);
   const assistantKnowledgeItem = assistantItems.find((item) => item.key === "kb");
   const assistantArchiveItem = assistantItems.find((item) => item.key === "archive");

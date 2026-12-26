@@ -2,9 +2,13 @@
 // search found, the Agents on a project, a chat's Inbox items ("In Inbox", #15356), the timeline, a project's lessons from finished tasks, the profile, Moments,
 // related entries by kind, code directories, a chat's last 7 days (a row an Inbox item holds opens it) and the folder (docs/apple/ios.md "Information
 // architecture", knowledge base). "Tag" in the header.
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useId, type ReactNode, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, ApiError, credentialOwner, enc, errorText, getToken, isAbort, subscribeCredentialOwner } from "../../lib/api";
 import { MANAGER_HEADER, shownManager, useChosenManager, useKnownDefault } from "../../lib/manager-choice";
+import { useProjectWorkspace } from "../../lib/project-workspace";
+import { Tabs, TabPanel } from "../../ui/Tabs";
+import { DisclosureSection } from "../../ui/DisclosureSection";
+import { ProjectWorkspace, RenameProject, useProjectDesks } from "./ProjectWorkspace";
 import { ConfirmedFacts } from "./ConfirmedFacts";
 // A meeting's and an all-day recording's own sections come from the recording module through the `kb.detail` slot.
 import { ModuleKBDetail, useKBKindShown } from "../../core/ModuleKBDetail";
@@ -12,7 +16,7 @@ import type { ModuleKBDetailParts } from "../../core/module-host";
 import { Relationships } from "./Relationships";
 import { RecordingReadOnlyDetail } from "./RecordingReadOnlyDetail";
 import { TopicPoints } from "./TopicPoints";
-import { ProjectLessons, projectLessonsDeps } from "./ProjectLessons";
+import { ProjectLessons, ProjectLessonsView, projectLessonsDeps } from "./ProjectLessons";
 import { ago, sessionPreview, sessionTitle, shortPath, stateOf, tabLabel } from "../../lib/format";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import {
@@ -80,6 +84,7 @@ const MATCHES_SHOWN = 5;
 /** The side beside the list with no entry open: an empty bar of the list's height (#16462), so the line under the list's
  *  bar runs across the page as on Inbox and To-dos, and what to do here under it. Only shown beside the list. */
 export function EmptyDetail() {
+  const trial = useProjectWorkspace();
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div data-testid="kb-empty-detail-bar" aria-hidden className="h-14 shrink-0 border-b border-line" />
@@ -88,7 +93,7 @@ export function EmptyDetail() {
           <Icon name="book" size={20} />
         </span>
         <p className="text-[14px] font-medium text-ink">{t("knowledge-kbdetail.empty_title")}</p>
-        <p className="mt-1 max-w-[320px] text-[12.5px] leading-relaxed text-ink-3">{t("knowledge-kbdetail.empty_body")}</p>
+        <p className="mt-1 max-w-[320px] text-[12.5px] leading-relaxed text-ink-3">{trial ? t("knowledge-kbdetail.empty_pilot") : t("knowledge-kbdetail.empty_body")}</p>
       </div>
     </div>
   );
@@ -121,11 +126,28 @@ export function EntryDetail(props: EntryDetailProps) {
 }
 
 function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack, onOpen, onSaved, owner, manager }: EntryDetailProps & { owner: string; manager: string }) {
+  const pilot = useProjectWorkspace() && kind === "projects";
+  const tabId = useId();
+  type Page = "overview" | "workspace" | "activity" | "related";
+  const [tab, setTab] = useState<Page>("overview");
+  // Keep editors mounted so a tab switch never discards an unsaved fact or relationship.
+  const panel = (id: Page, children: ReactNode) => pilot
+    ? <TabPanel idBase={tabId} id={id} hidden={tab !== id}><div className="flex flex-col gap-6">{children}</div></TabPanel>
+    : children;
   const [token] = useState(getToken);
   const current = useCallback(() => credentialOwner() === owner && shownManager() === manager, [owner, manager]);
   const auth = useMemo(() => ({ token, tokenOwner: owner, headers: { [MANAGER_HEADER]: manager } }), [token, owner, manager]);
   // A project's lessons from finished tasks (#12295): read by the section itself, drawn only when there are some.
-  const lessonsDeps = useMemo(() => projectLessonsDeps(id, auth), [id, auth]);
+  const lessonsDeps = useMemo(() => {
+    const deps = projectLessonsDeps(id, auth);
+    if (pilot) deps.renderView = (props) => props.list?.lessons.length ? (
+      <DisclosureSection header={t("knowledge-kbdetail.lessons")} lazy chevron="end"
+        headerClassName="flex w-full items-center justify-between py-2 text-sm font-medium text-ink-2 hover:text-ink">
+        <ProjectLessonsView {...props} />
+      </DisclosureSection>
+    ) : null;
+    return deps;
+  }, [id, auth, pilot]);
   const request = useRef(0);
   const [resp, setResp] = useState<KBDetailResponse | null>(null);
   const [error, setError] = useState("");
@@ -189,6 +211,7 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
   const failed = Boolean(resp ? reloadError : error);
   useEffect(() => (failed ? onHubEvent("hello", () => setRetry((x) => x + 1)) : undefined), [failed]);
   const d = resp?.detail;
+  const workspace = useProjectDesks(pilot && d ? id : "", auth, current);
 
   // Refresh projects, entries linking the deleted recording, or a reopened deleted recording once committed on the hub.
   useEffect(() => subscribeRecordingDeleteCommitted((event) => {
@@ -242,6 +265,11 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
   const into = typeof d?.meta?.merged_into === "string" ? d.meta.merged_into : "";
   const moments = d?.moments ?? [];
 
+  const participants = <>
+    {resp?.agents && resp.agents.length > 0 && <Agents agents={resp.agents} />}
+    {inbox.length > 0 && <ChatInbox items={inbox} manager={manager} />}
+  </>;
+
   // An entry the hub has no such entry for: the shared empty state and the way back, as a page or a personal Agent's
   // conversation that isn't there (NotFound, AgentsView), not the entry's page with its id, disabled buttons and a red
   // box (web usability audit item 42). The header names the list it would be in.
@@ -265,6 +293,7 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
     );
 
   // The page, with the parts a module adds for this kind (core/ModuleKBDetail.tsx): none for most kinds.
+  const startAgent = () => openNewAgent(agentPreset(kind, e, d, getState().machines.filter((m) => m.online).map((m) => m.id)));
   const page = (parts: ModuleKBDetailParts) => {
     // A topic's summary is its points as Markdown (for search and Persona): the page shows the points themselves. A
     // module that shows the summary itself (an all-day recording's recap) leaves it out too.
@@ -275,6 +304,10 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
           <IconButton icon="sidebar" label={t("knowledge-kbdetail.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
           <IconButton icon="chevronLeft" label={t("knowledge-kbdetail.back")} onClick={onBack} className="@3xl:hidden" />
           <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink-2">{kindTitle(kind)}</span>
+          {pilot && d && <RenameProject project={id} name={e.name} auth={auth} current={current} onSaved={onSaved} />}
+          {pilot && <Button tone="quiet" icon="plus" disabled={!d}
+            onClick={startAgent}
+            title={t("knowledge-kbdetail.new_agent_title")}>{t("knowledge-kbdetail.new_agent")}</Button>}
           <Button tone="secondary" onClick={() => setEditing(true)} disabled={!d}>
             <KBIcon name="tag" size={14} stroke={2.1} />
             {t("knowledge-kbdetail.tag")}
@@ -289,20 +322,28 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
                 <Tile entry={e} size={48} />
                 <div className="min-w-0 flex-1">
                   <h1 className="line-clamp-3 text-[20px] font-semibold leading-snug tracking-tight text-ink">{e.name}</h1>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  {!pilot && <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                     <Badges entry={e} status={status} asProject />
-                  </div>
+                  </div>}
                 </div>
               </div>
               {e.one_line && <p className="mt-3.5 text-[14px] leading-relaxed text-ink">{e.one_line}</p>}
-              {e.tags && e.tags.length > 0 && (
+              {!pilot && e.tags && e.tags.length > 0 && (
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   {e.tags.map((t) => (
                     <TonePill key={t}>#{t}</TonePill>
                   ))}
                 </div>
               )}
-              <div className="mt-4 flex flex-wrap gap-2">
+              {pilot ? <div className="mt-4">
+                <Tabs<Page> idBase={tabId} label={e.name} value={tab} onChange={setTab} items={[
+                  { id: "overview", label: t("knowledge-kbdetail.overview") },
+                  { id: "workspace", label: t("knowledge-kbdetail.workspace") },
+                  { id: "activity", label: t("knowledge-kbdetail.activity") },
+                  { id: "related", label: t("knowledge-kbdetail.related") },
+                ]} />
+                {parts.actions}
+              </div> : <div className="mt-4 flex flex-wrap gap-2">
                 <Button tone="accent" icon="spark" busy={asking} disabled={!d} onClick={ask} title={t("knowledge-kbdetail.ask_title")}>
                   {t("knowledge-kbdetail.ask")}
                 </Button>
@@ -312,7 +353,7 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
                     tone="secondary"
                     icon="plus"
                     disabled={!d}
-                    onClick={() => openNewAgent(agentPreset(kind, e, d, getState().machines.filter((m) => m.online).map((m) => m.id)))}
+                    onClick={startAgent}
                     title={t("knowledge-kbdetail.new_agent_title")}
                   >
                     {t("knowledge-kbdetail.new_agent")}
@@ -329,7 +370,7 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
                     {t("knowledge-kblist.delete")}
                   </Button>
                 )}
-              </div>
+              </div>}
             </div>
 
             {!d && !error && (
@@ -387,10 +428,10 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
                   />
                 )}
 
-                {resp?.agents && resp.agents.length > 0 && <Agents agents={resp.agents} />}
-
-                {inbox.length > 0 && <ChatInbox items={inbox} manager={manager} />}
-
+                {!pilot && participants}
+                {pilot && panel("workspace", <ProjectWorkspace workspace={workspace} current={current} expanded />)}
+                {panel("activity", <>
+                {pilot && !log.length && <p className="text-sm text-ink-2">{t("knowledge-kbdetail.no_activity")}</p>}
                 {log.length > 0 && (
                   <section>
                     <SectionTitle title={t("knowledge-kbdetail.timeline")} count={log.length} />
@@ -426,7 +467,15 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
                 )}
 
                 {d.kind === "projects" && <ProjectLessons key={id} deps={lessonsDeps} current={current} />}
-
+                </>)}
+                {panel("overview", <>
+                {pilot && <ProjectWorkspace workspace={workspace} current={current} expanded={false} />}
+                {pilot && prof && (
+                  <DisclosureSection header={t("knowledge-kbdetail.profile")} chevron="end" lazy
+                    headerClassName="flex w-full items-center justify-between py-2 text-sm font-medium text-ink">
+                    <Markdown text={prof} />
+                  </DisclosureSection>
+                )}
                 {isKind(kind) && <ConfirmedFacts
                   kind={kind}
                   id={id}
@@ -439,7 +488,7 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
 
                 {d.kind === "topics" && <TopicPoints detail={d} onOpen={onOpen} />}
 
-                {prof && (
+                {!pilot && prof && (
                   <section>
                     <SectionTitle title={t("knowledge-kbdetail.profile")} />
                     <Card>
@@ -450,6 +499,13 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
                   </section>
                 )}
 
+                </>)}
+                {panel("related", <>
+                {pilot && <div className="flex flex-wrap items-center gap-2">
+                  <Badges entry={e} status={status} asProject />
+                  {e.tags?.map((tag) => <TonePill key={tag}>#{tag}</TonePill>)}
+                </div>}
+                {pilot && participants}
                 {into && (
                   <section>
                     <Card>
@@ -568,6 +624,7 @@ function OwnedEntryDetail({ kind, id, query, reloadKey, onToggleSidebar, onBack,
                   </Card>
                   <p className="mt-1.5 px-1 text-[11.5px] leading-relaxed text-ink-3">{t("knowledge-kbdetail.directory_hint")}</p>
                 </section>
+                </>)}
               </div>
             )}
           </div>

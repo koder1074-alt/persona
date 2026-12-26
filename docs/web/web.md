@@ -3030,6 +3030,41 @@ chat opens Persona's menu with the floating bar's actions instead of the browser
 "Comments", "The menu over selected words"); Shift + right click keeps the browser's. Off, the browser's menu is back at
 once and nothing is lost.
 
+**Project workspace** (#42786, `web/src/lib/project-workspace.ts`, `web/src/views/knowledge/ProjectWorkspace.tsx`) is a
+Web-only, browser-local experiment under Settings › Labs › Knowledge, off by default. Its choice is stored in this
+browser under `persona.labs.project_workspace` (`1` on, `0` explicitly off; Reset removes the key and returns to off);
+no build-time or owner-specific default exists, and nothing is written to the hub for the switch. While on, the existing
+**Knowledge** entry in a direction chat's header and More menu becomes the linked project's contextual target (its label
+shows the project name and it opens that project's detail), the current row in **Project & notes** opens the same
+detail, and a project detail offers Overview / Workspace / Activity / Related tabs, a rename action and a link back to
+the direction; the one-click Ask Persona send is removed from the project surface and task lessons are collapsed under
+Activity. The Knowledge entry keeps its registered placement; no new header slot is added. Turning the switch off
+restores the original UI immediately, performs no workspace-index read, and leaves bindings, notes and files untouched.
+
+The workspace itself is optional and file-backed. With the trial on, the Web client reads exactly one file,
+`<assistant working directory>/workspaces/projects.json`, on the computer of the currently selected assistant, through
+the existing machine file endpoint and its owner/manager headers; another assistant, manager or owner never supplies a
+folder. The file is a JSON array of direction descriptors with this minimal shape (the example is fictitious):
+
+```json
+[
+  {
+    "project": "field-notes",
+    "name": "Riverside walk",
+    "direction_id": "dir-example-01",
+    "folder": "trips/directions/riverside"
+  }
+]
+```
+
+`project` must equal the knowledge-base project slug shown in the page; `direction_id` is the direction conversation
+id; `folder` is a relative path matching `<group>/directions/<name>` (letters, digits, `_` and `-` only), so absolute
+paths, `..` and extra file segments are rejected. Only descriptors matching the open project are shown, and only
+`CURRENT.md`, `DECISIONS.md`, `INDEX.md`, `FILES.md` and, for expanded cards, `WORKER.md` inside that folder are opened
+in the existing file panel. A missing, unreadable or malformed index shows an unavailable state with Retry; an index
+with no matching descriptor shows an honest "not linked yet" empty state. The file is never uploaded, generated or
+modified by the trial, and no directory listing or other file is read.
+
 **Expand main chat tasks in the sidebar** (#22401) is no longer in Labs: #29760 replaced it with **Expand tasks & agents
 in sidebar** under Settings › Appearance › Icons & Navigation (`web/src/lib/sidebar-conversation-tree.ts`), on by default
 for fresh browser profiles (#40317) and stored in this browser (`"0"` when explicitly turned off; pre-upgrade profiles with
