@@ -55,6 +55,8 @@
   //   https://example.com/x       explicit scheme (http:// or https://)
   function compileRule(ruleRaw) {
     let rule = String(ruleRaw ?? "").trim();
+    const hashAt = rule.indexOf("#");
+    if (hashAt >= 0) rule = rule.slice(0, hashAt).trim();
     if (!rule) return null;
 
     let schemeSource = "https?";
@@ -68,9 +70,22 @@
     }
 
     const slash = rule.indexOf("/");
-    const hostPort = slash === -1 ? rule : rule.slice(0, slash);
-    const pathPart = slash === -1 ? "" : rule.slice(slash); // begins with "/"
+    const query = rule.indexOf("?");
+    const sep = slash >= 0 && (query < 0 || slash < query) ? slash : query;
+    let hostPort = sep === -1 ? rule : rule.slice(0, sep);
+    let pathPart = sep === -1 ? "" : rule.slice(sep);
+    if (pathPart.startsWith("?")) pathPart = `/${pathPart}`;
     if (!hostPort) return null;
+
+    let hadDefaultPort = false;
+    if (schemeSource === "https" && /(?:\]|[^:]):443$/.test(hostPort)) {
+      hostPort = hostPort.slice(0, -4);
+      hadDefaultPort = true;
+    } else if (schemeSource === "http" && /(?:\]|[^:]):80$/.test(hostPort)) {
+      hostPort = hostPort.slice(0, -3);
+      hadDefaultPort = true;
+    }
+    const hasExplicitPort = hadDefaultPort || /(?:\]|[^:]):(?:\d+|\*)$/.test(hostPort);
 
     // Wildcards in the HOST must never cross a path separator: compiling them to ".*"
     // let "*.example.com" match "https://evil.net/path/allowed.example.com" because the
@@ -81,14 +96,14 @@
     // A bare name without wildcards ("example.com") covers the host itself and every
     // subdomain ("www.example.com", "a.b.example.com") but not "evilexample.com":
     // the optional prefix must end in a dot.
-    if (slash === -1 && !hostHasWildcard) {
+    if (sep === -1 && !hostHasWildcard) {
       hostPattern = `(?:[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.)?${hostPattern}`;
     }
 
     let source = `^${schemeSource}://`;
     source += hostPattern;
-    source += "(?::\\d+)?";
-    if (slash === -1) {
+    if (!hasExplicitPort) source += "(?::\\d+)?";
+    if (sep === -1) {
       source += "(?:[/?].*)?$";
     } else {
       source += escapeRegExp(pathPart).replace(/\\\*/g, ".*") + "$";

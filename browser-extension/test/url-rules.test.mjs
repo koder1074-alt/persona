@@ -19,9 +19,29 @@ test("url rule matcher accepts bare domains, subdomains, paths and wildcards", (
 test("url rule matcher is case-insensitive and ignores the hash fragment", () => {
   assert.ok(rules.urlMatchesRule("https://EXAMPLE.COM/News/1", "example.com/news/*"));
   assert.ok(rules.urlMatchesRule("https://example.com/page#selection", "example.com/page"));
+  assert.ok(rules.urlMatchesRule("https://docs.example.com/guide", "https://docs.example.com/guide#install"));
+  assert.ok(rules.urlMatchesRule("https://docs.example.com/guide#other", "https://docs.example.com/guide#install"));
+  assert.ok(rules.urlMatchesRule("https://example.com/any", "example.com#top"));
+  assert.equal(rules.compileRule("# comment line"), null);
   assert.equal(rules.urlMatchesRule("ftp://example.com/x", "example.com"), false);
   assert.equal(rules.urlMatchesRule("not a url", "example.com"), false);
   assert.equal(rules.urlMatchesRule("https://example.com/x", "chrome://settings/*"), false);
+});
+
+test("url rule matcher normalizes root ?query rules and explicit default ports", () => {
+  assert.equal(rules.urlMatchesRule("https://example.com/?q=persona", "example.com?q=*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/?next=/home", "https://example.com?next=/home"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/?q=other", "example.com?tab=*"), false);
+  assert.equal(rules.compileRule("?q=only"), null);
+
+  assert.equal(rules.urlMatchesRule("https://example.com/docs/a", "https://example.com:443/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com:443/docs/a", "https://example.com:443/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com:8443/docs/a", "https://example.com:443/docs/*"), false);
+  assert.equal(rules.urlMatchesRule("http://example.com/docs/a", "http://example.com:80/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("http://example.com:8080/docs/a", "http://example.com:80/docs/*"), false);
+  // Non-default port for a scheme stays required (http:443 does not match http:80).
+  assert.equal(rules.urlMatchesRule("http://example.com/docs/a", "http://example.com:443/docs/*"), false);
+  assert.equal(rules.urlMatchesRule("http://example.com:443/docs/a", "http://example.com:443/docs/*"), true);
 });
 
 test("parseRules splits newline text and accepts arrays", () => {
