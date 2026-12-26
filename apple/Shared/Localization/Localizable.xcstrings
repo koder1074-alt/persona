@@ -98776,25 +98776,25 @@
         }
       }
     },
-    "Fold routine replies from other chats into one line in the main chat and skip their completion notifications. Questions and replies marked for you stay visible. Turn this off to use your usual display and notification settings.": {
+    "Skip completion notifications for routine replies from other chats in the main chat. Questions and replies marked for you still notify you. Turn this off to use your usual notification settings.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Fold routine replies from other chats into one line in the main chat and skip their completion notifications. Questions and replies marked for you stay visible. Turn this off to use your usual display and notification settings."
+            "value": "Skip completion notifications for routine replies from other chats in the main chat. Questions and replies marked for you still notify you. Turn this off to use your usual notification settings."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "把其他对话的常规回复在主对话中折成一行，并跳过完成通知。提问和标记给你的回复照常显示。关闭后，按平时的设置展示回复和发送通知。"
+            "value": "主对话收到其他对话的常规回复时，不再发送完成通知。提问和标记给你的回复照常通知。关闭后，按平时的通知设置处理。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ほかの会話からの通常の返信はメイン会話で1行にまとめ、完了通知を省きます。質問やあなた宛ての返信はそのまま表示します。オフにすると、通常の表示と通知の設定に戻ります。"
+            "value": "メイン会話に届くほかの会話からの通常の返信では、完了通知を省きます。質問やあなた宛ての返信は、これまでどおり通知します。オフにすると、通常の通知設定に戻ります。"
           }
         }
       }
@@ -141017,29 +141017,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "标题"
-          }
-        }
-      }
-    },
-    "Turn on Fold Background Updates to fold routine replies and skip their completion notifications.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Turn on Fold Background Updates to fold routine replies and skip their completion notifications."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开启「折叠后台进展」后，才能折叠常规回复并跳过完成通知。"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "通常の返信を折りたたんで完了通知を省くには、「バックグラウンドの進捗を折りたたむ」をオンにしてください。"
           }
         }
       }
@@ -286485,28 +286462,6 @@
         }
       },
       "extractionState": "manual"
-    },
-    "When background rounds are folded, routine replies from other chats stay in an expandable row in the main chat and skip the finished notification. Questions and replies marked for you still appear.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "When background rounds are folded, routine replies from other chats stay in an expandable row in the main chat and skip the finished notification. Questions and replies marked for you still appear."
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "バックグラウンドのラウンドを折りたたむと、ほかの会話からの通常の返信はメインチャットで開ける行にまとまり、完了通知は届きません。質問やあなた宛てに指定された返信は引き続き表示されます。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "开启后台轮次折叠后，其他对话的常规回复会收在主对话的一条可展开记录里，也不发送完成通知。需要你回答的问题和明确发给你的消息仍会显示。"
-          }
-        }
-      }
     },
     "When it happened; now when empty": {
       "extractionState": "manual",

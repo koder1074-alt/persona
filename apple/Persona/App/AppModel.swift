@@ -3104,9 +3104,6 @@ final class AppModel {
 
     /// Change only the main conversation's relay policy. Apply it to the transcript after this hub confirms the write.
     func setRoutineRelayReplies(_ on: Bool) async {
-        #if os(iOS)
-        guard mainBackgroundFolded else { return }
-        #endif
         guard let api, let current = assistantConfig?.foldRoutineRelayReplies, current != on else { return }
         do {
             let state = try await api.setAssistant(APIClient.AssistantConfigBody(foldRoutineRelayReplies: on))

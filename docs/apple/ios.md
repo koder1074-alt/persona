@@ -3174,11 +3174,14 @@ counts as on and hides the switch) is Settings › Assistant › **Fold backgrou
 and leader conversations show their background rounds, and Needs You uses its usual grouping.
 
 The separate **Fold routine replies from other chats** preference (`fold_routine_relay_replies`, #11899) starts off.
-Ordinary completed replies from another conversation appear in the main chat and receive their finished notification.
-When both switches are on, the main chat keeps these replies in the expandable source record and the Hub quiets that
-notification. Explicit requests for the user’s attention and completed replies in leader conversations still appear.
-An older Hub that omits the opt-in keeps the default and hides the new switch. Each change writes only its own field.
-`ChatBackgroundRoundsTests` covers the wire values and transcript projection.
+Completed formal replies from another conversation stay on the main chat timeline (#38608), and this toggle controls
+only their ordinary finished notification. Turning it on skips that notification; explicit requests for the user’s
+attention and completed replies in leader conversations still notify as usual. Quieting routine relay notifications
+independently of **Fold background rounds** (`main_background_folded`, #37328) requires Hub support (#42270); earlier
+Hubs still require background folding to be on for notification suppression. The iOS toggle stays visible and editable
+even when background folding is off so users can always change or restore the preference. An older Hub that omits the
+opt-in keeps the default and hides the switch. Each change writes only its own field. `ChatBackgroundRoundsTests`
+covers the wire values and transcript projection.
 
 ### Server background folds, unified grouping and continuous history (Phase 4A, #35466)
 
