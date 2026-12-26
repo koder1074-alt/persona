@@ -772,3 +772,213 @@ func TestServeUnrevokeAndSyncPartialFailureRapid(t *testing.T) {
 		}
 	})
 }
+
+func TestServeUnrevokeLaterAliasOmittingFailedOriginPreservesPinnedUID(t *testing.T) {
+	t.Run("later_unrevoke_with_uid_omitting_origin_retries_and_preserves_uid", func(t *testing.T) {
+		p := newFakeRevokePort()
+		p.isCenter = false
+		p.primary = "hub-center"
+		p.uids["m-local"] = "uid-shared"
+		p.uids["m-alias2"] = "uid-shared"
+		p.persisted["m-local"] = RevocationRecord{MachineID: "m-local", MachineUID: "uid-shared", RevokedBy: viaCenter}
+		p.persisted["m-alias2"] = RevocationRecord{MachineID: "m-alias2", MachineUID: "uid-shared", RevokedBy: viaCenter}
+		// m-origin has empty stored MachineUID and empty ResolveUID.
+		p.persisted["m-origin"] = RevocationRecord{MachineID: "m-origin", MachineUID: "", RevokedBy: viaCenter}
+		p.book.Add(p.persisted["m-local"])
+		p.book.Add(p.persisted["m-alias2"])
+		p.book.Add(p.persisted["m-origin"])
+
+		SyncFromCenter(context.Background(), p, 1, 5, []devicewire.RevokedNodeEntry{
+			{MachineID: "m-local", MachineUID: "uid-shared"},
+			{MachineID: "m-alias2", MachineUID: "uid-shared"},
+			{MachineID: "m-origin"},
+		}, nil, nil)
+
+		// First ServeUnrevoke fails on m-origin -> pins m-origin to uid-shared.
+		p.unrevokeErrs["m-origin"] = errors.New("db unavailable")
+		raw1, _ := json.Marshal(meshUnrevokeCall{
+			MachineID:  "m-local",
+			OriginID:   "m-origin",
+			MachineUID: "uid-shared",
+			Actor:      "admin",
+		})
+		if _, err := ServeUnrevoke(context.Background(), p, "hub-center", raw1); err != nil {
+			t.Fatalf("first ServeUnrevoke: %v", err)
+		}
+		if !p.book.IsRevoked("", "uid-shared") {
+			t.Fatal("uid-shared dropped after first ServeUnrevoke")
+		}
+
+		// Second ServeUnrevoke for another alias omits OriginID while m-origin still fails.
+		raw2, _ := json.Marshal(meshUnrevokeCall{
+			MachineID:  "m-other",
+			MachineUID: "uid-shared",
+			Actor:      "admin",
+		})
+		if _, err := ServeUnrevoke(context.Background(), p, "hub-center", raw2); err != nil {
+			t.Fatalf("second ServeUnrevoke: %v", err)
+		}
+		if !p.book.IsRevoked("m-origin", "") {
+			t.Fatal("m-origin should still be revoked")
+		}
+		if !p.book.IsRevoked("", "uid-shared") {
+			t.Fatal("second ServeUnrevoke omitting OriginID cleared standalone uid-shared while pinned m-origin remained revoked")
+		}
+		if !slices.Contains(p.lastPushedUIDs, devicewire.NodeUID("uid-shared")) {
+			t.Fatalf("last PushDevicesConfig omitted uid-shared while pinned m-origin remained revoked: %v", p.lastPushedUIDs)
+		}
+
+		// Same-version sync must also retain uid-shared.
+		SyncFromCenter(context.Background(), p, 1, 5, nil, nil, nil)
+		if !p.book.IsRevoked("", "uid-shared") {
+			t.Fatal("same-version SyncFromCenter dropped uid-shared after second ServeUnrevoke")
+		}
+
+		// Once DB heals, a later ServeUnrevoke carrying uid-shared retries pinned m-origin and clears both.
+		delete(p.unrevokeErrs, "m-origin")
+		if _, err := ServeUnrevoke(context.Background(), p, "hub-center", raw2); err != nil {
+			t.Fatalf("third ServeUnrevoke after heal: %v", err)
+		}
+		if p.book.IsRevoked("m-origin", "") || p.book.IsRevoked("", "uid-shared") {
+			t.Fatalf("expected pinned m-origin and uid-shared to clear after heal: origin=%v uid=%v",
+				p.book.IsRevoked("m-origin", ""), p.book.IsRevoked("", "uid-shared"))
+		}
+		if slices.Contains(p.lastPushedUIDs, devicewire.NodeUID("uid-shared")) {
+			t.Fatalf("last PushDevicesConfig still had cleared uid-shared: %v", p.lastPushedUIDs)
+		}
+	})
+
+	t.Run("later_unrevoke_with_empty_uid_and_direct_origin_cleanup", func(t *testing.T) {
+		p := newFakeRevokePort()
+		p.isCenter = false
+		p.primary = "hub-center"
+		p.uids["m-local"] = "uid-shared"
+		p.persisted["m-local"] = RevocationRecord{MachineID: "m-local", MachineUID: "uid-shared", RevokedBy: viaCenter}
+		p.persisted["m-origin"] = RevocationRecord{MachineID: "m-origin", MachineUID: "", RevokedBy: viaCenter}
+		p.book.Add(p.persisted["m-local"])
+		p.book.Add(p.persisted["m-origin"])
+
+		p.unrevokeErrs["m-origin"] = errors.New("db unavailable")
+		raw1, _ := json.Marshal(meshUnrevokeCall{
+			MachineID:  "m-local",
+			OriginID:   "m-origin",
+			MachineUID: "uid-shared",
+			Actor:      "admin",
+		})
+		if _, err := ServeUnrevoke(context.Background(), p, "hub-center", raw1); err != nil {
+			t.Fatalf("first ServeUnrevoke: %v", err)
+		}
+
+		// Another alias carrying uid-shared is revoked and then unrevoked with empty c.MachineUID.
+		p.persisted["m-alias2"] = RevocationRecord{MachineID: "m-alias2", MachineUID: "uid-shared", RevokedBy: viaCenter}
+		p.book.Add(p.persisted["m-alias2"])
+		raw2, _ := json.Marshal(meshUnrevokeCall{
+			MachineID: "m-alias2",
+			Actor:     "admin",
+		})
+		if _, err := ServeUnrevoke(context.Background(), p, "hub-center", raw2); err != nil {
+			t.Fatalf("empty-uid ServeUnrevoke: %v", err)
+		}
+		if !p.book.IsRevoked("", "uid-shared") {
+			t.Fatal("empty-uid ServeUnrevoke dropped uid-shared while pinned m-origin remained revoked")
+		}
+		if !slices.Contains(p.lastPushedUIDs, devicewire.NodeUID("uid-shared")) {
+			t.Fatalf("last PushDevicesConfig omitted uid-shared after empty-uid ServeUnrevoke: %v", p.lastPushedUIDs)
+		}
+
+		// Once DB heals, unrevoking m-origin directly (even with empty c.MachineUID) clears its pinned standalone UID.
+		delete(p.unrevokeErrs, "m-origin")
+		raw3, _ := json.Marshal(meshUnrevokeCall{
+			MachineID: "m-origin",
+			Actor:     "admin",
+		})
+		if _, err := ServeUnrevoke(context.Background(), p, "hub-center", raw3); err != nil {
+			t.Fatalf("origin ServeUnrevoke: %v", err)
+		}
+		if p.book.IsRevoked("m-origin", "") || p.book.IsRevoked("", "uid-shared") {
+			t.Fatalf("expected m-origin and standalone uid-shared to clear: origin=%v uid=%v",
+				p.book.IsRevoked("m-origin", ""), p.book.IsRevoked("", "uid-shared"))
+		}
+		if slices.Contains(p.lastPushedUIDs, devicewire.NodeUID("uid-shared")) {
+			t.Fatalf("last PushDevicesConfig still had cleared uid-shared: %v", p.lastPushedUIDs)
+		}
+	})
+}
+
+func TestServeUnrevokePinnedAliasSequenceRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		p := newFakeRevokePort()
+		p.isCenter = false
+		p.primary = "hub-center"
+		p.uids["m-local"] = "u1"
+		p.persisted["m-local"] = RevocationRecord{MachineID: "m-local", MachineUID: "u1", RevokedBy: viaCenter}
+		p.persisted["m-origin"] = RevocationRecord{MachineID: "m-origin", MachineUID: "", RevokedBy: viaCenter}
+		p.book.Add(p.persisted["m-local"])
+		p.book.Add(p.persisted["m-origin"])
+
+		rev := int64(1)
+		SyncFromCenter(context.Background(), p, 1, rev, []devicewire.RevokedNodeEntry{
+			{MachineID: "m-local", MachineUID: "u1"},
+			{MachineID: "m-origin"},
+		}, nil, nil)
+
+		// Pin m-origin to u1 via a failed origin unrevoke.
+		p.unrevokeErrs["m-origin"] = errors.New("db err")
+		rawPin, _ := json.Marshal(meshUnrevokeCall{
+			MachineID:  "m-local",
+			OriginID:   "m-origin",
+			MachineUID: "u1",
+			Actor:      "admin",
+		})
+		if _, err := ServeUnrevoke(context.Background(), p, "hub-center", rawPin); err != nil {
+			t.Fatalf("pinning ServeUnrevoke: %v", err)
+		}
+
+		steps := rapid.IntRange(1, 10).Draw(t, "steps")
+		for range steps {
+			if rapid.Bool().Draw(t, "originFails") {
+				p.unrevokeErrs["m-origin"] = errors.New("db err")
+			} else {
+				delete(p.unrevokeErrs, "m-origin")
+			}
+			switch rapid.IntRange(0, 3).Draw(t, "op") {
+			case 0: // ServeUnrevoke another alias omitting OriginID, with or without MachineUID
+				uid := devicewire.NodeUID("")
+				if rapid.Bool().Draw(t, "includeUID") {
+					uid = "u1"
+				}
+				if rapid.Bool().Draw(t, "seedAlias") {
+					p.persisted["m-alias2"] = RevocationRecord{MachineID: "m-alias2", MachineUID: "u1", RevokedBy: viaCenter}
+					p.book.Add(p.persisted["m-alias2"])
+				}
+				raw, _ := json.Marshal(meshUnrevokeCall{
+					MachineID:  "m-alias2",
+					MachineUID: uid,
+					Actor:      "admin",
+				})
+				_, _ = ServeUnrevoke(context.Background(), p, "hub-center", raw)
+			case 1: // ServeUnrevoke m-origin directly with empty MachineUID
+				raw, _ := json.Marshal(meshUnrevokeCall{
+					MachineID: "m-origin",
+					Actor:     "admin",
+				})
+				_, _ = ServeUnrevoke(context.Background(), p, "hub-center", raw)
+			case 2: // Direct local UnrevokeMachine on m-alias2
+				p.persisted["m-alias2"] = RevocationRecord{MachineID: "m-alias2", MachineUID: "u1", RevokedBy: viaCenter}
+				p.book.Add(p.persisted["m-alias2"])
+				_, _ = UnrevokeMachine(context.Background(), p, "m-alias2", "admin", "http")
+			case 3: // SyncFromCenter (same or newer rev)
+				if rapid.Bool().Draw(t, "advanceRev") {
+					rev++
+				}
+				SyncFromCenter(context.Background(), p, 1, rev, nil, nil, nil)
+			}
+			if p.book.IsRevoked("m-origin", "") && !p.book.IsRevoked("", "u1") {
+				t.Fatalf("u1 dropped while pinned m-origin remained revoked")
+			}
+			if got, pushed := p.book.IsRevoked("", "u1"), slices.Contains(p.lastPushedUIDs, devicewire.NodeUID("u1")); got != pushed {
+				t.Fatalf("pushed UIDs diverged from book: book=%v pushed=%v", got, p.lastPushedUIDs)
+			}
+		}
+	})
+}
