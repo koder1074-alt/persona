@@ -414,7 +414,8 @@ async function rootScenario() {
     const before = { badge: lastBadge(), notify: notifyRequests.length, shown: shown.length };
     const bump = await hubGet("/mock/bump?what=screen", activeMock);
     const route = `${prefix}/s/${bump.key}`;
-    const request = await until("notification request", () => notifyRequests.slice(before.notify).find(n => n.route === route));
+    const request = await until("notification request", () =>
+      notifyRequests.slice(before.notify).find(n => n.route === `${route}?view=chat`));
     if (!request.title || !request.tag.includes(bump.key)) throw new Error(`unexpected request ${JSON.stringify(request)}`);
     target = await until("Notification.show", () => shown.slice(before.shown).find(n => n.title === request.title));
     await until("badge after the new item", async () => lastBadge() === before.badge + 1 && lastBadge() === await webCount());

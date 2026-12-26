@@ -55,6 +55,8 @@ interface FakeWindow extends EventEmitter {
     readonly sent: Array<{ channel: string; payload: unknown }>;
     send(channel: string, payload: unknown): void;
   };
+  overlayIcons: Array<{ image: unknown; description: string }>;
+  setOverlayIcon(image: unknown, description?: string): void;
   destroyed: boolean;
   isDestroyed(): boolean;
 }
@@ -90,6 +92,10 @@ function createFakeWindow(url: string): FakeWindow {
   });
   const win = Object.assign(new EventEmitter(), {
     webContents: webContents as FakeWindow["webContents"],
+    overlayIcons: [] as FakeWindow["overlayIcons"],
+    setOverlayIcon(image: unknown, description = "") {
+      this.overlayIcons.push({ image, description });
+    },
     destroyed: false,
     isDestroyed() { return win.destroyed; },
   });
@@ -576,11 +582,18 @@ test("foreground gating preserves authorized background Hub traffic and follows 
   assert.deepEqual(live, [{ call: true }]);
   sendSync(state, win, "desktop:badge", 4);
   assert.deepEqual(state.app.badgeCounts, [], "background Hub view must not overwrite foreground Dock badge");
+  if (process.platform === "win32") {
+    assert.equal(win.overlayIcons.length, 0, "background Hub view must not update the Windows overlay icon");
+  }
   assert.equal(sendSync(state, win, "desktop:notify", { title: "Alert", tag: "background", route: "/s/one" }), true);
   assert.equal(state.children.length, 0);
   foreground = true;
   sendSync(state, win, "desktop:badge", 2);
   assert.deepEqual(state.app.badgeCounts, [2]);
+  if (process.platform === "win32") {
+    assert.equal(win.overlayIcons.length, 1);
+    assert.equal(win.overlayIcons[0]?.description ?? "", "Needs you: 2");
+  }
   sendSync(state, win, "desktop:open-local-settings");
   assert.equal(settings, 1);
   assert.equal(sendSync(state, win, "desktop:dictation-supported"), true);
