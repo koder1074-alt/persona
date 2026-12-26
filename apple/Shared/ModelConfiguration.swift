@@ -116,12 +116,14 @@ nonisolated struct ModelPurpose: Codable, Hashable, Identifiable, Sendable {
     var description: String?
     /// A detailed extension purpose may expose the hub's ordered candidate policy.
     var candidates: ExtensionModelCandidates?
+    /// The owner switched this use off; absent on every other use and on an older hub.
+    var disabled: Bool?
 
     var isExtensionPurpose: Bool { id.hasPrefix("extension.") && kind == "api" }
     var extensionCandidates: ExtensionModelCandidates? { isExtensionPurpose && hasWritableFields ? candidates : nil }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, group, kind, parent, override, effective, revision, status, limit, fields, uses, runtimes, description, candidates
+        case id, name, group, kind, parent, override, effective, revision, status, limit, fields, uses, runtimes, description, candidates, disabled
         case categoryID = "category_id"
         case effectiveResolved = "effective_resolved"
         case effectivePermission = "effective_permission"

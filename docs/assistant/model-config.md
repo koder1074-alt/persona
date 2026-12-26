@@ -792,6 +792,15 @@ with no migration of the usage table and nothing new for clients to learn. The f
     it is (no lease, no failure counted), so switched back on, sessions are named as before, and a requested name
     answers 409 `model_switched_off`.
 
+  Translation (`translate`) is a category of its own rather than one of Sorting's operations, and can be switched off
+  the same way. It is the master switch: the background pass over new mail does not start (one under way ends before
+  its next mail), and `/api/v1/translate`, `/translate/message` (streamed or not) and `/translate/mail` answer 409
+  `model_switched_off`. Translations made before are still read: from memory, and the one an Inbox item keeps,
+  whichever model made it. `inbox_translate_enabled` keeps its meaning, the background pass alone, and applies only
+  while translation is on. Apps read `can_disable` and `disabled` from
+  `GET /api/v1/model-config/purposes/translate` to hide their Translate buttons; an app from before shows the 409's
+  sentence.
+
   Sorting one item cannot be switched off: it is what the Inbox is for, and without it a connector's item with no rule
   fallback would wait for a model on every round. Routing cannot either: external updates would wait to be routed and
   never reach the Inbox or the Agents watching them. `disabled: true` on these or any other purpose answers 400;

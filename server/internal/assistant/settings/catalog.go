@@ -1439,6 +1439,11 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			About: "Pause automatic due scheduled-task dispatches while keeping saved schedules intact (default false).",
 			Value: "true or false",
 		},
+		RuleSuggestionsEnabledKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_rule_suggestions_enabled"),
+			About: "Let cards suggest a standing rule after the owner gave the same answer several times (default true). Off removes the suggestions only; authorizations and remembered kinds already made keep working.",
+			Value: "true or false",
+		},
 		SupervisionDigestEnabledKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_supervision_digest_enabled"),
 			About: "Enable the unified routine supervision digest (default false).",

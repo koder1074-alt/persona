@@ -8935,6 +8935,7 @@ final class AppModel {
         // shows here when the user comes back.
         if assistantConfig != nil { Task { await refreshAssistant() } }
         for link in links { Task { await refreshManagerRoster(link.group) } }
+        for link in links { if let api = self.api(link.group) { Task { await TranslationSwitch.shared.read(api) } } }
         Task {
             let writes = muteWrites, saves = notifyPrefsWrites
             if let p = try? await api.notifyPrefs(device: PushRegistrar.deviceID) {

@@ -3350,7 +3350,7 @@ export class InboxWorkspace {
       const result = await owner.repo.call('/api/v1/translate/mail' + managerQuery(owner.managerId), 'POST', Wire.payload(['account_id', 'uid', 'mailbox', 'target'], [message.accountId, message.uid, message.mailbox, this.translationTarget]));
       if (!this.owns(owner)) return;
       this.mailTranslation = result; this.translatedMailUid = message.uid; this.showOriginal = false;
-    } catch (error) { if (this.owns(owner)) { this.mailTranslation = {}; this.showOriginal = true; this.translationError = this.errorCode(error as Error); } }
+    } catch (error) { if (this.owns(owner)) { this.mailTranslation = {}; this.showOriginal = true; this.translationError = error instanceof HttpFailure && error.code === 'model_switched_off' ? 'reply_translate_switched_off' : this.errorCode(error as Error); } }
     finally { if (this.owns(owner)) this.translationBusy = false; }
   }
   toggleOriginal(): void { if (Object.keys(this.mailTranslation).length) this.showOriginal = !this.showOriginal; }

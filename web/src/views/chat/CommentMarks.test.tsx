@@ -16,6 +16,7 @@ import { ChatActionsContext, type ChatActions } from "./chat-actions";
 import * as overlay from "./CommentBarOverlay";
 import { CommentMarks } from "./CommentMarks";
 import { landCommentPassage } from "./land-message";
+import { useTranslationOff } from "../../lib/translation-switch";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -522,9 +523,25 @@ describe("selected transcript text actions", () => {
     const fetcher = vi.fn(async () => new Response(JSON.stringify({ purpose: { effective: {} } })));
     vi.stubGlobal("fetch", fetcher);
     await select("Can still copy the selected words.");
-    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher).toHaveBeenCalledTimes(2); // the chat's read of the translation switch, then the selection's
     expect(button(t("chat-comments.copy_selection"))).not.toBeNull();
     expect(translateButton()).toBeNull();
+  });
+
+  it("reads the translation switch for the chat and offers no translation while it is off", async () => {
+    const fetcher = vi.fn(async (_path: string) => new Response(JSON.stringify({ purpose: { effective: { provider: "sample" }, can_disable: true, disabled: true } })));
+    vi.stubGlobal("fetch", fetcher);
+    const seen: boolean[] = [];
+    function ReplyButton() { seen.push(useTranslationOff("review-manager")); return null; }
+    const extra = document.createElement("div");
+    const root = createRoot(extra);
+    await act(async () => root.render(<ReplyButton />));
+    await select("Nothing here can be translated.");
+    await vi.waitFor(() => expect(seen.at(-1)).toBe(true));
+    expect(button(t("chat-comments.copy_selection"))).not.toBeNull();
+    expect(translateButton()).toBeNull();
+    expect(fetcher.mock.calls.every(([path]) => path.endsWith("/purposes/translate"))).toBe(true);
+    await act(async () => root.unmount());
   });
 
   it("captures a normalized SelectionSnapshot and invokes chat.shareSelection from the floating selection bar (#26108)", async () => {
@@ -559,7 +576,7 @@ describe("selected transcript text actions", () => {
     if (allowed) await vi.waitFor(() => expect(translateButton()).not.toBeNull());
     else {
       expect(translateButton()).toBeNull();
-      expect(fetcher).not.toHaveBeenCalled();
+      expect(fetcher).toHaveBeenCalledTimes(1); // the chat's read of the translation switch; none for the selection
     }
   });
 });

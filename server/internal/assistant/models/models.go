@@ -290,7 +290,7 @@ func (v SettingsView) CompactTracked(machine, sid string) bool {
 const (
 	PurposeAgent = dispatchcap.PurposeAgent // the inbox's model 3: the AI twin's own conversation (a launcher)
 	// PurposeTranslate translates mail and short texts (translation, internal/assistant/inboxtranslate).
-	PurposeTranslate = "translate"
+	PurposeTranslate = assistantwire.PurposeTranslate
 	// PurposeCaptureSort is the model use that sorts and tags a capture: Sorting's model until it is given its own.
 	PurposeCaptureSort = "capture.sort"
 	// PurposeInfoTag is the model use that tags: Sorting's model, always.

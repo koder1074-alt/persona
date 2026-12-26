@@ -55,6 +55,7 @@
 | [extension-compose-handoff](#extension-compose-handoff) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [new-agent-pin-default-model](#new-agent-pin-default-model) | `P2` | `sync-fix` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [reply-language-translate-button](#reply-language-translate-button) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
+| [translation-switched-off](#translation-switched-off) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
 | [voice-playout-reports](#voice-playout-reports) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [main-accept-all-verifications](#main-accept-all-verifications) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [assistant-watches](#assistant-watches) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
@@ -827,6 +828,27 @@
 6. **Evidence**:
    - Issues: [#21695](https://github.com/nwverse/persona/issues/21695), [#21713](https://github.com/nwverse/persona/issues/21713)
    - Paths: `server/internal/textlang/textlang.go`, `server/internal/node/text_lang.go`, `web/src/lib/reply-translation.ts`, `apple/Persona/Views/Chat/ReplyUsage.swift`, `android/core/domain/src/main/kotlin/persona/core/domain/translate/ReplyLanguage.kt`, `android/core/domain/src/test/kotlin/persona/core/domain/translate/ReplyLanguageFixtureTest.kt`, `android/feature/chat/src/main/kotlin/persona/feature/chat/ReplyTranslationManager.kt`, `harmony/entry/src/main/ets/core/ReplyTranslation.ts`, `harmony/entry/src/main/ets/components/Conversation.ets`, `harmony/tests/reply-translation-protocol.test.mjs`, `spec/fixtures/reply-language/cases.json`
+
+### translation-switched-off
+
+**Title:** No Translate while the owner keeps translation switched off · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Read `disabled` from `GET /api/v1/model-config/purposes/translate` (absent means on, also from an older hub) as a chat opens or on connect.
+   - While it is true, offer no Translate under a reply or in its menu; keep the button of a translation already running or shown, so it can be put away.
+   - Show the sentence of a 409 `model_switched_off` where someone pressed Translate, and the original without an error where a mail was to be translated by itself.
+2. **Impact**: Without it, a client keeps a Translate button whose press only answers that translation is switched off.
+3. **Rollout**: A client from before shows the 409 as an error. An older hub has no switch and never sends it.
+4. **Client status**:
+   - **Server** (`shipped`): `translate` is one of the purposes `PurposeCanDisable` names; the routes answer 409 `model_switched_off` and what was translated before is still read (#42561).
+   - **Web** (`shipped`): Allow translation in Settings › General and Settings › Background AI; `lib/translation-switch.ts` hides Translate under replies, in their menus and on selected words (#42561).
+   - **iOS** (`gap`): `TranslationSwitch` hides Translate under replies and in the long press (#42561); written without an Xcode build, so compile, tests and screenshots remain. The switch itself is on the web.
+   - **Android** (`gap`): `ReplyTranslationManager.readSwitch` hides Translate in the footer and the menu (#42561); written without a Gradle build, so compile, tests and screenshots remain. The switch itself is on the web, and SpacePro still offers Translate.
+   - **Harmony** (`gap`): `ReplyTranslationStore.readSwitch` and `ConversationMessages.offersTranslation` hide Translate in the footer and the menu (#42561), host-tested; an ArkTS build remains. The mail page keeps its Translate button and says it is switched off. The switch itself is on the web.
+5. **Exit bar**: Every client hides Translate while it is switched off and shows the hub's sentence when a press is refused.
+6. **Evidence**:
+   - Issues: [#42561](https://github.com/nwverse/persona/issues/42561)
+   - Paths: `server/internal/assistant/inboxtranslate/switch_off_test.go`, `web/src/lib/translation-switch.ts`, `web/src/views/chat/MessageActions.translation.test.tsx`, `apple/Persona/App/ReplyTranslation.swift`, `android/feature/chat/src/main/kotlin/persona/feature/chat/ReplyTranslationManager.kt`, `harmony/entry/src/main/ets/models/ReplyTranslationStore.ets`, `harmony/tests/reply-translation-prefs-race.test.mjs`
 
 ### voice-playout-reports
 

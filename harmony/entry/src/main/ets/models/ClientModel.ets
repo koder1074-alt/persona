@@ -1483,6 +1483,10 @@ export class ClientModel {
       (): Promise<string> => this.ensureDeviceId()
     );
   }
+  /** Whether the owner switched translation off, read as a conversation opens. */
+  readTranslationSwitch(): void {
+    if (this.connected && !this.demo) void replyTranslationStore.readSwitch(this.translationOwner());
+  }
   toggleReplyTranslation(rowId: string, text: string, historical: boolean = false): void {
     replyTranslationStore.toggle(this.translationOwner(), rowId, text, this.replyTranslationTarget(), historical);
   }
