@@ -85,3 +85,30 @@ func TestUnlistedParseChangeAndRetention(t *testing.T) {
 		t.Fatal("AllTranscripts did not prune expired entry")
 	}
 }
+
+func TestUnlistedBackwardClockStepExpires(t *testing.T) {
+	gone := time.Unix(1_700_000_000, 0).UTC()
+	earlierNow := gone.Add(-time.Second)
+
+	live := Unlisted{Set: map[string]bool{"t-live": true}}
+	future := Unlisted{Set: map[string]bool{"t-future": true}, Gone: gone}
+
+	if !Retained(live, "t-live", earlierNow) {
+		t.Fatal("connected runtime entry should remain retained")
+	}
+	if Retained(future, "t-future", earlierNow) {
+		t.Fatal("Retained returned true on backward clock step")
+	}
+
+	book := map[string]Unlisted{
+		"live":   live,
+		"future": future,
+	}
+	all := AllTranscripts(book, earlierNow)
+	if len(all) != 1 || !all["t-live"] || all["t-future"] {
+		t.Fatalf("AllTranscripts on backward clock = %v, want {t-live}", all)
+	}
+	if _, still := book["future"]; still {
+		t.Fatal("AllTranscripts did not prune future-Gone entry")
+	}
+}

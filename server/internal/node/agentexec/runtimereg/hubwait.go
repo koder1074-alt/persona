@@ -55,12 +55,17 @@ func (g *HubGate) Down(now time.Time) {
 
 // WaitState returns the channel closed on reconnection and the remaining switch
 // wait budget relative to now. A nil channel means no hub loss is being waited
-// on (either a hub is attached or none was ever attached).
+// on (either a hub is attached or none was ever attached). A backward wall-clock
+// step before lost expires the wait budget so callers do not stall past the window.
 func (g *HubGate) WaitState(now time.Time) (<-chan struct{}, time.Duration) {
 	if g.back == nil {
 		return nil, 0
 	}
-	return g.back, g.lost.Add(g.switchWindow()).Sub(now)
+	elapsed := now.Sub(g.lost)
+	if elapsed < 0 {
+		return g.back, 0
+	}
+	return g.back, g.switchWindow() - elapsed
 }
 
 // AwaitHub returns the current hub endpoint, waiting while the hub is switching

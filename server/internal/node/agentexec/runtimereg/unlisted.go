@@ -72,7 +72,7 @@ func SetChanged(old, m map[string]bool) bool {
 // Retained reports whether rt's named transcript id still stands: connected
 // (Gone zero) or within UnlistedKeep of the last departure.
 func Retained(u Unlisted, id string, now time.Time) bool {
-	return u.Set[id] && (u.Gone.IsZero() || now.Sub(u.Gone) <= UnlistedKeep)
+	return u.Set[id] && (u.Gone.IsZero() || withinRetention(u.Gone, now, UnlistedKeep))
 }
 
 // AllTranscripts unions every retained runtime's named transcript set,
@@ -80,7 +80,7 @@ func Retained(u Unlisted, id string, now time.Time) bool {
 func AllTranscripts(unlisted map[string]Unlisted, now time.Time) map[string]bool {
 	var out map[string]bool
 	for id, u := range unlisted {
-		if !u.Gone.IsZero() && now.Sub(u.Gone) > UnlistedKeep {
+		if !u.Gone.IsZero() && !withinRetention(u.Gone, now, UnlistedKeep) {
 			delete(unlisted, id)
 			continue
 		}

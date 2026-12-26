@@ -137,3 +137,30 @@ func TestMCPOpIDKeepsTheCallersOrMakesOne(t *testing.T) {
 		t.Fatalf("made ids %q, %q: want two different UUIDs", a, b)
 	}
 }
+
+func TestHubGateWaitStateBackwardClockStep(t *testing.T) {
+	lost := time.Unix(1_700_000_000, 0).UTC()
+	var g HubGate
+	g.SetWindow(5 * time.Second)
+	g.Down(lost)
+
+	back, left := g.WaitState(lost.Add(-time.Hour))
+	if back == nil {
+		t.Fatal("expected non-nil wait channel while hub is down")
+	}
+	if left > 0 {
+		t.Fatalf("WaitState on backward clock step = %v, want <= 0", left)
+	}
+
+	// Verify AwaitHub fails fast instead of waiting across the backward clock offset.
+	start := time.Now()
+	ep, ok := AwaitHub(t.Context(), func() (string, bool, <-chan struct{}, time.Duration) {
+		ch, rem := g.WaitState(lost.Add(-time.Hour))
+		return "", false, ch, rem
+	}, func() (string, bool) {
+		return "", false
+	})
+	if ok || ep != "" || time.Since(start) > 100*time.Millisecond {
+		t.Fatalf("AwaitHub on backward clock = (%q, %v) after %s, want immediate failure", ep, ok, time.Since(start))
+	}
+}

@@ -55,10 +55,15 @@ func (g *ReadGate) EnterForeground() func() {
 	}
 }
 
-func (g *ReadGate) tryAcquireBackfill(limit int) (func(), <-chan struct{}) {
+func normalizeBackfillLimit(limit int) int {
 	if limit <= 0 {
-		limit = 1
+		return 1
 	}
+	return limit
+}
+
+func (g *ReadGate) tryAcquireBackfill(limit int) (func(), <-chan struct{}) {
+	limit = normalizeBackfillLimit(limit)
 	g.mu.Lock()
 	if g.fg == 0 && g.bg < limit {
 		g.bg++
@@ -100,8 +105,21 @@ func (g *ReadGate) AcquireBackfill(ctx context.Context, limit int) (func(), erro
 // AcquireBackfillPaired acquires both local (up to localLimit) and optional
 // global (up to globalLimit) without holding local while blocked on global.
 func AcquireBackfillPaired(ctx context.Context, local *ReadGate, localLimit int, global *ReadGate, globalLimit int) (func(), error) {
+	if local == nil {
+		if global == nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return func() {}, nil
+		}
+		return global.AcquireBackfill(ctx, globalLimit)
+	}
 	if global == nil {
 		return local.AcquireBackfill(ctx, localLimit)
+	}
+	if local == global {
+		limit := min(normalizeBackfillLimit(localLimit), normalizeBackfillLimit(globalLimit))
+		return local.AcquireBackfill(ctx, limit)
 	}
 	for {
 		releaseLocal, err := local.AcquireBackfill(ctx, localLimit)
