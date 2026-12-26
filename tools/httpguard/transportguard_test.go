@@ -376,6 +376,40 @@ func f(ch chan struct{}) {
 			want: 1,
 		},
 		{
+			name: "select comm variable is scoped to its clause and does not leak into default",
+			src: `package p
+
+import "net/http"
+
+func f(ch chan struct{}) {
+	select {
+	case http := <-ch:
+		_ = http
+	default:
+		_ = &http.Transport{}
+	}
+}
+`,
+			want: 1,
+		},
+		{
+			name: "select comm variable does not leak into a sibling case",
+			src: `package p
+
+import "net/http"
+
+func f(ch, other chan struct{}) {
+	select {
+	case http := <-ch:
+		_ = http
+	case <-other:
+		_ = &http.Transport{}
+	}
+}
+`,
+			want: 1,
+		},
+		{
 			name: "short declaration shadows http qualifier",
 			src: `package p
 
@@ -604,6 +638,39 @@ func f() {
 	tr := &http.Transport{}
 	tr = other
 	tr.TLSHandshakeTimeout = 10 * time.Second
+}
+`,
+			want: 1,
+		},
+		{
+			name: "reassigning to a bounded literal still reports the previous unbounded literal",
+			src: `package p
+
+import (
+	"net/http"
+	"time"
+)
+
+func f() {
+	tr := &http.Transport{}
+	tr = &http.Transport{TLSHandshakeTimeout: 5 * time.Second}
+}
+`,
+			want: 1,
+		},
+		{
+			name: "transport used by a client then replaced by a bounded literal is reported once",
+			src: `package p
+
+import (
+	"net/http"
+	"time"
+)
+
+func f() {
+	tr := &http.Transport{}
+	_ = &http.Client{Transport: tr}
+	tr = &http.Transport{TLSHandshakeTimeout: 5 * time.Second}
 }
 `,
 			want: 1,

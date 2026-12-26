@@ -431,10 +431,7 @@ func (a *transportAnalyzer) walkStmt(stmt ast.Stmt) {
 	case *ast.CaseClause:
 		a.walkCaseClause(x.List, x.Body)
 	case *ast.CommClause:
-		if x.Comm != nil {
-			a.walkStmt(x.Comm)
-		}
-		a.walkCaseBody(x.Body)
+		a.walkCommClause(x.Comm, x.Body)
 	case *ast.AssignStmt:
 		a.handleAssign(x)
 	case *ast.DeclStmt:
@@ -487,10 +484,17 @@ func (a *transportAnalyzer) walkCaseClause(list []ast.Expr, body []ast.Stmt) {
 	a.popScope()
 }
 
-func (a *transportAnalyzer) walkCaseBody(body []ast.Stmt) {
+// walkCommClause handles one select clause as its own implicit block: the
+// communication assignment (including its short declaration) and the clause
+// body share one scope and frame, so a variable bound by `case x := <-ch` does
+// not leak into sibling clauses or the default clause.
+func (a *transportAnalyzer) walkCommClause(comm ast.Stmt, body []ast.Stmt) {
 	a.pushScope()
 	frame := &transportBlockFrame{vars: map[string]*transportState{}}
 	a.blocks = append(a.blocks, frame)
+	if comm != nil {
+		a.walkStmt(comm)
+	}
 	for _, stmt := range body {
 		a.walkStmt(stmt)
 	}
@@ -718,10 +722,13 @@ func (a *transportAnalyzer) handleTransportLit(lit *ast.CompositeLit, bind strin
 
 	if bind != "" {
 		if frame := a.currentFrame(); frame != nil {
-			frame.vars[bind] = &transportState{line: line, detail: detail, safe: safe}
-			if !safe {
-				frame.vars[bind].locked = false
+			// Replacing an existing binding drops its state from the frame. If
+			// the previous literal was still unsafe, emit it now so reassignment
+			// to a bounded literal cannot silently swallow the earlier finding.
+			if prev := frame.vars[bind]; prev != nil && !prev.safe {
+				a.addFinding(prev.line, prev.detail)
 			}
+			frame.vars[bind] = &transportState{line: line, detail: detail, safe: safe}
 			return
 		}
 	}
