@@ -12,25 +12,138 @@ interface FenceInfo {
   readonly length: number;
 }
 
+interface TableState {
+  readonly depth: number;
+  readonly inItem: boolean;
+}
+
+interface QuoteStrip {
+  readonly depth: number;
+  readonly rest: string;
+}
+
 export interface MathSpan {
   readonly start: number;
   readonly end: number;
   readonly tex: string;
 }
 
-function openingFence(trimmed: string): FenceInfo | undefined {
-  const char = trimmed[0];
+function isIndentedCode(line: string): boolean {
+  return line.startsWith('    ') || line.startsWith('\t');
+}
+
+function stripFenceIndent(line: string): string | undefined {
+  if (isIndentedCode(line)) return undefined;
+  let i = 0;
+  while (i < 3 && i < line.length && line[i] === ' ') i++;
+  if (i < line.length && (line[i] === ' ' || line[i] === '\t')) return undefined;
+  return line.slice(i);
+}
+
+function openingFence(line: string): FenceInfo | undefined {
+  const rest = stripFenceIndent(line);
+  if (rest === undefined) return undefined;
+  const char = rest[0];
   if (char !== '`' && char !== '~') return undefined;
   let length = 1;
-  while (trimmed[length] === char) length++;
-  if (length < 3 || (char === '`' && trimmed.includes('`', length))) return undefined;
+  while (rest[length] === char) length++;
+  if (length < 3 || (char === '`' && rest.includes('`', length))) return undefined;
   return { char, length };
 }
 
-function closesFence(trimmed: string, fence: FenceInfo): boolean {
+function closesFence(line: string, fence: FenceInfo): boolean {
+  const rest = stripFenceIndent(line);
+  if (rest === undefined) return false;
   let count = 0;
-  while (count < trimmed.length && trimmed[count] === fence.char) count++;
-  return count >= fence.length && trimmed.slice(count).trim().length === 0;
+  while (count < rest.length && rest[count] === fence.char) count++;
+  return count >= fence.length && rest.slice(count).trim().length === 0;
+}
+
+function unquoteLine(trimmed: string): QuoteStrip {
+  let depth = 0;
+  let rest = trimmed;
+  while (rest.startsWith('>')) {
+    depth++;
+    rest = rest.slice(1).replace(/^[ \t]+/, '');
+  }
+  return { depth, rest };
+}
+
+function stripListMarker(text: string): string | undefined {
+  const bullet = /^[-+*](?:[ \t]+|$)/.exec(text);
+  if (bullet) return text.slice(bullet[0].length).replace(/^[ \t]+/, '');
+  const ordered = /^\d{1,9}[.)](?:[ \t]+|$)/.exec(text);
+  if (ordered) return text.slice(ordered[0].length).replace(/^[ \t]+/, '');
+  return undefined;
+}
+
+function isAtxHeading(text: string): boolean {
+  return /^#{1,6}(?:[ \t]|$)/.test(text);
+}
+
+function isThematicBreak(text: string): boolean {
+  return /^(?:-[ \t]*){3,}$|^(?:\*[ \t]*){3,}$|^(?:_[ \t]*){3,}$/.test(text);
+}
+
+function splitTableCells(row: string): string[] {
+  const trimmed = row.trim();
+  const parts: string[] = [];
+  let current = '';
+  let escaped = false;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === '|' && !escaped) {
+      parts.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+    escaped = ch === '\\';
+  }
+  parts.push(current);
+  if (parts.length > 1 && trimmed.startsWith('|')) parts.shift();
+  if (parts.length > 1 && trimmed.endsWith('|') && (trimmed.length < 2 || trimmed[trimmed.length - 2] !== '\\')) {
+    parts.pop();
+  }
+  return parts;
+}
+
+function isDelimiterRow(text: string): boolean {
+  if (!text.includes('-')) return false;
+  const cells = splitTableCells(text);
+  if (cells.length === 0) return false;
+  for (let i = 0; i < cells.length; i++) {
+    if (!/^:?-{1,}:?$/.test(cells[i].trim())) return false;
+  }
+  return true;
+}
+
+function opensTable(trimmed: string, nextLine: string): TableState | undefined {
+  if (!trimmed.includes('|') || !nextLine.includes('|')) return undefined;
+  const headQ = unquoteLine(trimmed);
+  const divQ = unquoteLine(nextLine.trim());
+  if (headQ.depth !== divQ.depth) return undefined;
+  const itemContent = stripListMarker(headQ.rest);
+  const inItem = itemContent !== undefined;
+  if (headQ.depth === 0) {
+    if (inItem) {
+      if (!(nextLine.startsWith(' ') || nextLine.startsWith('\t'))) return undefined;
+    } else if (isIndentedCode(nextLine)) {
+      return undefined;
+    }
+  }
+  if (!isDelimiterRow(divQ.rest) || isAtxHeading(headQ.rest)) return undefined;
+  const headerText = itemContent !== undefined ? itemContent : headQ.rest;
+  if (splitTableCells(headerText).length !== splitTableCells(divQ.rest).length) return undefined;
+  return { depth: headQ.depth, inItem };
+}
+
+function continuesTable(table: TableState, line: string, trimmed: string): boolean {
+  const q = unquoteLine(trimmed);
+  if (q.depth !== table.depth || !q.rest) return false;
+  if (table.inItem && table.depth === 0 && !(line.startsWith(' ') || line.startsWith('\t'))) return false;
+  if (isAtxHeading(q.rest) || isThematicBreak(q.rest) || stripListMarker(q.rest) !== undefined) return false;
+  return true;
 }
 
 function isWhitespaceChar(ch: string): boolean {
@@ -208,6 +321,23 @@ function rewriteInlineLine(line: string): string {
   return out + line.slice(at);
 }
 
+function rewriteTableRow(line: string): string {
+  let out = '';
+  let cell = '';
+  let escaped = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '|' && !escaped) {
+      out += rewriteInlineLine(cell) + '|';
+      cell = '';
+    } else {
+      cell += ch;
+    }
+    escaped = ch === '\\';
+  }
+  return out + rewriteInlineLine(cell);
+}
+
 export function rewriteMathMarkdown(md: string): string {
   if (!md || (!md.includes('$') && !md.includes('\\(') && !md.includes('\\['))) {
     return md;
@@ -216,6 +346,7 @@ export function rewriteMathMarkdown(md: string): string {
   const lines = normalized.split('\n');
   const out: string[] = [];
   let fence: FenceInfo | undefined = undefined;
+  let table: TableState | undefined = undefined;
   let blockEnd = '';
   let blockStart = 0;
 
@@ -232,30 +363,44 @@ export function rewriteMathMarkdown(md: string): string {
       continue;
     }
     if (fence) {
-      if (closesFence(trimmed, fence)) fence = undefined;
+      if (closesFence(line, fence)) fence = undefined;
       out.push(line);
       continue;
     }
-    const opened = openingFence(trimmed);
+    const opened = openingFence(line);
     if (opened) {
       fence = opened;
+      table = undefined;
       out.push(line);
       continue;
     }
-    if (line.startsWith('    ') || line.startsWith('\t')) {
+    if (isIndentedCode(line)) {
+      table = undefined;
       out.push(line);
       continue;
+    }
+    if (table && !continuesTable(table, line, trimmed)) {
+      table = undefined;
+    }
+    if (!table && i + 1 < lines.length) {
+      table = opensTable(trimmed, lines[i + 1]);
     }
     if (trimmed === '$$' || trimmed === '\\[') {
       blockEnd = trimmed === '$$' ? '$$' : '\\]';
       blockStart = i;
+      table = undefined;
       continue;
     }
     const single = displayMathLine(trimmed);
+    if (table && trimmed.includes('|') && (single === undefined || (!trimmed.startsWith('$$') && !trimmed.startsWith('\\[')))) {
+      out.push(rewriteTableRow(line));
+      continue;
+    }
     if (single !== undefined) {
       out.push('```' + MATH_FENCE);
       out.push(single);
       out.push('```');
+      table = undefined;
       continue;
     }
     out.push(rewriteInlineLine(line));

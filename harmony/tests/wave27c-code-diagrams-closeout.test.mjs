@@ -654,6 +654,66 @@ test('MathMarkdown encodes parentheses in persona-math URIs, handles lone surrog
   assert.equal(spansTrailingBreak[0].tex, 'a \\\\');
 });
 
+test('MathMarkdown isolates dollar signs per table cell and ignores 4-space indented fence markers', () => {
+  const img = (tex) => '![' + tex.replace(/\[/g, '(').replace(/\]/g, ')') + '](' + mathUriForTex(tex) + ')';
+
+  // Two dollar signs in different cells must not pair across `|` and corrupt the table.
+  const unchangedTables = [
+    '| Cost ($) | **Gain/$** |\n|---|---|\n| 0.42 | +0.003 |',
+    '| Plan | Notes |\n|---|---|\n| ($) monthly | yearly/$ |',
+    'Cost ($) | Gain/$\n---|---\n1 | 2',
+    '> | Cost ($) | Gain/$ |\n> |---|---|\n> | a ($) | b/$ |',
+    '- | Cost ($) | Gain/$ |\n  |---|---|\n  | a ($) | b/$ |',
+    'Prices:\n| Cost ($) | Gain/$ |\n| :-- | --: |\n| `a ($)` | b/$ |',
+    '$a | b$\n---|---\n$c | d$'
+  ];
+  for (const table of unchangedTables) {
+    assert.equal(rewriteMathMarkdown(table), table, `table corrupted:\n${table}`);
+  }
+
+  // Formulas inside a single cell still rewrite, while escaped `\|` stays in its cell.
+  const cellMath = '| Area | **Cost ($)** | Note |\n|---|---|---|\n| $x^2$ | $y$ | per/$ |\n| \\(z\\) | $5 | $6 |';
+  assert.equal(
+    rewriteMathMarkdown(cellMath),
+    `| Area | **Cost ($)** | Note |\n|---|---|---|\n| ${img('x^2')} | ${img('y')} | per/$ |\n| ${img('z')} | $5 | $6 |`
+  );
+  assert.equal(
+    rewriteMathMarkdown('| a | b |\n|---|---|\n| $p\\|q$ | c |'),
+    `| a | b |\n|---|---|\n| ${img('p\\|q')} | c |`
+  );
+
+  // Outside a table (or once a table ends), `$|x|$` remains a valid formula.
+  assert.equal(rewriteMathMarkdown('so $|x|$ holds'), `so ${img('|x|')} holds`);
+  assert.equal(rewriteMathMarkdown('$|x|$'), '```math\n|x|\n```');
+  for (const after of ['\n$|x|$ again', '---\n$|x|$ again', '- $|x|$ again', '## $|x|$ again', '> $|x|$ again']) {
+    const md = '| a | b |\n|---|---|\n| 1 | 2 |\n' + after;
+    assert.equal(rewriteMathMarkdown(md), md.replace('$|x|$', img('|x|')), `table end: ${after}`);
+  }
+  assert.ok(rewriteMathMarkdown('| a | b |\n|---|---|\n$$|x|$$').endsWith('\n```math\n|x|\n```'));
+  assert.ok(rewriteMathMarkdown('| a | b |\n|---|---|\n$$y$$\nwhere $|x|$ holds').endsWith('```\nwhere ' + img('|x|') + ' holds'));
+
+  // Indented code is neither a table header/delimiter nor a fenced code block opener.
+  for (const before of [
+    '    | h | h |\n|---|---|',
+    '| h | h |\n    |---|---|',
+    '| a | b |\n|---|---|\n| 1 | 2 |\n    code | here',
+    '- | a | b |\n  |---|---|\n  | 1 | 2 |',
+    '- | a | b |\n|---|---|'
+  ]) {
+    assert.equal(rewriteMathMarkdown(before + '\n$|x|$ holds'), before + '\n' + img('|x|') + ' holds', before);
+  }
+  assert.ok(rewriteMathMarkdown('| one | two |\n|---|\n$|x|$ here').includes(img('|x|')));
+  assert.ok(rewriteMathMarkdown('Title | x\n---\n$|x|$ here').includes(img('|x|')));
+
+  // A 4-space indented ``` is indented code, not a fenced code block opener, so later math still rewrites.
+  const indentedFence = '    ```\nThe answer is $x^2$.';
+  assert.equal(rewriteMathMarkdown(indentedFence), `    \`\`\`\nThe answer is ${img('x^2')}.`);
+
+  // A 4-space indented ``` inside a real fence does not close the fence.
+  const nestedIndentedClose = '```\n    ```\n$x^2$\n```';
+  assert.equal(rewriteMathMarkdown(nestedIndentedClose), nestedIndentedClose);
+});
+
 test('MarkdownRenderCache blocks percent-encoded/query rawfile traversals, validates matte buffer bounds, and encodes lone surrogates as U+FFFD in sha256Hex', async () => {
   const { createHash } = await import('node:crypto');
 
