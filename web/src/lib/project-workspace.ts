@@ -4,8 +4,8 @@
 import { useSyncExternalStore } from "react";
 
 export const field = "project_workspace";
-const key = "persona.labs.project_workspace";
-const listeners = new Set<() => void>();
+export const key = "persona.labs.project_workspace";
+export const listeners = new Set<() => void>();
 
 export function enabled() {
   try {
@@ -24,13 +24,4 @@ export function subscribe(listener: () => void) {
 
 export function useProjectWorkspace() {
   return useSyncExternalStore(subscribe, enabled, () => false);
-}
-
-export function saveWorkspaceChoice(value: boolean | null) {
-  try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value ? "1" : "0");
-  } catch { return false; }
-  listeners.forEach((listener) => listener());
-  return true;
 }

@@ -30,7 +30,8 @@ vi.mock("./api", async (original) => {
   };
 });
 
-import { saveConversationProject, useConversationProjectBinding } from "./conversation-project";
+import { useConversationProjectBinding } from "./conversation-project";
+import { saveConversationProject } from "./conversation-project-choices";
 
 let root: Root;
 let host: HTMLDivElement;

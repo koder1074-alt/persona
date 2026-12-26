@@ -12,11 +12,11 @@ export interface ConversationProject {
   suggestions?: { project: string; name: string }[];
 }
 
-const path = (id: string) => `/assistant/conversations/${enc(id)}/project`;
+export const path = (id: string) => `/assistant/conversations/${enc(id)}/project`;
 
 // Only mounted headers listen. Do not cache a previous owner's or assistant's project across navigation.
 type Binding = { owner: string; manager: string; view: ConversationProject };
-const listeners = new Set<(next: Binding) => void>();
+export const listeners = new Set<(next: Binding) => void>();
 
 export function loadConversationProject(id: string, signal?: AbortSignal): Promise<ConversationProject> {
   return api<ConversationProject>(path(id), signal ? { signal } : {});
@@ -44,13 +44,4 @@ export function useConversationProjectBinding(id: string | undefined, enabled: b
   }, [enabled, id, manager, owner]);
   return enabled && binding && binding.owner === owner && binding.manager === manager && binding.view.conversation_id === id
     ? binding.view : undefined;
-}
-
-/** Binds the conversation to project (a slug); "" takes it out of its project. Answers the binding as now saved. */
-export async function saveConversationProject(id: string, project: string): Promise<ConversationProject> {
-  const owner = credentialOwner();
-  const manager = shownManager();
-  const view = await api<ConversationProject>(path(id), { method: "PUT", json: { project } });
-  listeners.forEach((listener) => listener({ owner, manager, view }));
-  return view;
 }

@@ -1,6 +1,6 @@
 import { t } from "../i18n";
 import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationSource } from "./configuration/contract";
-import { field, enabled, subscribe, saveWorkspaceChoice } from "./project-workspace";
+import { field, enabled, subscribe, key, listeners } from "./project-workspace";
 
 function document_(): ConfigurationDocument {
   const value = enabled();
@@ -28,3 +28,12 @@ export const projectWorkspaceSource: ConfigurationSource = {
   },
   subscribe,
 };
+
+function saveWorkspaceChoice(value: boolean | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value ? "1" : "0");
+  } catch { return false; }
+  listeners.forEach((listener) => listener());
+  return true;
+}
