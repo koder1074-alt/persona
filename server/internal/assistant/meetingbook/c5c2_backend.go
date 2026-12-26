@@ -604,6 +604,18 @@ func (b *c5c2Backend) Deliver(ctx context.Context, req DeliverRequest) (DeliverR
 		for _, destination := range req.Destinations {
 			switch destination {
 			case DestinationFeishu:
+				if req.Kind == DeliverMinutes {
+					taken, err := b.returnMinutes(ctx, req.DomainRef.RecordingID)
+					if err != nil {
+						out.Results = append(out.Results, DestinationResult{Destination: destination, State: "unknown", Detail: err.Error()})
+						out.Unknown = true
+						continue
+					}
+					if taken {
+						out.Results = append(out.Results, DestinationResult{Destination: destination, State: "sent"})
+						continue
+					}
+				}
 				if err := a.FeishuPushKeyed(ctx, "", "", req.Title, c5c2DeliveryBody(req), req.OccurrenceKey+"_"); err != nil {
 					out.Results = append(out.Results, DestinationResult{Destination: destination, State: "unknown", Detail: err.Error()})
 					out.Unknown = true

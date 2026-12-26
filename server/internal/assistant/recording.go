@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/lifecycle"
 	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
@@ -58,8 +57,6 @@ func (s *Service) enterRecordingWriter(w http.ResponseWriter, r *http.Request) (
 	}
 	return release, true
 }
-
-func (s *Service) recordingWait(time.Duration) {}
 
 func withRecording(caps []string, svc *Service) []string {
 	on := meetingbook.RecordingInBuild(moduleswitch.Set{})

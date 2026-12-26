@@ -20,6 +20,10 @@ type MeetingRoomHost interface {
 	GuestSetRoom(ctx context.Context, machine, id, recording string, tools ...string) error
 	OriginSet(ctx context.Context, machine, id, origin, ref, ext string)
 	OriginDrop(ctx context.Context, id string)
+	GuestDrop(ctx context.Context, id string) error
+	Call(ctx context.Context, device, method string, params, out any) error
+	SessionsChanged(machine string)
+	Logf(format string, args ...any)
 	TitleFixed(machine, id string, started time.Time, kind, topic string)
 	Lang(ctx context.Context) i18n.Lang
 	Location(ctx context.Context) *time.Location
