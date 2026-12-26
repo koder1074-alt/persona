@@ -311,11 +311,24 @@ function findTableBlockAt(lines: readonly string[], index: number): { start: num
   return { start, end };
 }
 
+function sliceUtf16Safe(line: string, maxUnits: number): string {
+  if (maxUnits <= 0) return '';
+  let end = Math.min(line.length, maxUnits);
+  if (end > 0 && end < line.length) {
+    const prev = line.charCodeAt(end - 1);
+    const next = line.charCodeAt(end);
+    if (prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+      end--;
+    }
+  }
+  return line.slice(0, end);
+}
+
 function unclosedFenceMarker(lines: readonly string[]): string {
   let openChar = '';
   let openLen = 0;
   for (const line of lines) {
-    const match = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (!match) continue;
     const marker = match[1];
     const ch = marker[0];
@@ -363,7 +376,7 @@ export function clipMarkdownPreview(
   }
 
   if (cutLine === 0) {
-    const first = lines[0].slice(0, maxChars);
+    const first = sliceUtf16Safe(lines[0], maxChars);
     const fence = unclosedFenceMarker([first]);
     return {
       preview: fence ? first + '\n' + fence + '\n…' : first + '…',
@@ -371,9 +384,9 @@ export function clipMarkdownPreview(
     };
   }
 
-  // If the cut lands inside a Markdown table block, either finish the short tail (1-3 rows)
-  // within a reasonable budget or stop cleanly before an incomplete/header-only table.
-  if (cutLine < lines.length) {
+  // If the cut lands inside a Markdown table block (outside an open code fence), either finish
+  // the short tail (1-3 rows) within a reasonable budget or stop cleanly before an incomplete table.
+  if (cutLine < lines.length && !unclosedFenceMarker(lines.slice(0, cutLine))) {
     const table = findTableBlockAt(lines, cutLine);
     if (table && table.start < cutLine) {
       const remainingRows = table.end - cutLine + 1;
@@ -396,7 +409,7 @@ export function clipMarkdownPreview(
   }
 
   // Avoid leaving a bare opening fence line with zero code content inside.
-  if (keptLines.length > 1 && unclosedFenceMarker(keptLines) && /^\s*(`{3,}|~{3,})/.test(keptLines[keptLines.length - 1])) {
+  if (keptLines.length > 1 && unclosedFenceMarker(keptLines) && !unclosedFenceMarker(keptLines.slice(0, -1))) {
     keptLines.pop();
     while (keptLines.length > 1 && !keptLines[keptLines.length - 1].trim()) {
       keptLines.pop();
