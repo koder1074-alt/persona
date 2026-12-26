@@ -668,9 +668,18 @@ func extract(r io.Reader, dir string) error {
 			}
 			return fmt.Errorf("refusing a path outside the package: %s", h.Name)
 		}
-		// JoinUnder accepted a relative name beneath dir, so name itself is
-		// the slash-separated path ensureNotSymlinked walks.
-		rel := name
+		// Derive the symlink-walk path from the exact target JoinUnder
+		// validated, so it cannot disagree with the path actually opened even
+		// if separator normalization changes the spelling of name.
+		absDir, absErr := filepath.Abs(dir)
+		if absErr != nil {
+			return fmt.Errorf("refusing a path outside the package: %s", h.Name)
+		}
+		rel, relErr := filepath.Rel(absDir, target)
+		if relErr != nil || rel == ".." ||
+			strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("refusing a path outside the package: %s", h.Name)
+		}
 		switch h.Typeflag {
 		case tar.TypeDir:
 			if err := ensureNotSymlinked(dir, rel); err != nil {

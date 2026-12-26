@@ -395,6 +395,16 @@ func TestExtractRejectsNamesWithNULControlAndBackslash(t *testing.T) {
 			wantText: "invalid path",
 		},
 		{
+			name:     "backslash traversal",
+			entry:    rawTarEntry{name: `sub\..\file`, typeflag: tar.TypeReg, size: 1, payload: []byte("x")},
+			wantText: "invalid path",
+		},
+		{
+			name:     "backslash nested",
+			entry:    rawTarEntry{name: `a\b`, typeflag: tar.TypeReg, size: 1, payload: []byte("x")},
+			wantText: "invalid path",
+		},
+		{
 			name:     "control byte",
 			entry:    rawTarEntry{name: "skills\x01evil.md", typeflag: tar.TypeReg, size: 1, payload: []byte("x")},
 			wantText: "invalid path",
