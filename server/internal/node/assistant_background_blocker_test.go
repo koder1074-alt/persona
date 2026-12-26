@@ -281,8 +281,8 @@ func TestSameRoleSupervisionPolicyRevisionDeliversAndRecyclesWhileRealRoleChange
 	p1.tasksObserved = true
 	p1.written = nil
 	p1.mu.Unlock()
-
-	// Real role change (main -> side) MUST still be refused with reason="background_tasks".
+	// Compaction lets the new policy reach the role check despite the frozen opening.
+	f.n.contextCompacted(id)
 	execSide := cliExec().withSupervision(&sidePolicy).withSupervisionRole(&roleSide)
 	if _, err := f.n.assistantSend(ctx, id, cwd, "claude", "role change", nil, "", "", execSide); err == nil {
 		t.Fatal("expected real role change to be refused while background task runs")
