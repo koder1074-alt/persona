@@ -58,39 +58,36 @@ func (n *Node) reconcileStaleTurnWith(p *assistantProc, timing nodeassistant.Sta
 	n.mu.Lock()
 	_, recovering := n.recoveryReg().Get(p.id)
 	n.mu.Unlock()
-	if recovering {
-		return false
-	}
 	now := time.Now()
 	p.mu.Lock()
-	due := nodeassistant.StaleCheckDue(p.staleWorkingLocked(), p.quiet(), now, p.staleLooked, timing)
-	if due {
+	anyWorking, staleWorking := p.workingLocked(), p.staleWorkingLocked()
+	quiet := p.quiet()
+	reason := nodeassistant.StaleProbeRejection(
+		anyWorking, staleWorking, recovering, len(p.tasks), quiet, now, p.staleLooked, timing,
+	)
+	if reason == nodeassistant.StaleAllowed {
 		p.staleLooked = now
 	}
 	out := p.lastOut.Load()
 	p.mu.Unlock()
-	if !due {
+	if reason != nodeassistant.StaleAllowed {
+		nodeassistant.LogStaleRejection(p.id, reason, quiet, n.logf)
 		return false
 	}
 	status, since, ok := claudeTurn(n, p)
-	if !nodeassistant.ClaudeRuntimeRecordIdle(status, since, now, ok, timing) {
-		return false
-	}
-	path := n.transcriptPath(p.id)
-	if path == "" {
-		return false
-	}
-	if over, known := nodeassistant.TranscriptTurnOver(path); !known || !over {
+	if reason := nodeassistant.ClaudeEvidenceRejection(status, since, now, ok, timing, p.id, n.transcriptPath); reason != nodeassistant.StaleAllowed {
+		nodeassistant.LogStaleRejection(p.id, reason, quiet, n.logf)
 		return false
 	}
 	p.mu.Lock()
 	if !p.alive() || p.lastOut.Load() != out || p.reading.Load() > 0 || !p.staleWorkingLocked() {
 		p.mu.Unlock() // it printed meanwhile, or something of its own began
+		nodeassistant.LogStaleRejection(p.id, nodeassistant.StaleStateChanged, quiet, n.logf)
 		return false
 	}
 	busy, held := p.busy, len(p.written)
 	p.busy, p.written = false, nil
-	quiet := p.quiet()
+	quiet = p.quiet()
 	p.mu.Unlock()
 	n.logf("assistant %s: working (busy %v, %d messages held) with nothing printed for %s, but Claude Code says %s since %s and the transcript's turn ended: the turn is over",
 		short(p.id), busy, held, quiet.Round(time.Second), status, since.UTC().Format(time.RFC3339))
