@@ -398,13 +398,33 @@ func staleInvestigationCancelAllowed(cur Todo, checked []TodoAgent, workersGone 
 			!cur.Supervision.Investigation.current(cur, cur.Supervision) &&
 			sameActiveAgents(activeTodoAgents(cur), checked))
 }
-func followUpFact(parent, target Todo) closeoutgate.FollowUp {
+func todoHasChildrenLocked(book map[string]*Todo, id string) bool {
+	if id == "" {
+		return false
+	}
+	for _, t := range book {
+		if t != nil && t.PartOf == id {
+			return true
+		}
+	}
+	return false
+}
+func followUpFactWithChildren(parent, target Todo, hasChildren bool) closeoutgate.FollowUp {
 	doneWhen, criteria := []string(nil), []db.TodoCriterion(nil)
 	var resumedAt *time.Time
 	if target.Supervision != nil {
 		doneWhen, criteria, resumedAt = target.Supervision.DoneWhen, target.Supervision.Criteria, target.Supervision.ResumedAt
 	}
-	return closeoutgate.NewFollowUp(target.ID, parent.ID, target.PartOf, target.Title, target.Notes, target.DoneBy, target.StartError, doneWhen, criteria, target.After, target.DoneAt, target.Cancelled(), target.isConcern(), target.Supervision != nil && target.Supervision.Supervisor != "").WithBindRoot(parent.PartOf).WithCycleTimes(target.ReopenedAt, resumedAt)
+	return closeoutgate.NewFollowUp(target.ID, parent.ID, target.PartOf, target.Title, target.Notes, target.DoneBy, target.StartError, doneWhen, criteria, target.After, target.DoneAt, target.Cancelled(), target.isConcern(), target.Supervision != nil && target.Supervision.Supervisor != "").WithBindRoot(parent.PartOf).WithCycleTimes(target.ReopenedAt, resumedAt).WithHasChildren(hasChildren)
+}
+func followUpFact(s *Service, parent, target Todo) closeoutgate.FollowUp {
+	hasChildren := false
+	if s != nil {
+		s.todos.mu.RLock()
+		hasChildren = todoHasChildrenLocked(s.todos.todos, target.ID)
+		s.todos.mu.RUnlock()
+	}
+	return followUpFactWithChildren(parent, target, hasChildren)
 }
 func (s *Service) investigationActionCovered(ctx context.Context, parent Todo, f recordedFinding, closing bool) bool {
 	ids := f.Disposition.followUpIDs()
@@ -418,7 +438,7 @@ func (s *Service) investigationActionCovered(ctx context.Context, parent Todo, f
 		}
 		abandoned := s.ownerAbandonedFollowUp(ctx, target, f)
 		if abandoned && target.DoneAt == nil ||
-			!followUpFact(parent, target).OpenCovered(closing || parent.DoneAt != nil, f.Next) && !(target.Cancelled() && abandoned) {
+			!followUpFact(s, parent, target).OpenCovered(closing || parent.DoneAt != nil, f.Next) && !(target.Cancelled() && abandoned) {
 			return false
 		}
 	}
@@ -461,7 +481,7 @@ func (s *Service) findingDoneCovered(parent Todo, v *Supervision, next string) b
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
 	for _, target := range s.todos.todos {
-		if target != nil && followUpFact(parent, *target).CompletedMet(next) {
+		if target != nil && followUpFactWithChildren(parent, *target, todoHasChildrenLocked(s.todos.todos, target.ID)).CompletedMet(next) {
 			return true
 		}
 	}
@@ -510,7 +530,7 @@ func (s *Service) staleFollowUpsResolved(ctx context.Context, parent Todo, f rec
 	for _, id := range f.Disposition.followUpIDs() {
 		target, ok := s.todoNow(id)
 		if !ok && !f.deletedOwnerAbandonment(id) ||
-			ok && !followUpFact(parent, target).StaleResolved(f.Next, target.Cancelled() && s.ownerAbandonedFollowUp(ctx, target, f)) {
+			ok && !followUpFact(s, parent, target).StaleResolved(f.Next, target.Cancelled() && s.ownerAbandonedFollowUp(ctx, target, f)) {
 			return false
 		}
 	}
@@ -608,7 +628,7 @@ func (s *Service) findingCloseoutFacts(ctx context.Context, t Todo, v *Supervisi
 	case len(d.followUpIDs()) > 0:
 		for _, id := range d.followUpIDs() {
 			if target, ok := s.todoNow(id); ok {
-				b.FollowUp(id, true, followUpFact(t, target), s.ownerAbandonedFollowUp(ctx, target, f))
+				b.FollowUp(id, true, followUpFact(s, t, target), s.ownerAbandonedFollowUp(ctx, target, f))
 			} else if f.deletedOwnerAbandonment(id) {
 				b.DeletedAbandonedFollowUp(id)
 			} else {
@@ -764,14 +784,11 @@ func (s *Service) autoBindFindingFollowUps(ctx context.Context, parent Todo, in 
 			if !ok {
 				continue
 			}
-			plan := followUpFact(parent, target).BindPlanFor(next)
+			plan := followUpFact(s, parent, target).BindPlanFor(next)
 			if plan.SetPartOf() {
-				updated, err := s.editTodo(ctx, id, db.TodoEdit{PartOf: &bindRoot})
-				if err != nil {
+				if _, err := s.editTodo(ctx, id, db.TodoEdit{PartOf: &bindRoot}); err != nil {
 					s.logf("closeout gate: auto-bind follow-up %s to %s: %v", id, bindRoot, err)
-					continue
 				}
-				target = updated
 			}
 			if notes := plan.Note(); notes != "" {
 				if _, err := s.editTodo(ctx, id, db.TodoEdit{Notes: &notes}); err != nil {
@@ -969,7 +986,7 @@ func (s *Service) receivedFindingsTransitionError(ctx context.Context, t Todo, c
 		if !ok {
 			parentTodo = Todo{ID: received.ParentID}
 		}
-		fu := followUpFact(parentTodo, t)
+		fu := followUpFact(s, parentTodo, t)
 		if (t.Supervision != nil && taskapp.FindingActionMetSince(t.Supervision.Criteria, f.Next, t.ReopenedAt, t.Supervision.ResumedAt)) || !ownerCancel && fu.CriteriaSatisfy(f.Next) || slices.ContainsFunc(checks, func(c ReviewCheck) bool {
 			return sameCriterion(c.Criterion, f.Next) && c.Met && strings.TrimSpace(c.Evidence) != ""
 		}) {
