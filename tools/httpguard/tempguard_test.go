@@ -812,6 +812,127 @@ func f() {
 	}
 }
 
+func TestTempGuardCarrierFieldIsolation(t *testing.T) {
+	// Reading an unrelated struct field must not transfer the resource stored
+	// under another field.
+	leak := `package x
+import "os"
+type S struct{ path, bytes string }
+func f() string {
+	tmp, _ := os.CreateTemp("", "x-*")
+	cur := S{path: tmp.Name(), bytes: "payload"}
+	return cur.bytes
+}`
+	if findings := tempGuardScanSource(t, leak); !tempGuardHasKind(findings, KindUnremovedTemp) {
+		t.Fatalf("unrelated field read must not escape the path resource: %v", findings)
+	}
+
+	// Reading the matching field and passing it to a user callee does transfer.
+	escaped := `package x
+import "os"
+type S struct{ path string }
+func take(string) {}
+func f() {
+	tmp, _ := os.CreateTemp("", "x-*")
+	cur := S{path: tmp.Name()}
+	take(cur.path)
+}`
+	if findings := tempGuardScanSource(t, escaped); tempGuardHasKind(findings, KindUnremovedTemp) {
+		t.Fatalf("matching field passed to external callee must escape: %v", findings)
+	}
+
+	// A whole-value ("") carrier read matches any field entry.
+	whole := `package x
+import "os"
+type S struct{ path string }
+func f() *S {
+	tmp, _ := os.CreateTemp("", "x-*")
+	cur := S{path: tmp.Name()}
+	return cur
+}`
+	if findings := tempGuardScanSource(t, whole); tempGuardHasKind(findings, KindUnremovedTemp) {
+		t.Fatalf("whole carrier return must escape all fields: %v", findings)
+	}
+}
+
+func TestTempGuardCarrierScopeIsolation(t *testing.T) {
+	// Same-named carriers in nested blocks must not cross-talk: handing the
+	// inner carrier to a callee must not mark the outer block's resource
+	// escaped.
+	src := `package x
+import "os"
+type S struct{ path string }
+func take(string) {}
+func f() {
+	outer, _ := os.CreateTemp("", "outer-*")
+	cur := S{path: outer.Name()}
+	{
+		inner, _ := os.CreateTemp("", "inner-*")
+		cur := S{path: inner.Name()}
+		take(cur.path)
+	}
+}`
+	findings := tempGuardScanSource(t, src)
+	var leaks []Finding
+	for _, fd := range findings {
+		if fd.Kind == KindUnremovedTemp {
+			leaks = append(leaks, fd)
+		}
+	}
+	if len(leaks) != 1 {
+		t.Fatalf("expected exactly the outer leak, got %v", findings)
+	}
+	if leaks[0].Line != 6 {
+		t.Fatalf("expected outer CreateTemp at line 6, got %+v", leaks[0])
+	}
+}
+
+func TestTempGuardReturnNameAndAppend(t *testing.T) {
+	// Returning tmp.Name() or an append of a local slice transfers ownership
+	// to the caller; these must not be reported as leaks.
+	noLeak := []string{
+		`package x
+import "os"
+func f() string {
+	tmp, _ := os.CreateTemp("", "x-*")
+	return tmp.Name()
+}`,
+		`package x
+import "os"
+func f() []*os.File {
+	var local []*os.File
+	tmp, _ := os.CreateTemp("", "x-*")
+	return append(local, tmp)
+}`,
+		`package x
+import "os"
+type chunkInfo struct{ path string }
+func f() []chunkInfo {
+	var local []chunkInfo
+	tmp, _ := os.CreateTemp("", "x-*")
+	return append(local, chunkInfo{path: tmp.Name()})
+}`,
+	}
+	for i, src := range noLeak {
+		findings := tempGuardScanSource(t, src)
+		if tempGuardHasKind(findings, KindUnremovedTemp) {
+			t.Fatalf("case %d: returned name/append must escape: %v", i, findings)
+		}
+	}
+
+	// A formatting call only consumes the value and is not an ownership
+	// transfer, so the resource still leaks.
+	leak := `package x
+import ("fmt"; "os")
+func f() error {
+	tmp, _ := os.CreateTemp("", "x-*")
+	return fmt.Errorf("path %s", tmp.Name())
+}`
+	if findings := tempGuardScanSource(t, leak); !tempGuardHasKind(findings, KindUnremovedTemp) {
+		t.Fatalf("fmt.Errorf must not count as takeover: %v", findings)
+	}
+}
+
 func TestTempGuardDeclarationPositionDoesNotShadowEarlyUse(t *testing.T) {
 	// A later same-block redeclaration must not move the declaration point or
 	// attach its initializer to an earlier use; the earlier read-only open
@@ -977,6 +1098,119 @@ func f(clean string) {
 		if tempGuardHasKind(findings, KindPredictableTempPath) {
 			t.Fatalf("case %d: transform call propagated temp taint: %v", i, findings)
 		}
+	}
+}
+
+func TestTempGuardTransformTaintRules(t *testing.T) {
+	// Transforms that can preserve a shared-root prefix keep taint; only a
+	// TrimPrefix that actually strips the shared root clears it.
+	tainted := []struct {
+		name string
+		src  string
+	}{
+		{"TrimSpace keeps root", `package x
+import ("os"; "strings")
+func f() { p := strings.TrimSpace("/tmp/x"); os.WriteFile(p, nil, 0o600) }`},
+		{"TrimSuffix keeps leading root", `package x
+import ("os"; "strings")
+func f() { p := strings.TrimSuffix("/tmp/x", "/x"); os.WriteFile(p, nil, 0o600) }`},
+		{"TrimPrefix with non-root prefix keeps taint", `package x
+import ("os"; "strings")
+func f() { p := strings.TrimPrefix("/tmp/x", "x"); os.WriteFile(p, nil, 0o600) }`},
+		{"Replace source taints", `package x
+import ("os"; "strings")
+func f() { p := strings.Replace("/tmp/x", "x", "y", -1); os.WriteFile(p, nil, 0o600) }`},
+		{"ReplaceAll replacement taints", `package x
+import ("os"; "strings")
+func f() { p := strings.ReplaceAll("abc", "b", "/tmp/x"); os.WriteFile(p, nil, 0o600) }`},
+	}
+	for _, tc := range tainted {
+		t.Run(tc.name, func(t *testing.T) {
+			findings := tempGuardScanSource(t, tc.src)
+			if !tempGuardHasKind(findings, KindPredictableTempPath) {
+				t.Fatalf("expected predictable-path finding: %v", findings)
+			}
+		})
+	}
+
+	clean := []struct {
+		name string
+		src  string
+	}{
+		{"TrimPrefix stripping root clears taint", `package x
+import ("os"; "strings")
+func f() { p := strings.TrimPrefix("/tmp/x", "/tmp/"); os.WriteFile(p, nil, 0o600) }`},
+		{"TrimPrefix os.TempDir strips taint", `package x
+import ("os"; "strings")
+func f() { p := strings.TrimPrefix("/tmp/x", os.TempDir()); os.WriteFile(p, nil, 0o600) }`},
+		{"HasPrefix result carries no path", `package x
+import ("os"; "strings")
+func f() { os.WriteFile(strings.HasPrefix("/tmp/x", "/tmp"), nil, 0o600) }`},
+		{"Index result carries no path", `package x
+import ("os"; "strings")
+func f() { os.WriteFile(strings.Index("/tmp/x", "x"), nil, 0o600) }`},
+		{"LastIndex result carries no path", `package x
+import ("os"; "strings")
+func f() { os.WriteFile(strings.LastIndex("/tmp/x", "x"), nil, 0o600) }`},
+	}
+	for _, tc := range clean {
+		t.Run(tc.name, func(t *testing.T) {
+			findings := tempGuardScanSource(t, tc.src)
+			if tempGuardHasKind(findings, KindPredictableTempPath) {
+				t.Fatalf("transform should not propagate taint: %v", findings)
+			}
+		})
+	}
+}
+
+func TestTempGuardDotImportPreciseStdlib(t *testing.T) {
+	// A user function with a name not exported by the dot-imported package is
+	// an external takeover even though a stdlib package is dot-imported.
+	userFunc := `package x
+import . "os"
+func take(*File) {}
+func f() {
+	tmp, _ := CreateTemp("", "x-*")
+	take(tmp)
+}`
+	if findings := tempGuardScanSource(t, userFunc); tempGuardHasKind(findings, KindUnremovedTemp) {
+		t.Fatalf("user callee under dot os must count as takeover: %v", findings)
+	}
+
+	// A real dot-imported stdlib call stays stdlib (path-only use does not
+	// take ownership), so the resource remains reported.
+	stdlibCall := `package x
+import . "os"
+func f() {
+	tmp, _ := CreateTemp("", "x-*")
+	WriteFile(tmp.Name(), []byte("x"), 0o600)
+}`
+	if findings := tempGuardScanSource(t, stdlibCall); !tempGuardHasKind(findings, KindUnremovedTemp) {
+		t.Fatalf("dot-imported WriteFile must not count as takeover: %v", findings)
+	}
+
+	// Dot-imported string transforms are recognized by actual export names.
+	transform := `package x
+import ("os"; . "strings")
+func f() {
+	p := TrimPrefix("/tmp/x", "/tmp/")
+	os.WriteFile(p, nil, 0o600)
+}`
+	if findings := tempGuardScanSource(t, transform); tempGuardHasKind(findings, KindPredictableTempPath) {
+		t.Fatalf("dot-imported TrimPrefix should clear stripped taint: %v", findings)
+	}
+
+	// A package-level user function shadowing a strings name under dot os is
+	// not an os export and keeps external-callee treatment.
+	shadow := `package x
+import . "os"
+func TrimPrefix(s, prefix string) string { return s }
+func f() {
+	tmp, _ := CreateTemp("", "x-*")
+	_ = TrimPrefix(tmp.Name(), "x")
+}`
+	if findings := tempGuardScanSource(t, shadow); tempGuardHasKind(findings, KindUnremovedTemp) {
+		t.Fatalf("user TrimPrefix under dot os must be treated as takeover: %v", findings)
 	}
 }
 

@@ -64,14 +64,13 @@ var tempGuardOSFlagValues = map[string]int64{
 // tempGuardWriteFlagBits are the flags that make an open a write/create sink.
 var tempGuardWriteFlagBits int64 = 0x1 | 0x2 | 0x40 | 0x200 | 0x400 // WRONLY|RDWR|CREATE|TRUNC|APPEND
 
-// tempGuardNonPropagatingCalls are string/path transformation or predicate
-// functions whose pattern/old/relative-path arguments must not infect the
-// result with a temp-root taint (e.g. TrimPrefix(clean, "/tmp/")).
-var tempGuardNonPropagatingCalls = map[string]bool{
-	"TrimPrefix": true, "TrimSuffix": true, "Trim": true, "TrimSpace": true,
-	"Replace": true, "ReplaceAll": true, "HasPrefix": true, "HasSuffix": true,
-	"Contains": true, "EqualFold": true, "Index": true, "IndexByte": true,
-	"IndexAny": true, "LastIndex": true, "Rel": true,
+// tempGuardPathFreeCalls are strings/path predicates and position lookup
+// functions whose result is a bool/int (or filepath.Rel, which strips the
+// base) and therefore never carries a path taint.
+var tempGuardPathFreeCalls = map[string]bool{
+	"HasPrefix": true, "HasSuffix": true, "Contains": true, "EqualFold": true,
+	"Index": true, "IndexByte": true, "IndexAny": true, "LastIndex": true,
+	"Rel": true,
 }
 
 // tempGuardImportInfo records import aliases and package paths.
@@ -81,8 +80,12 @@ type tempGuardImportInfo struct {
 	dotOS       bool
 	// qualifiers maps every explicit/default qualifier to its import path.
 	qualifiers map[string]string
-	// dotStdlib/dotExternal record dot-imported packages by stdlib status.
-	dotStdlib   bool
+	// dotStdlibPaths are the actual standard-library packages dot-imported
+	// in this file; bare calls are stdlib only when the name is exported by
+	// one of these packages (see tempGuardStdlibExportedNames).
+	dotStdlibPaths []string
+	// dotExternal records dot-imported third-party packages, whose bare
+	// calls are treated as possible ownership transfer.
 	dotExternal bool
 }
 
@@ -96,6 +99,48 @@ func tempGuardIsStdlibPath(path string) bool {
 		first = path[:i]
 	}
 	return !strings.Contains(first, ".")
+}
+
+// tempGuardDotStdlibExports lists exported top-level names of the
+// stdlib packages relevant to lifecycle/taint classification, used to
+// match bare calls under dot imports. The table is static so the gate
+// works under -trimpath, which clears runtime.GOROOT; packages absent
+// here conservatively classify bare calls as external (ownership-taking).
+var tempGuardDotStdlibExports = map[string]map[string]bool{
+	"os":              {"Args": true, "Chdir": true, "Chmod": true, "Chown": true, "Chtimes": true, "Clearenv": true, "CopyFS": true, "Create": true, "CreateTemp": true, "DevNull": true, "DirFS": true, "Environ": true, "ErrClosed": true, "ErrDeadlineExceeded": true, "ErrExist": true, "ErrInvalid": true, "ErrNoDeadline": true, "ErrNoHandle": true, "ErrNotExist": true, "ErrPermission": true, "ErrProcessDone": true, "Executable": true, "Exit": true, "Expand": true, "ExpandEnv": true, "FindProcess": true, "Getegid": true, "Getenv": true, "Geteuid": true, "Getgid": true, "Getgroups": true, "Getpagesize": true, "Getpid": true, "Getppid": true, "Getuid": true, "Getwd": true, "Hostname": true, "Interrupt": true, "IsExist": true, "IsNotExist": true, "IsPathSeparator": true, "IsPermission": true, "IsTimeout": true, "Kill": true, "Lchown": true, "Link": true, "LookupEnv": true, "Lstat": true, "Mkdir": true, "MkdirAll": true, "MkdirTemp": true, "ModeAppend": true, "ModeCharDevice": true, "ModeDevice": true, "ModeDir": true, "ModeExclusive": true, "ModeIrregular": true, "ModeNamedPipe": true, "ModePerm": true, "ModeSetgid": true, "ModeSetuid": true, "ModeSocket": true, "ModeSticky": true, "ModeSymlink": true, "ModeTemporary": true, "ModeType": true, "NewFile": true, "NewSyscallError": true, "O_APPEND": true, "O_CREATE": true, "O_EXCL": true, "O_RDONLY": true, "O_RDWR": true, "O_SYNC": true, "O_TRUNC": true, "O_WRONLY": true, "Open": true, "OpenFile": true, "OpenInRoot": true, "OpenRoot": true, "PathListSeparator": true, "PathSeparator": true, "Pipe": true, "ReadDir": true, "ReadFile": true, "Readlink": true, "Remove": true, "RemoveAll": true, "Rename": true, "SEEK_CUR": true, "SEEK_END": true, "SEEK_SET": true, "SameFile": true, "Setenv": true, "StartProcess": true, "Stat": true, "Stderr": true, "Stdin": true, "Stdout": true, "Symlink": true, "TempDir": true, "Truncate": true, "Unsetenv": true, "UserCacheDir": true, "UserConfigDir": true, "UserHomeDir": true, "WriteFile": true},
+	"io":              {"Copy": true, "CopyBuffer": true, "CopyN": true, "Discard": true, "EOF": true, "ErrClosedPipe": true, "ErrNoProgress": true, "ErrShortBuffer": true, "ErrShortWrite": true, "ErrUnexpectedEOF": true, "LimitReader": true, "MultiReader": true, "MultiWriter": true, "NewOffsetWriter": true, "NewSectionReader": true, "NopCloser": true, "Pipe": true, "ReadAll": true, "ReadAtLeast": true, "ReadFull": true, "SeekCurrent": true, "SeekEnd": true, "SeekStart": true, "TeeReader": true, "WriteString": true},
+	"io/ioutil":       {"Discard": true, "NopCloser": true, "ReadAll": true, "ReadDir": true, "ReadFile": true, "TempDir": true, "TempFile": true, "WriteFile": true},
+	"fmt":             {"Append": true, "Appendf": true, "Appendln": true, "Errorf": true, "FormatString": true, "Fprint": true, "Fprintf": true, "Fprintln": true, "Fscan": true, "Fscanf": true, "Fscanln": true, "Print": true, "Printf": true, "Println": true, "Scan": true, "Scanf": true, "Scanln": true, "Sprint": true, "Sprintf": true, "Sprintln": true, "Sscan": true, "Sscanf": true, "Sscanln": true},
+	"log":             {"Default": true, "Fatal": true, "Fatalf": true, "Fatalln": true, "Flags": true, "LUTC": true, "Ldate": true, "Llongfile": true, "Lmicroseconds": true, "Lmsgprefix": true, "Lshortfile": true, "LstdFlags": true, "Ltime": true, "New": true, "Output": true, "Panic": true, "Panicf": true, "Panicln": true, "Prefix": true, "Print": true, "Printf": true, "Println": true, "SetFlags": true, "SetOutput": true, "SetPrefix": true, "Writer": true},
+	"strings":         {"Clone": true, "Compare": true, "Contains": true, "ContainsAny": true, "ContainsFunc": true, "ContainsRune": true, "Count": true, "Cut": true, "CutLast": true, "CutPrefix": true, "CutSuffix": true, "EqualFold": true, "Fields": true, "FieldsFunc": true, "FieldsFuncSeq": true, "FieldsSeq": true, "HasPrefix": true, "HasSuffix": true, "Index": true, "IndexAny": true, "IndexByte": true, "IndexFunc": true, "IndexRune": true, "Join": true, "LastIndex": true, "LastIndexAny": true, "LastIndexByte": true, "LastIndexFunc": true, "Lines": true, "Map": true, "NewReader": true, "NewReplacer": true, "Repeat": true, "Replace": true, "ReplaceAll": true, "Split": true, "SplitAfter": true, "SplitAfterN": true, "SplitAfterSeq": true, "SplitN": true, "SplitSeq": true, "Title": true, "ToLower": true, "ToLowerSpecial": true, "ToTitle": true, "ToTitleSpecial": true, "ToUpper": true, "ToUpperSpecial": true, "ToValidUTF8": true, "Trim": true, "TrimFunc": true, "TrimLeft": true, "TrimLeftFunc": true, "TrimPrefix": true, "TrimRight": true, "TrimRightFunc": true, "TrimSpace": true, "TrimSuffix": true},
+	"bytes":           {"Clone": true, "Compare": true, "Contains": true, "ContainsAny": true, "ContainsFunc": true, "ContainsRune": true, "Count": true, "Cut": true, "CutLast": true, "CutPrefix": true, "CutSuffix": true, "Equal": true, "EqualFold": true, "ErrTooLarge": true, "Fields": true, "FieldsFunc": true, "FieldsFuncSeq": true, "FieldsSeq": true, "HasPrefix": true, "HasSuffix": true, "Index": true, "IndexAny": true, "IndexByte": true, "IndexFunc": true, "IndexRune": true, "Join": true, "LastIndex": true, "LastIndexAny": true, "LastIndexByte": true, "LastIndexFunc": true, "Lines": true, "Map": true, "MinRead": true, "NewBuffer": true, "NewBufferString": true, "NewReader": true, "Repeat": true, "Replace": true, "ReplaceAll": true, "Runes": true, "Split": true, "SplitAfter": true, "SplitAfterN": true, "SplitAfterSeq": true, "SplitN": true, "SplitSeq": true, "Title": true, "ToLower": true, "ToLowerSpecial": true, "ToTitle": true, "ToTitleSpecial": true, "ToUpper": true, "ToUpperSpecial": true, "ToValidUTF8": true, "Trim": true, "TrimFunc": true, "TrimLeft": true, "TrimLeftFunc": true, "TrimPrefix": true, "TrimRight": true, "TrimRightFunc": true, "TrimSpace": true, "TrimSuffix": true},
+	"path":            {"Base": true, "Clean": true, "Dir": true, "ErrBadPattern": true, "Ext": true, "IsAbs": true, "Join": true, "Match": true, "Split": true},
+	"path/filepath":   {"Abs": true, "Base": true, "Clean": true, "Dir": true, "ErrBadPattern": true, "EvalSymlinks": true, "Ext": true, "FromSlash": true, "Glob": true, "HasPrefix": true, "IsAbs": true, "IsLocal": true, "Join": true, "ListSeparator": true, "Localize": true, "Match": true, "Rel": true, "Separator": true, "SkipAll": true, "SkipDir": true, "Split": true, "SplitList": true, "ToSlash": true, "VolumeName": true, "Walk": true, "WalkDir": true},
+	"errors":          {"As": true, "AsType": true, "ErrUnsupported": true, "Is": true, "Join": true, "New": true, "Unwrap": true},
+	"sync":            {"NewCond": true, "OnceFunc": true, "OnceValue": true, "OnceValues": true},
+	"time":            {"ANSIC": true, "After": true, "AfterFunc": true, "April": true, "August": true, "Date": true, "DateOnly": true, "DateTime": true, "December": true, "February": true, "FixedZone": true, "Friday": true, "Hour": true, "January": true, "July": true, "June": true, "Kitchen": true, "Layout": true, "LoadLocation": true, "LoadLocationFromTZData": true, "Local": true, "March": true, "May": true, "Microsecond": true, "Millisecond": true, "Minute": true, "Monday": true, "Nanosecond": true, "NewTicker": true, "NewTimer": true, "November": true, "Now": true, "October": true, "Parse": true, "ParseDuration": true, "ParseInLocation": true, "RFC1123": true, "RFC1123Z": true, "RFC3339": true, "RFC3339Nano": true, "RFC822": true, "RFC822Z": true, "RFC850": true, "RubyDate": true, "Saturday": true, "Second": true, "September": true, "Since": true, "Sleep": true, "Stamp": true, "StampMicro": true, "StampMilli": true, "StampNano": true, "Sunday": true, "Thursday": true, "Tick": true, "TimeOnly": true, "Tuesday": true, "UTC": true, "Unix": true, "UnixDate": true, "UnixMicro": true, "UnixMilli": true, "Until": true, "Wednesday": true},
+	"context":         {"AfterFunc": true, "Background": true, "Canceled": true, "Cause": true, "DeadlineExceeded": true, "TODO": true, "WithCancel": true, "WithCancelCause": true, "WithDeadline": true, "WithDeadlineCause": true, "WithTimeout": true, "WithTimeoutCause": true, "WithValue": true, "WithoutCancel": true},
+	"sort":            {"Find": true, "Float64s": true, "Float64sAreSorted": true, "Ints": true, "IntsAreSorted": true, "IsSorted": true, "Reverse": true, "Search": true, "SearchFloat64s": true, "SearchInts": true, "SearchStrings": true, "Slice": true, "SliceIsSorted": true, "SliceStable": true, "Sort": true, "Stable": true, "Strings": true, "StringsAreSorted": true},
+	"strconv":         {"AppendBool": true, "AppendFloat": true, "AppendInt": true, "AppendQuote": true, "AppendQuoteRune": true, "AppendQuoteRuneToASCII": true, "AppendQuoteRuneToGraphic": true, "AppendQuoteToASCII": true, "AppendQuoteToGraphic": true, "AppendUint": true, "Atoi": true, "CanBackquote": true, "ErrRange": true, "ErrSyntax": true, "FormatBool": true, "FormatComplex": true, "FormatFloat": true, "FormatInt": true, "FormatUint": true, "IntSize": true, "IsGraphic": true, "IsPrint": true, "Itoa": true, "ParseBool": true, "ParseComplex": true, "ParseFloat": true, "ParseInt": true, "ParseUint": true, "Quote": true, "QuoteRune": true, "QuoteRuneToASCII": true, "QuoteRuneToGraphic": true, "QuoteToASCII": true, "QuoteToGraphic": true, "QuotedPrefix": true, "Unquote": true, "UnquoteChar": true},
+	"encoding/json":   {"CallMethodsWithLegacySemantics": true, "Compact": true, "DefaultOptionsV1": true, "FormatByteArrayAsArray": true, "FormatBytesWithLegacySemantics": true, "FormatDurationAsNano": true, "HTMLEscape": true, "Indent": true, "Marshal": true, "MarshalIndent": true, "MatchCaseSensitiveDelimiter": true, "MergeWithLegacySemantics": true, "NewDecoder": true, "NewEncoder": true, "OmitEmptyWithLegacySemantics": true, "ParseBytesWithLooseRFC4648": true, "ParseTimeWithLooseRFC3339": true, "ReportErrorsWithLegacySemantics": true, "StringifyWithLegacySemantics": true, "Unmarshal": true, "UnmarshalArrayFromAnyLength": true, "Valid": true},
+	"encoding/base64": {"NewDecoder": true, "NewEncoder": true, "NewEncoding": true, "NoPadding": true, "RawStdEncoding": true, "RawURLEncoding": true, "StdEncoding": true, "StdPadding": true, "URLEncoding": true},
+}
+
+// tempGuardStdlibExportedNames returns the known exported names for path;
+// a nil/unknown map is safe to index and yields false.
+func tempGuardStdlibExportedNames(path string) map[string]bool {
+	return tempGuardDotStdlibExports[path]
+}
+
+// dotStdlibExported reports whether name is exported by one of the stdlib
+// packages actually dot-imported in this file.
+func (ctx *tempGuardFileCtx) dotStdlibExported(name string) bool {
+	for _, path := range ctx.info.dotStdlibPaths {
+		if tempGuardStdlibExportedNames(path)[name] {
+			return true
+		}
+	}
+	return false
 }
 
 func tempGuardParseImports(file *ast.File) tempGuardImportInfo {
@@ -132,7 +177,7 @@ func tempGuardParseImports(file *ast.File) tempGuardImportInfo {
 				info.dotOS = true
 			}
 			if tempGuardIsStdlibPath(path) {
-				info.dotStdlib = true
+				info.dotStdlibPaths = append(info.dotStdlibPaths, path)
 			} else {
 				info.dotExternal = true
 			}
@@ -603,8 +648,9 @@ func (ctx *tempGuardFileCtx) calleeIsStdlib(call *ast.CallExpr) bool {
 		if ctx.shadowsNode(f.Name, f, f.Pos()) {
 			return false
 		}
-		// A dot-imported stdlib package provides this bare name.
-		return ctx.info.dotStdlib
+		// Only a name actually exported by a dot-imported stdlib package is
+		// stdlib; an unrelated package-level user function stays external.
+		return ctx.dotStdlibExported(f.Name)
 	}
 	return false
 }
@@ -656,8 +702,8 @@ func (ctx *tempGuardFileCtx) pathTainted(expr ast.Expr, node ast.Node, depth int
 				return false
 			}
 		}
-		if ctx.isNonPropagatingTransform(e) {
-			return false
+		if tainted, handled := ctx.pathTransformTainted(e, depth); handled {
+			return tainted
 		}
 		for _, arg := range e.Args {
 			if ctx.pathTainted(arg, node, depth+1) {
@@ -697,38 +743,123 @@ func (ctx *tempGuardFileCtx) pathTainted(expr ast.Expr, node ast.Node, depth int
 	return false
 }
 
-// isNonPropagatingTransform reports a strings/path transform or predicate
-// call whose pattern/relative arguments must not propagate temp-root taint.
-func (ctx *tempGuardFileCtx) isNonPropagatingTransform(call *ast.CallExpr) bool {
-	// The deny set is keyed by bare function name; qualify by import path.
+// pathTransformTainted reports how a strings/path transform propagates
+// temp-root taint. handled=false means the call is not a recognized stdlib
+// transform and the caller should inspect every argument.
+func (ctx *tempGuardFileCtx) pathTransformTainted(call *ast.CallExpr, depth int) (tainted bool, handled bool) {
 	var bare string
 	switch f := call.Fun.(type) {
 	case *ast.SelectorExpr:
 		bare = f.Sel.Name
-	case *ast.Ident:
-		bare = f.Name
-	default:
-		return false
-	}
-	if !tempGuardNonPropagatingCalls[bare] {
-		return false
-	}
-	// Only apply to the standard string/path packages; user functions with
-	// the same method name keep normal propagation.
-	switch f := call.Fun.(type) {
-	case *ast.SelectorExpr:
 		id, ok := f.X.(*ast.Ident)
 		if !ok || ctx.shadowsNode(id.Name, id, id.Pos()) {
-			return false
+			return false, false
 		}
 		pkg := ctx.info.qualifiers[id.Name]
 		base := pkg
 		if i := strings.LastIndex(pkg, "/"); i >= 0 {
 			base = pkg[i+1:]
 		}
-		return base == "strings" || base == "path" || base == "filepath"
+		if base != "strings" && base != "path" && base != "filepath" {
+			return false, false
+		}
 	case *ast.Ident:
-		return ctx.info.dotStdlib
+		bare = f.Name
+		if ctx.shadowsNode(bare, f, f.Pos()) || !ctx.dotPathPackageExported(bare) {
+			return false, false
+		}
+	default:
+		return false, false
+	}
+
+	if tempGuardPathFreeCalls[bare] {
+		// Predicates and index lookups return bool/int; filepath.Rel drops
+		// the base directory and does not preserve a shared-root prefix.
+		return false, true
+	}
+
+	argTainted := func(i int) bool {
+		if i >= len(call.Args) {
+			return false
+		}
+		return ctx.pathTainted(call.Args[i], call, depth+1)
+	}
+
+	switch bare {
+	case "TrimSpace", "Trim", "TrimSuffix":
+		// Trimming/cutting cannot remove a leading shared-root prefix.
+		return argTainted(0), true
+	case "Replace", "ReplaceAll":
+		// Both the source and the replacement string flow into the result.
+		return argTainted(0) || argTainted(2), true
+	case "TrimPrefix":
+		// Taint is cleared only when the prefix actually removes the shared
+		// temp root; otherwise the original argument still flows through.
+		if ctx.trimPrefixStripsRoot(call) {
+			return false, true
+		}
+		return argTainted(0), true
+	default:
+		return false, false
+	}
+}
+
+// dotPathPackageExported reports whether name is exported by a dot-imported
+// strings/path/filepath package.
+func (ctx *tempGuardFileCtx) dotPathPackageExported(name string) bool {
+	for _, path := range ctx.info.dotStdlibPaths {
+		base := path
+		if i := strings.LastIndex(path, "/"); i >= 0 {
+			base = path[i+1:]
+		}
+		if base != "strings" && base != "path" && base != "filepath" {
+			continue
+		}
+		if tempGuardStdlibExportedNames(path)[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// trimPrefixStripsRoot reports whether a TrimPrefix call's prefix argument is
+// exactly a shared temp root (literal or os.TempDir()), so stripping it removes
+// the unsafe root prefix. A deeper or unrelated prefix is not treated as a
+// root strip: the source may not even start with it.
+func (ctx *tempGuardFileCtx) trimPrefixStripsRoot(call *ast.CallExpr) bool {
+	if len(call.Args) < 2 {
+		return false
+	}
+	var literal string
+	switch prefix := call.Args[1].(type) {
+	case *ast.BasicLit:
+		if prefix.Kind != token.STRING {
+			return false
+		}
+		s, err := strconv.Unquote(prefix.Value)
+		if err != nil {
+			return false
+		}
+		literal = s
+	case *ast.Ident:
+		if ctx.consts != nil {
+			if s, ok := ctx.consts.lookupString(prefix.Name); ok {
+				literal = s
+			}
+		}
+	case *ast.CallExpr:
+		if name, ok := ctx.osCall(prefix); ok && name == "TempDir" {
+			return true
+		}
+	}
+	if literal == "" {
+		return false
+	}
+	literal = strings.ReplaceAll(literal, "\\", "/")
+	for _, root := range tempGuardPathRoots {
+		if literal == root || literal == root+"/" {
+			return true
+		}
 	}
 	return false
 }
@@ -844,13 +975,22 @@ type tempGuardLeakAnalysis struct {
 
 	bindings []*tempGuardResource
 	aliases  []tempGuardAlias
-	// carriers maps a root local variable name (including struct/slice
-	// carriers such as cur, chunks or tail) to resource positions stored in
-	// it, directly or inside a composite literal / append / index alias.
-	carriers map[string]map[token.Pos]bool
+	// carriers records resources held by a named carrier root, keyed by the
+	// root's lexical declaration scope and (for structs) field name. field is
+	// "" for a whole-value store or a slice element. Field reads only match
+	// their own field or whole-value entries, so cur.bytes never matches an
+	// entry stored under cur.path.
+	carriers map[string][]tempGuardCarrier
 	cleaned  map[token.Pos]bool
 	escaped  map[token.Pos]bool
 	orphans  []int
+}
+
+// tempGuardCarrier is one resource stored under a carrier root.
+type tempGuardCarrier struct {
+	scope ast.Node
+	field string
+	pos   token.Pos
 }
 
 func tempGuardAnalyzeLeak(fset *token.FileSet, relPath string, fn *ast.FuncDecl, ctx *tempGuardFileCtx) []Finding {
@@ -858,7 +998,7 @@ func tempGuardAnalyzeLeak(fset *token.FileSet, relPath string, fn *ast.FuncDecl,
 		ctx:      ctx,
 		fset:     fset,
 		relPath:  relPath,
-		carriers: map[string]map[token.Pos]bool{},
+		carriers: map[string][]tempGuardCarrier{},
 		cleaned:  map[token.Pos]bool{},
 		escaped:  map[token.Pos]bool{},
 	}
@@ -957,20 +1097,37 @@ func tempGuardAnalyzeLeak(fset *token.FileSet, relPath string, fn *ast.FuncDecl,
 	// Pass 2b: track resources stored into local carriers (struct fields,
 	// slices and index aliases), e.g. cur = chunkInfo{path: tmp.Name()} or
 	// chunks = append(chunks, cur). Later os.Remove(cur.path) /
-	// os.Rename(tail.path, ...) must resolve back to those resources.
+	// os.Rename(tail.path, ...) must resolve back to those resources. Entries
+	// are scoped to the root's declaration and keyed by struct field so
+	// cur.bytes never matches cur.path and same-named carriers in nested
+	// blocks do not interfere.
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		assign, ok := n.(*ast.AssignStmt)
 		if !ok {
 			return true
 		}
 		for i, lhs := range assign.Lhs {
-			id, ok := lhs.(*ast.Ident)
-			if !ok || id.Name == "_" {
-				continue
-			}
 			rhs := tempGuardRHSAt(assign, i)
-			for _, res := range a.expressionResources(rhs, assign) {
-				a.addCarrier(id.Name, res.pos)
+			switch l := lhs.(type) {
+			case *ast.Ident:
+				if l.Name == "_" {
+					continue
+				}
+				scope := a.carrierScope(l.Name, rhs)
+				for field, positions := range a.carrierFields(rhs, assign) {
+					for _, pos := range positions {
+						a.addCarrier(l.Name, scope, field, pos)
+					}
+				}
+			case *ast.SelectorExpr:
+				root, ok := l.X.(*ast.Ident)
+				if !ok || root.Name == "_" {
+					continue
+				}
+				scope := a.carrierScope(root.Name, rhs)
+				for _, res := range a.expressionResources(rhs, assign) {
+					a.addCarrier(root.Name, scope, l.Sel.Name, res.pos)
+				}
 			}
 		}
 		return true
@@ -988,9 +1145,12 @@ func tempGuardAnalyzeLeak(fset *token.FileSet, relPath string, fn *ast.FuncDecl,
 		if !ok {
 			return true
 		}
+		scope := a.carrierScope(slice.Name, call)
 		for _, arg := range call.Args[1:] {
-			for _, res := range a.expressionResources(arg, call) {
-				a.addCarrier(slice.Name, res.pos)
+			for field, positions := range a.carrierFields(arg, call) {
+				for _, pos := range positions {
+					a.addCarrier(slice.Name, scope, field, pos)
+				}
 			}
 		}
 		return true
@@ -1293,11 +1453,113 @@ func (a *tempGuardLeakAnalysis) sameResource(receiver *ast.Ident, res *tempGuard
 	return got != nil && got.pos == res.pos
 }
 
-func (a *tempGuardLeakAnalysis) addCarrier(name string, pos token.Pos) {
-	if a.carriers[name] == nil {
-		a.carriers[name] = map[token.Pos]bool{}
+// carrierScope returns the lexical scope declaring root at the RHS position;
+// nil means a package-level/global carrier.
+func (a *tempGuardLeakAnalysis) carrierScope(name string, node ast.Node) ast.Node {
+	if node == nil {
+		return nil
 	}
-	a.carriers[name][pos] = true
+	return a.ctx.declarationScope(name, node, node.Pos())
+}
+
+func (a *tempGuardLeakAnalysis) addCarrier(name string, scope ast.Node, field string, pos token.Pos) {
+	for _, c := range a.carriers[name] {
+		if c.scope == scope && c.field == field && c.pos == pos {
+			return
+		}
+	}
+	a.carriers[name] = append(a.carriers[name], tempGuardCarrier{scope: scope, field: field, pos: pos})
+}
+
+// visibleCarrierEntries returns entries for root declared in scope.
+func (a *tempGuardLeakAnalysis) visibleCarrierEntries(name string, scope ast.Node) []tempGuardCarrier {
+	var out []tempGuardCarrier
+	for _, c := range a.carriers[name] {
+		if c.scope == scope {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// carrierFields attributes each resource found in expr to the struct field it
+// is stored under; "" means a whole-value store or slice element.
+func (a *tempGuardLeakAnalysis) carrierFields(expr ast.Expr, node ast.Node) map[string][]token.Pos {
+	out := map[string][]token.Pos{}
+	add := func(field string, res *tempGuardResource) {
+		if res == nil {
+			return
+		}
+		for _, p := range out[field] {
+			if p == res.pos {
+				return
+			}
+		}
+		out[field] = append(out[field], res.pos)
+	}
+
+	switch e := expr.(type) {
+	case *ast.CompositeLit:
+		for _, elt := range e.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				if id, ok := kv.Key.(*ast.Ident); ok {
+					for _, res := range a.expressionResources(kv.Value, node) {
+						add(id.Name, res)
+					}
+					continue
+				}
+			}
+			for _, res := range a.expressionResources(elt, node) {
+				add("", res)
+			}
+		}
+	case *ast.Ident:
+		if res := a.resolveIdent(e, node); res != nil {
+			add("", res)
+		}
+		scope := a.carrierScope(e.Name, node)
+		for _, c := range a.visibleCarrierEntries(e.Name, scope) {
+			add(c.field, a.bindingAt(c.pos))
+		}
+	case *ast.IndexExpr:
+		if root, ok := e.X.(*ast.Ident); ok {
+			scope := a.carrierScope(root.Name, node)
+			for _, c := range a.visibleCarrierEntries(root.Name, scope) {
+				add(c.field, a.bindingAt(c.pos))
+			}
+		}
+	case *ast.SelectorExpr:
+		if e.Sel.Name == "Name" {
+			if id, ok := e.X.(*ast.Ident); ok {
+				add("", a.resolveIdent(id, node))
+			}
+		}
+		if root, field, ok := tempGuardCarrierSelector(e); ok {
+			scope := a.carrierScope(root, node)
+			for _, c := range a.visibleCarrierEntries(root, scope) {
+				if c.field == field || c.field == "" {
+					add(c.field, a.bindingAt(c.pos))
+				}
+			}
+		}
+	case *ast.CallExpr:
+		if id := tempGuardNameCallReceiver(e); id != nil {
+			add("", a.resolveIdent(id, node))
+		}
+	default:
+		for _, res := range a.expressionResources(expr, node) {
+			add("", res)
+		}
+	}
+	return out
+}
+
+// identIsSelectorReceiver reports whether id is the X of a selector such as
+// cur.path or f.Name(); the selector node handles field-specific resolution,
+// so the bare identifier must not be expanded as a whole-value read.
+func (a *tempGuardLeakAnalysis) identIsSelectorReceiver(id *ast.Ident) bool {
+	sel, ok := a.ctx.parent[id].(*ast.SelectorExpr)
+	return ok && sel.X == id
 }
 
 // expressionResources collects every resource referenced directly or stored
@@ -1315,17 +1577,21 @@ func (a *tempGuardLeakAnalysis) expressionResources(expr ast.Expr, node ast.Node
 	ast.Inspect(expr, func(n ast.Node) bool {
 		switch e := n.(type) {
 		case *ast.Ident:
+			if a.identIsSelectorReceiver(e) {
+				return true
+			}
 			add(a.resolveIdent(e, node))
-			for _, root := range a.carrierRoots(e) {
-				for pos := range a.carriers[root] {
-					add(a.bindingAt(pos))
-				}
+			for _, res := range a.carrierResources(e, node) {
+				add(res)
 			}
 		case *ast.SelectorExpr:
 			if e.Sel.Name == "Name" {
 				if id, ok := e.X.(*ast.Ident); ok {
 					add(a.resolveIdent(id, node))
 				}
+			}
+			for _, res := range a.carrierResources(e, node) {
+				add(res)
 			}
 		case *ast.CallExpr:
 			if id := tempGuardNameCallReceiver(e); id != nil {
@@ -1337,28 +1603,53 @@ func (a *tempGuardLeakAnalysis) expressionResources(expr ast.Expr, node ast.Node
 	return out
 }
 
-// carrierRoots returns the root local identifier names for path expressions
-// such as cur.path, chunks[i].path or tail.path.
-func (a *tempGuardLeakAnalysis) carrierRoots(expr ast.Expr) []string {
-	var roots []string
-	switch e := expr.(type) {
+// tempGuardCarrierRef identifies a carrier root and optional field read.
+type tempGuardCarrierRef struct {
+	root  string
+	field string
+	whole bool
+	pos   token.Pos
+}
+
+// tempGuardCarrierSelector returns the root name and field for a selector such
+// as cur.path or chunks[i].path.
+func tempGuardCarrierSelector(e *ast.SelectorExpr) (root string, field string, ok bool) {
+	switch x := e.X.(type) {
 	case *ast.Ident:
-		roots = append(roots, e.Name)
-	case *ast.SelectorExpr:
-		switch x := e.X.(type) {
-		case *ast.Ident:
-			roots = append(roots, x.Name)
-		case *ast.IndexExpr:
-			if id, ok := x.X.(*ast.Ident); ok {
-				roots = append(roots, id.Name)
-			}
-		}
+		return x.Name, e.Sel.Name, true
 	case *ast.IndexExpr:
-		if id, ok := e.X.(*ast.Ident); ok {
-			roots = append(roots, id.Name)
+		if id, ok := x.X.(*ast.Ident); ok {
+			return id.Name, e.Sel.Name, true
 		}
 	}
-	return roots
+	return "", "", false
+}
+
+// carrierRefs lists carrier roots referenced by an expression. An identifier
+// or index expression reads the whole value; a selector reads one field.
+func carrierRefs(expr ast.Expr) []tempGuardCarrierRef {
+	var refs []tempGuardCarrierRef
+	switch e := expr.(type) {
+	case *ast.Ident:
+		refs = append(refs, tempGuardCarrierRef{root: e.Name, whole: true, pos: e.Pos()})
+	case *ast.IndexExpr:
+		if id, ok := e.X.(*ast.Ident); ok {
+			refs = append(refs, tempGuardCarrierRef{root: id.Name, whole: true, pos: id.Pos()})
+		}
+	case *ast.SelectorExpr:
+		if root, field, ok := tempGuardCarrierSelector(e); ok {
+			pos := e.Pos()
+			if x, ok := e.X.(*ast.Ident); ok {
+				pos = x.Pos()
+			} else if idx, ok := e.X.(*ast.IndexExpr); ok {
+				if id, ok := idx.X.(*ast.Ident); ok {
+					pos = id.Pos()
+				}
+			}
+			refs = append(refs, tempGuardCarrierRef{root: root, field: field, pos: pos})
+		}
+	}
+	return refs
 }
 
 // isNonLocalSlice reports whether an append target is owned outside the
@@ -1378,15 +1669,20 @@ func (a *tempGuardLeakAnalysis) isNonLocalSlice(id *ast.Ident) bool {
 	}
 }
 
-// carrierResources returns every resource stored in a carrier root named by
-// expr (e.g. s for `return s`, cur for cur.path, chunks for chunks[i].path).
-func (a *tempGuardLeakAnalysis) carrierResources(expr ast.Expr) []*tempGuardResource {
+// carrierResources returns resources stored in the carrier referenced by expr.
+// A field read matches only that field and whole-value ("") entries; a whole
+// read (identifier/index) matches every field.
+func (a *tempGuardLeakAnalysis) carrierResources(expr ast.Expr, node ast.Node) []*tempGuardResource {
 	var out []*tempGuardResource
 	seen := map[token.Pos]bool{}
-	for _, root := range a.carrierRoots(expr) {
-		for pos := range a.carriers[root] {
-			if res := a.bindingAt(pos); res != nil && !seen[pos] {
-				seen[pos] = true
+	for _, ref := range carrierRefs(expr) {
+		scope := a.ctx.declarationScope(ref.root, node, ref.pos)
+		for _, c := range a.visibleCarrierEntries(ref.root, scope) {
+			if !ref.whole && c.field != "" && c.field != ref.field {
+				continue
+			}
+			if res := a.bindingAt(c.pos); res != nil && !seen[c.pos] {
+				seen[c.pos] = true
 				out = append(out, res)
 			}
 		}
@@ -1406,7 +1702,7 @@ func (a *tempGuardLeakAnalysis) references(expr ast.Expr, node ast.Node) []*temp
 		}
 	}
 	add(a.resolveExpr(expr, node))
-	for _, res := range a.carrierResources(expr) {
+	for _, res := range a.carrierResources(expr, node) {
 		add(res)
 	}
 	return out
@@ -1420,8 +1716,10 @@ func (a *tempGuardLeakAnalysis) cleanupResources(expr ast.Expr, node ast.Node) [
 
 // returnResources collects resources directly returned or nested inside a
 // returned composite/pointer/index expression, including resources carried
-// by a local struct/slice (e.g. `s := &S{f: f}; return s`), but does not
-// descend into call arguments (callee provenance handles those).
+// by a local struct/slice (e.g. `s := &S{f: f}; return s`), the result of
+// tmp.Name(), and values inside an unshadowed append. Other calls (fmt.Errorf
+// and user functions) are not descended into here; call-argument provenance
+// handles those separately.
 func (a *tempGuardLeakAnalysis) returnResources(expr ast.Expr, node ast.Node) []*tempGuardResource {
 	var out []*tempGuardResource
 	seen := map[token.Pos]bool{}
@@ -1434,10 +1732,26 @@ func (a *tempGuardLeakAnalysis) returnResources(expr ast.Expr, node ast.Node) []
 	ast.Inspect(expr, func(n ast.Node) bool {
 		switch e := n.(type) {
 		case *ast.CallExpr:
-			return false // handled by call-argument escape logic
+			// tmp.Name() exposes the path/handle to the caller.
+			if id := tempGuardNameCallReceiver(e); id != nil {
+				add(a.resolveIdent(id, node))
+			}
+			// Builtin append returns a slice containing its arguments.
+			if fn, ok := e.Fun.(*ast.Ident); ok && fn.Name == "append" &&
+				!a.ctx.shadowsNode(fn.Name, fn, fn.Pos()) {
+				for _, arg := range e.Args {
+					for _, res := range a.expressionResources(arg, node) {
+						add(res)
+					}
+				}
+			}
+			return false
 		case *ast.Ident:
+			if a.identIsSelectorReceiver(e) {
+				return true
+			}
 			add(a.resolveIdent(e, node))
-			for _, res := range a.carrierResources(e) {
+			for _, res := range a.carrierResources(e, node) {
 				add(res)
 			}
 		case *ast.SelectorExpr:
@@ -1446,7 +1760,7 @@ func (a *tempGuardLeakAnalysis) returnResources(expr ast.Expr, node ast.Node) []
 					add(a.resolveIdent(id, node))
 				}
 			}
-			for _, res := range a.carrierResources(e) {
+			for _, res := range a.carrierResources(e, node) {
 				add(res)
 			}
 		}
@@ -1470,8 +1784,11 @@ func (a *tempGuardLeakAnalysis) deepResources(expr ast.Expr, node ast.Node) []*t
 	ast.Inspect(expr, func(n ast.Node) bool {
 		switch e := n.(type) {
 		case *ast.Ident:
+			if a.identIsSelectorReceiver(e) {
+				return true
+			}
 			add(a.resolveIdent(e, node))
-			for _, res := range a.carrierResources(e) {
+			for _, res := range a.carrierResources(e, node) {
 				add(res)
 			}
 		case *ast.SelectorExpr:
@@ -1480,7 +1797,7 @@ func (a *tempGuardLeakAnalysis) deepResources(expr ast.Expr, node ast.Node) []*t
 					add(a.resolveIdent(id, node))
 				}
 			}
-			for _, res := range a.carrierResources(e) {
+			for _, res := range a.carrierResources(e, node) {
 				add(res)
 			}
 		}
