@@ -589,20 +589,19 @@ func (a *tlsAnalyzer) processIfStmt(s *ast.IfStmt, states tlsGuardStates, condit
 	a.finishChildScope(states, child, false)
 }
 
-// collectShortDeclNames records simple names bound by := inside an if init.
+// collectShortDeclNames records simple names bound by := in the top-level
+// if-init statement only. It must not descend into nested function literals:
+// a same-named local inside a callback body is not an if-init shadow binding.
 func (a *tlsAnalyzer) collectShortDeclNames(stmt ast.Stmt, names map[string]bool) {
-	ast.Inspect(stmt, func(n ast.Node) bool {
-		assign, ok := n.(*ast.AssignStmt)
-		if !ok || assign.Tok != token.DEFINE {
-			return true
+	assign, ok := stmt.(*ast.AssignStmt)
+	if !ok || assign.Tok != token.DEFINE {
+		return
+	}
+	for _, lhs := range assign.Lhs {
+		if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
+			names[id.Name] = true
 		}
-		for _, lhs := range assign.Lhs {
-			if id, ok := lhs.(*ast.Ident); ok && id.Name != "_" {
-				names[id.Name] = true
-			}
-		}
-		return true
-	})
+	}
 }
 
 func (a *tlsAnalyzer) processCaseClauses(body *ast.BlockStmt, states tlsGuardStates) {

@@ -1220,3 +1220,28 @@ func f() {
 		})
 	}
 }
+
+func TestTLSGuardInitShadowDoesNotDescendIntoCallback(t *testing.T) {
+	src := `package p
+import "crypto/tls"
+func f(ok bool, err error) {
+	cfg := &tls.Config{InsecureSkipVerify: true}
+	if cfg.VerifyPeerCertificate = func(raw [][]byte) error {
+		cfg := raw
+		if len(cfg) == 0 {
+			return err
+		}
+		return nil
+	}; ok {
+		_ = ok
+	}
+}
+`
+	findings, err := ScanTLSFile("extensions/planted/round4.go", []byte(src))
+	if err != nil {
+		t.Fatalf("ScanTLSFile: %v", err)
+	}
+	if len(findings) != 0 {
+		t.Fatalf("expected the top-level init callback to whitelist cfg, got %v", findings)
+	}
+}
