@@ -1091,10 +1091,6 @@ func (u *updater) confirmControlled(p update.Pending) (func() error, error) {
 	return updateprogram.ConfirmControlled(u.dir, u.h.build.Number, p)
 }
 
-func (u *updater) restorePrograms(p update.Pending) error {
-	return updateprogram.RestorePrograms(u.rollbackDeps(), p)
-}
-
 // A development attempt owns the interruptible work from reservation through
 // staging and the idle wait. The snapshot and handover retain the parent context.
 type developmentAttempt struct {

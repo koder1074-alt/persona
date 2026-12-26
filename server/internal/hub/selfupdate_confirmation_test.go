@@ -315,7 +315,7 @@ func TestConfirmedClientUpgradeWatchdogRollback(t *testing.T) {
 	restarted := false
 	err := update.Watch(t.Context(), unhealthy.Client(), pending, path, time.Now(), time.Second,
 		func() error { return installState(updater.dir).CheckRollback(pending.ControlledAttempt) },
-		func() error { return updater.restorePrograms(pending) }, func() error {
+		func() error { return updateprogram.RestorePrograms(updater.rollbackDeps(), pending) }, func() error {
 			restarted = true
 			return nil
 		})
