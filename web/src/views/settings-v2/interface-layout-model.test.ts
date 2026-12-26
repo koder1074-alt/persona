@@ -167,15 +167,101 @@ describe("released action bindings in Interface layout", () => {
   );
 
   it("keeps a released tool in More when its first edit is a reorder", () => {
+    const scope = uIPlacementScope("web:regular");
     const region = uIPlacementRegionID("core/tasks.detail-toolbar");
     const tool = uIPlacementID("core/tasks.split");
     const refresh = uIPlacementID("core/tasks.refresh");
     const { snapshot } = resolve(region, [refresh]);
-    const ops = buildAdoptAndReorderOps(snapshot, region, [tool, refresh], [tool], tool, refresh, "after");
+    // Server recommendation for core/tasks.split is hidden while web:regular ships it in More.
+    snapshot.recommendation.baseline[0]!.entries = snapshot.recommendation.baseline[0]!.entries!.map((entry) =>
+      entry.id === tool ? { ...entry, visibility: "hidden" } : entry,
+    );
+    const regionDef = WORKBENCH_REGIONS.find((r) => r.id === region)!;
+    const resolved = resolveWorkbenchRegion(regionDef, snapshot, scope, "regular");
+    const { visibilityById } = reorderableOrderOf(resolved);
+    expect(visibilityById.get(tool)).toBe("more");
+
+    const ops = buildAdoptAndReorderOps(snapshot, region, [tool, refresh], [tool], tool, refresh, "after", scope, visibilityById);
     expect(ops.slice(0, 2)).toMatchObject([
       { op: "adopt_recommendation", confirmed: [{ target: { id: tool } }] },
       { op: "set_visibility", target: { id: tool }, visibility: "more" },
     ]);
+  });
+
+  it("preserves web:compact shipped pinned visibility when reordering unadopted header controls whose recommendation is More", () => {
+    const compactScope = uIPlacementScope("web:compact");
+    const regionId = uIPlacementRegionID("core/conversation.header");
+    const regionDef = WORKBENCH_REGIONS.find((r) => r.id === regionId)!;
+    const tasksId = uIPlacementID("core/conversation.tasks");
+    const shareId = uIPlacementID("core/conversation.share");
+    const compactPinnedIds = [
+      uIPlacementID("core/conversation.session-overview"),
+      uIPlacementID("core/conversation.new-chat"),
+      uIPlacementID("core/conversation.locate-in-sidebar"),
+    ];
+
+    const liveEntries = [{ id: tasksId, visibility: "pinned" as const, binding: { hosts: ["web"] } }];
+    const recEntries = [
+      ...liveEntries,
+      ...compactPinnedIds.map((id) => ({ id, visibility: "more" as const, binding: { hosts: ["web"] } })),
+      { id: shareId, visibility: "more" as const, binding: { hosts: ["web"] } },
+    ];
+    const snapshot: PublicPlacements = {
+      layout: {
+        owner: { kind: "hub_public", hub_scope: "test", manager_id: uIPlacementManagerID("owner") },
+        revision: uIPlacementRevision("r1"),
+        baseline: [{ region_id: regionId, scope: compactScope, entries: liveEntries }],
+        overrides: [],
+      },
+      recommendation: {
+        digest: "compact-rec",
+        baseline: [{ region_id: regionId, scope: compactScope, entries: recEntries }],
+      },
+      effective: [{ region_id: regionId, scope: compactScope, entries: liveEntries }],
+    };
+
+    const compactResolved = resolveWorkbenchRegion(regionDef, snapshot, compactScope, "compact");
+    const compactOrder = reorderableOrderOf(compactResolved);
+    // In compact viewport, session-overview and new-chat are shown; locate-in-sidebar is regular-form-factor only,
+    // so it appears when editing web:compact with a regular preview viewport.
+    const regularPreviewResolved = resolveWorkbenchRegion(regionDef, snapshot, compactScope, "regular");
+    const regularPreviewOrder = reorderableOrderOf(regularPreviewResolved);
+
+    const cases = [
+      { id: compactPinnedIds[0]!, resolved: compactOrder, formFactor: "compact" as const },
+      { id: compactPinnedIds[1]!, resolved: compactOrder, formFactor: "compact" as const },
+      { id: compactPinnedIds[2]!, resolved: regularPreviewOrder, formFactor: "regular" as const },
+    ];
+
+    // Reordering each of the three shipped-pinned controls must preserve visibility="pinned" rather than dropping to "more".
+    for (const { id, resolved: { order, adoptable, visibilityById }, formFactor } of cases) {
+      expect(visibilityById.get(id)).toBe("pinned");
+      const ops = buildAdoptAndReorderOps(snapshot, regionId, order, adoptable, id, tasksId, "before", compactScope, visibilityById);
+      expect(ops).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ op: "adopt_recommendation", confirmed: [{ target: { region_id: regionId, id }, leaf: "binding" }] }),
+          { op: "set_visibility", target: { region_id: regionId, id }, visibility: "pinned" },
+        ]),
+      );
+      const after = applyOptimisticPlacementEdits(snapshot, compactScope, ops);
+      const afterResolved = resolveWorkbenchRegion(regionDef, after, compactScope, formFactor);
+      expect(afterResolved.items.find((row) => row.item.id === id)?.visibility).toBe("pinned");
+    }
+
+    // When current displayed visibility already matches the recommendation (share: more -> more), omit redundant set_visibility.
+    expect(compactOrder.visibilityById.get(shareId)).toBe("more");
+    const shareOps = buildAdoptAndReorderOps(
+      snapshot,
+      regionId,
+      compactOrder.order,
+      compactOrder.adoptable,
+      shareId,
+      tasksId,
+      "before",
+      compactScope,
+      compactOrder.visibilityById,
+    );
+    expect(shareOps.some((op) => op.op === "set_visibility")).toBe(false);
   });
 
   it("exposes core/agents.launch-bar in WORKBENCH_REGIONS aligned with agentsLaunchBarPlacementBinding", () => {

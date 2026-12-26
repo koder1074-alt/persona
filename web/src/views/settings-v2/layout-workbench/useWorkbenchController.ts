@@ -223,14 +223,24 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
         if (ops.length) void runPlacementPatch(ops, { undoLabel, singleEdit: true });
         return;
       }
-      const { order, adoptable } = reorderableOrderOf(resolved);
+      const { order, adoptable, visibilityById } = reorderableOrderOf(resolved);
       const idx = order.indexOf(targetId);
       const nextIdx = idx + direction;
       if (idx < 0 || nextIdx < 0 || nextIdx >= order.length || !snapshot) return;
-      const ops = buildAdoptAndReorderOps(snapshot, regionId, order, adoptable, order[idx]!, order[nextIdx]!, pos);
+      const ops = buildAdoptAndReorderOps(
+        snapshot,
+        regionId,
+        order,
+        adoptable,
+        order[idx]!,
+        order[nextIdx]!,
+        pos,
+        effectiveScope,
+        visibilityById,
+      );
       if (ops.length) void runPlacementPatch(ops, { undoLabel, singleEdit: true });
     },
-    [runPlacementPatch, snapshot],
+    [effectiveScope, runPlacementPatch, snapshot],
   );
 
   const handleMoveItem = useCallback(
@@ -247,12 +257,22 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
         if (ops.length) void runPlacementPatch(ops, { undoLabel, singleEdit: true });
         return;
       }
-      const { order, adoptable } = reorderableOrderOf(resolved);
+      const { order, adoptable, visibilityById } = reorderableOrderOf(resolved);
       if (!snapshot) return;
-      const ops = buildAdoptAndReorderOps(snapshot, regionId, order, adoptable, fromPid, toPid, pos);
+      const ops = buildAdoptAndReorderOps(
+        snapshot,
+        regionId,
+        order,
+        adoptable,
+        fromPid,
+        toPid,
+        pos,
+        effectiveScope,
+        visibilityById,
+      );
       if (ops.length) void runPlacementPatch(ops, { undoLabel, singleEdit: true });
     },
-    [runPlacementPatch, snapshot],
+    [effectiveScope, runPlacementPatch, snapshot],
   );
 
   // Canvas cross-slot drag & drop commit: one atomic PATCH for set_visibility + set_slot + move_before (#28869 Phase 12-2).

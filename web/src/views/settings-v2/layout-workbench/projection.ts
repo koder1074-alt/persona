@@ -2,7 +2,7 @@ import type { OverviewEntry } from "../../../lib/overview-cards";
 import type { PublicPlacements } from "../../../lib/ui-placements-client";
 import { effectiveUIPlacements } from "../../../lib/ui-placements-effective";
 import type { UIPlacementFormFactor } from "../../../lib/ui-placements-projection";
-import { uIPlacementID, type UIPlacementID, type UIPlacementScope } from "../../../lib/ui-placements-wire";
+import { uIPlacementID, type UIPlacementID, type UIPlacementScope, type UIPlacementVisibility } from "../../../lib/ui-placements-wire";
 import { COMPOSER_ACTIONS_REGION } from "../../chat/composer-actions-placements";
 import { COMPOSER_STATUS_BAR_REGION } from "../../chat/composer-status-bar-placements";
 import { MESSAGE_BACKGROUND_ACTIVITY } from "../../chat/message-process-blocks-placements";
@@ -161,6 +161,7 @@ export function selectFeedDomains(regions: readonly ResolvedWorkbenchRegion[], f
 export function reorderableOrderOf(resolved: ResolvedWorkbenchRegion) {
   const order: UIPlacementID[] = [];
   const adoptable: UIPlacementID[] = [];
+  const visibilityById = new Map<UIPlacementID, UIPlacementVisibility>();
   for (const entry of resolved.items) {
     if (entry.item.hostProtected || entry.item.id === MESSAGE_BACKGROUND_ACTIVITY) continue;
     // Entries folded from another server region (e.g. module/voice/call) cannot participate in same-region move_before.
@@ -168,7 +169,8 @@ export function reorderableOrderOf(resolved: ResolvedWorkbenchRegion) {
     if (entry.source !== "live" && entry.source !== "adoptable") continue;
     const pid = uIPlacementID(entry.item.id);
     order.push(pid);
+    visibilityById.set(pid, entry.visibility);
     if (entry.source === "adoptable") adoptable.push(pid);
   }
-  return { order, adoptable };
+  return { order, adoptable, visibilityById };
 }

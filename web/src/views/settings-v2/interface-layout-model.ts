@@ -73,7 +73,6 @@ import {
 } from "../sidebar-placements";
 import { DEFAULT_USAGE_POPOVER, USAGE_POPOVER_REGION } from "../usage-popover-placements";
 import {
-  getWorkbenchItem,
   limitConfigForScope,
   OVERVIEW_PLACEMENT_ID_BY_SECTION,
   WORKBENCH_REGIONS,
@@ -1085,6 +1084,8 @@ export function buildAdoptAndReorderOps(
   fromId: UIPlacementID,
   toId: UIPlacementID,
   position: "before" | "after" = "before",
+  scope?: UIPlacementScope,
+  currentVisibilities?: ReadonlyMap<UIPlacementID, UIPlacementVisibility>,
 ): UIPlacementEdit[] {
   if (!supportsWorkbenchReorder(regionId)) return [];
   const pending = new Set(adoptableIds);
@@ -1094,15 +1095,17 @@ export function buildAdoptAndReorderOps(
   const needed = participants.filter((id) => pending.has(id));
   if (!needed.length) return placementOrderEdits(regionId, participants, desired);
   const liveOrder = participants.filter((id) => !pending.has(id));
-  // Reordering a shipped row must not hide it when adoption seeds a hidden recommendation.
+  // Reordering only changes order: when binding adoption would write a different recommended visibility than
+  // what the user currently sees at this scope, preserve the current displayed visibility explicitly.
   const ops = [adoptBindings(snapshot, regionId, needed)];
-  for (const id of needed) {
-    const entry = getWorkbenchItem(id);
-    const shipped = entry?.item.defaultVisibility === "hidden"
-      ? (webReleasedVisibilityOf(regionId, id, uIPlacementScope("web:regular")) ?? entry.item.releasedVisibility)
-      : undefined;
-    if (shipped && shipped !== "hidden") {
-      ops.push({ op: "set_visibility", target: { region_id: regionId, id }, visibility: shipped });
+  if (scope && currentVisibilities) {
+    const recEntries = recommendedEntriesAt(snapshot, regionId, scope);
+    for (const id of needed) {
+      const currentVis = currentVisibilities.get(id);
+      const seededVis = recEntries.get(id)?.visibility;
+      if (currentVis && seededVis !== currentVis) {
+        ops.push({ op: "set_visibility", target: { region_id: regionId, id }, visibility: currentVis });
+      }
     }
   }
   return [...ops, ...placementOrderEdits(regionId, liveOrder, desired)];
