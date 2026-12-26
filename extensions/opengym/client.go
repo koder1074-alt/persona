@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // The openGym server's scoped-token routes (openGym api/server.js, docs/API_TOKENS.md):
@@ -49,26 +51,12 @@ func parseServer(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// canonicalHost normalizes a host for security comparisons: it trims surrounding whitespace, drops the IPv6
-// brackets around a literal, repeats the removal of trailing root dots and lowercases the result. Hence
-// " localhost.. ", "[::1]" and "LOCALHOST." all compare equal to "localhost" or "::1". It takes a host without
-// a port (url.URL.Hostname already strips one).
-func canonicalHost(h string) string {
-	h = strings.TrimSpace(h)
-	h = strings.TrimPrefix(h, "[")
-	h = strings.TrimSuffix(h, "]")
-	for strings.HasSuffix(h, ".") {
-		h = strings.TrimSuffix(h, ".")
-	}
-	return strings.ToLower(h)
-}
-
 // localHost reports whether h stays on this machine or the local network: loopback, private and link-local
 // addresses, a name without a dot, or a name under .localhost, .local, .lan, .home.arpa or .internal. An empty
 // host is not local, and an IP literal that is neither loopback, private nor link-local is returned as-is rather
 // than mistaken for a dotless name.
 func localHost(h string) bool {
-	h = canonicalHost(h)
+	h = ext.CanonicalHost(h)
 	if h == "" {
 		return false
 	}
@@ -101,7 +89,7 @@ var (
 
 // isLoopbackHost reports whether h names this machine's loopback: 127.0.0.1 (any 127/8), localhost or ::1.
 func isLoopbackHost(h string) bool {
-	h = canonicalHost(h)
+	h = ext.CanonicalHost(h)
 	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
 		return true
 	}
@@ -186,39 +174,40 @@ var (
 	errRedirectCrossOrigin = errors.New("refused redirect: target is not the same origin as the server")
 )
 
-// isReadMethod reports whether a method is safe to follow across a redirect. Only GET and HEAD are reads; a
-// 301/302/303 turns a POST into GET and a 307/308 replays the write, so the originating method is checked too.
-func isReadMethod(method string) bool {
-	return method == http.MethodGet || method == http.MethodHead
-}
+// openGymRedirectCheck is the shared platform redirect policy configured for the openGym origin. The bearer
+// token belongs to the configured server and must never leave it, so cross-origin targets are refused and the
+// chain stays capped at redirectMaxHops. The shared primitive owns the fail-closed invariants (write-method
+// replay, scheme, userinfo, HTTPS downgrade and origin comparison); its reason is translated back to this
+// extension's sentinel errors so the existing errors.Is contract and Chinese wording stay unchanged.
+var openGymRedirectCheck = ext.NewRedirectCheck(ext.RedirectPolicy{
+	MaxRedirects: redirectMaxHops,
+})
 
-func canonicalScheme(scheme string) string {
-	return strings.ToLower(strings.TrimSpace(scheme))
-}
-
-// effectivePort returns the port a URL dials when Port() is empty: 80 for http and 443 for https.
-func effectivePort(u *url.URL) string {
-	if p := u.Port(); p != "" {
-		return p
+// redirectError maps a shared policy rejection to the matching openGym sentinel. Errors that are not a
+// policy rejection pass through unchanged.
+func redirectError(err error) error {
+	var rejected *ext.RedirectRejectError
+	if !errors.As(err, &rejected) {
+		return err
 	}
-	if canonicalScheme(u.Scheme) == "https" {
-		return "443"
+	switch rejected.Reason {
+	case ext.RedirectTooMany:
+		return errRedirectTooMany
+	case ext.RedirectWriteMethod:
+		return errRedirectWrite
+	case ext.RedirectUnsupportedScheme:
+		return errRedirectScheme
+	case ext.RedirectUserInfo:
+		return errRedirectUserInfo
+	case ext.RedirectDowngrade:
+		return errRedirectDowngrade
+	case ext.RedirectCrossOrigin:
+		return errRedirectCrossOrigin
+	case ext.RedirectInvalidChain:
+		fallthrough
+	default:
+		return errRedirectEmpty
 	}
-	return "80"
-}
-
-// originKey identifies an origin by canonical scheme, host and effective port, so scheme/host case, trailing
-// root dots, IPv6 brackets and an explicit default port do not change the comparison.
-func originKey(u *url.URL) string {
-	return canonicalScheme(u.Scheme) + "://" + canonicalHost(u.Hostname()) + ":" + effectivePort(u)
-}
-
-// sameOrigin reports whether two URLs share scheme, canonical host and effective port.
-func sameOrigin(a, b *url.URL) bool {
-	if a == nil || b == nil {
-		return false
-	}
-	return originKey(a) == originKey(b)
 }
 
 func newClient(getenv func(string) (string, bool)) *http.Client {
@@ -226,40 +215,7 @@ func newClient(getenv func(string) (string, bool)) *http.Client {
 		Timeout:   requestTimeout,
 		Transport: &http.Transport{Proxy: proxyFor(getenv), ResponseHeaderTimeout: requestTimeout, MaxIdleConnsPerHost: 2},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) == 0 {
-				return errRedirectEmpty
-			}
-			if len(via) >= redirectMaxHops {
-				return errRedirectTooMany
-			}
-			first, last := via[0], via[len(via)-1]
-			if req == nil || req.URL == nil || first == nil || first.URL == nil || last == nil || last.URL == nil {
-				return errRedirectCrossOrigin
-			}
-			// Never replay a write: check both the request that started the chain and the method that would be sent.
-			if !isReadMethod(first.Method) || !isReadMethod(req.Method) {
-				return errRedirectWrite
-			}
-			scheme := canonicalScheme(req.URL.Scheme)
-			if scheme != "http" && scheme != "https" {
-				return errRedirectScheme
-			}
-			if req.URL.User != nil {
-				return errRedirectUserInfo
-			}
-			// Once any hop used HTTPS, a later plaintext target would expose the token. Check every predecessor so
-			// the first-hop downgrade and an http -> https -> http chain are both refused.
-			for _, prev := range via {
-				if prev != nil && prev.URL != nil && canonicalScheme(prev.URL.Scheme) == "https" && scheme != "https" {
-					return errRedirectDowngrade
-				}
-			}
-			// The bearer token belongs to the configured origin and must never leave it. Require the target to match
-			// both the first request and the immediately preceding hop (a chain A -> B -> A still fails at B).
-			if !sameOrigin(req.URL, first.URL) || !sameOrigin(req.URL, last.URL) {
-				return errRedirectCrossOrigin
-			}
-			return nil
+			return redirectError(openGymRedirectCheck(req, via))
 		},
 	}
 }

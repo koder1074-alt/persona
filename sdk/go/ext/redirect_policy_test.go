@@ -1,12 +1,15 @@
 package ext
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -243,6 +246,7 @@ func TestRedirectCrossOriginPolicy(t *testing.T) {
 		next.Header.Set("Authorization", "Bearer secret")
 		next.Header.Set("Cookie", "session=abc")
 		next.Header.Set("Proxy-Authorization", "Basic x")
+		next.Header.Set("Referer", "https://api.example.com/with?sign=signed-query")
 		next.Header.Set("X-Keep", "yes")
 		if err := check(next, []*http.Request{first}); err != nil {
 			t.Fatal(err)
@@ -426,4 +430,90 @@ func TestRedirectReasonErrorText(t *testing.T) {
 	if !strings.Contains(err.Error(), string(RedirectDowngrade)) {
 		t.Fatalf("error text %q missing reason", err.Error())
 	}
+}
+
+// tlsClient builds a client that trusts every given test TLS server and uses the supplied
+// redirect policy. Different loopback ports are distinct origins for the policy.
+func tlsClient(t *testing.T, policy RedirectPolicy, servers ...*httptest.Server) *http.Client {
+	t.Helper()
+	pool := x509.NewCertPool()
+	for _, srv := range servers {
+		pool.AddCert(srv.Certificate())
+	}
+	return &http.Client{
+		CheckRedirect: NewRedirectCheck(policy),
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: pool},
+		},
+	}
+}
+
+func TestRedirectRefererCrossOriginStrippedOverTLS(t *testing.T) {
+	// Two TLS servers on different ports are cross-origin. The source URL carries a signed
+	// query; net/http fills Referer with that full URL before CheckRedirect runs.
+	var gotReferer atomicString
+	target := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotReferer.Set(r.Header.Get("Referer"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	source := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/landed", http.StatusFound)
+	}))
+	defer source.Close()
+
+	client := tlsClient(t, RedirectPolicy{AllowCrossOrigin: true}, source, target)
+	resp, err := client.Get(source.URL + "/media?sign=signed-query-token")
+	if err != nil {
+		t.Fatalf("cross-origin redirect was not followed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if got := gotReferer.Get(); got != "" {
+		t.Fatalf("cross-origin target received Referer %q; signed URL leaked", got)
+	}
+}
+
+func TestRedirectRefererSameOriginPreservedOverTLS(t *testing.T) {
+	var gotReferer atomicString
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/target", http.StatusFound)
+			return
+		}
+		gotReferer.Set(r.Header.Get("Referer"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	client := tlsClient(t, RedirectPolicy{}, srv)
+	resp, err := client.Get(srv.URL + "/start?sign=signed-query-token")
+	if err != nil {
+		t.Fatalf("same-origin redirect was not followed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	want := srv.URL + "/start?sign=signed-query-token"
+	if got := gotReferer.Get(); got != want {
+		t.Fatalf("same-origin Referer = %q, want %q", got, want)
+	}
+}
+
+// atomicString is a tiny concurrency-safe holder for a header observed by a handler.
+type atomicString struct {
+	loaded atomic.Value
+}
+
+func (a *atomicString) Set(v string) { a.loaded.Store(v) }
+
+func (a *atomicString) Get() string {
+	if v, ok := a.loaded.Load().(string); ok {
+		return v
+	}
+	return ""
 }

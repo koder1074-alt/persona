@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // rfc1918Host builds a private-range address from octets. The push privacy floor matches dotted-quad RFC1918
@@ -52,8 +54,8 @@ func TestCanonicalHostNormalizesCaseSpacesBracketsAndDots(t *testing.T) {
 		{"   ", ""},
 	}
 	for _, tc := range cases {
-		if got := canonicalHost(tc.in); got != tc.want {
-			t.Errorf("canonicalHost(%q) = %q, want %q", tc.in, got, tc.want)
+		if got := ext.CanonicalHost(tc.in); got != tc.want {
+			t.Errorf("CanonicalHost(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

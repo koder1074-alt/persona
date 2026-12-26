@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // Media (pictures, files, videos) come as a URL valid for five minutes and a per-message AES key: the bytes are
@@ -116,73 +118,24 @@ func SanitizeFileName(name string) string {
 // hosts, and must not carry download credentials or the signed media URL to another origin.
 func (c *Client) mediaClient() *http.Client {
 	hc := *c.opt.HTTP
-	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("WeCom's media redirected too many times")
-		}
-		// Media downloads are GET requests (HEAD is harmless); a 301/302/307 that changes the
-		// method must not turn the fetch into a body-bearing request. Check both the hop about
-		// to be sent and the first request, so a client built for another purpose cannot reuse
-		// this policy to follow a non-GET chain.
-		if req.Method != http.MethodGet && req.Method != http.MethodHead {
-			return fmt.Errorf("WeCom's media redirected to a %s request", req.Method)
-		}
-		if len(via) > 0 && via[0].Method != http.MethodGet && via[0].Method != http.MethodHead {
-			return errors.New("WeCom's media download did not start with GET or HEAD")
-		}
-		if !strings.EqualFold(req.URL.Scheme, "https") || req.URL.User != nil ||
-			!hostAllowed(req.URL.Hostname(), c.opt.MediaHosts) {
-			return fmt.Errorf("WeCom's media redirected to an unexpected place %q", req.URL.Hostname())
-		}
-		if mediaCrossOrigin(req.URL, via) {
-			// net/http keeps the credential headers when it considers the target same-origin,
-			// and its notion of origin there treats sibling subdomains and non-default ports as
-			// safe. It also fills Referer with the previous hop's full URL (signed query
-			// included) before invoking this check. A media URL is private, so drop every
-			// credential header and Referer whenever the redirect leaves the origin of either
-			// the first or the previous request.
-			req.Header.Del("Authorization")
-			req.Header.Del("Cookie")
-			req.Header.Del("Proxy-Authorization")
-			req.Header.Del("Referer")
-		}
-		return nil
-	}
+	check := ext.NewRedirectCheck(ext.RedirectPolicy{
+		MaxRedirects:         10,
+		AllowCrossOrigin:     true,
+		AllowCrossOriginHead: true,
+		// The shared primitive owns the fail-closed invariants: GET/HEAD only, no userinfo, no
+		// HTTPS downgrade and stripping Authorization/Cookie/Proxy-Authorization/Referer when the
+		// redirect leaves the first or previous origin. WeCom keeps its own HTTPS requirement and
+		// media-host allowlist here, with the same wording as before.
+		CheckTarget: func(req *http.Request, _ []*http.Request) error {
+			if !strings.EqualFold(req.URL.Scheme, "https") || req.URL.User != nil ||
+				!hostAllowed(req.URL.Hostname(), c.opt.MediaHosts) {
+				return fmt.Errorf("WeCom's media redirected to an unexpected place %q", req.URL.Hostname())
+			}
+			return nil
+		},
+	})
+	hc.CheckRedirect = check
 	return &hc
-}
-
-// mediaCrossOrigin reports whether target differs from the origin of the first or the most
-// recent redirect request. Origins compare scheme case-insensitively, a canonical host and the
-// effective default port (443 for https, 80 for http), so an explicit default port or a
-// different case is not a different origin, while another port or a sibling host is.
-func mediaCrossOrigin(target *url.URL, via []*http.Request) bool {
-	if len(via) == 0 || target == nil {
-		return false
-	}
-	want := mediaOrigin(target)
-	if first := via[0]; first != nil && first.URL != nil && want != mediaOrigin(first.URL) {
-		return true
-	}
-	if last := via[len(via)-1]; last != nil && last.URL != nil && want != mediaOrigin(last.URL) {
-		return true
-	}
-	return false
-}
-
-// mediaOrigin renders the canonical origin of u.
-func mediaOrigin(u *url.URL) string {
-	scheme := strings.ToLower(u.Scheme)
-	host := canonicalMediaHost(u.Hostname())
-	port := u.Port()
-	if port == "" {
-		switch scheme {
-		case "https":
-			port = "443"
-		case "http":
-			port = "80"
-		}
-	}
-	return scheme + "://" + host + ":" + port
 }
 
 // Redact is err for a log line without a request's URL: media addresses carry signed queries.

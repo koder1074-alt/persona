@@ -129,8 +129,8 @@ type RedirectPolicy struct {
 // non-http(s) targets, URLs carrying userinfo, or an https-to-http downgrade on
 // any hop. Cross-origin redirects are compared against both the first and the
 // immediately preceding hop so an A -> B -> A chain cannot sneak credentials
-// back to the first origin. Cross-origin follow-ups strip Authorization, Cookie
-// and Proxy-Authorization headers.
+// back to the first origin. Cross-origin follow-ups strip Authorization, Cookie,
+// Proxy-Authorization and Referer headers.
 func NewRedirectCheck(policy RedirectPolicy) func(*http.Request, []*http.Request) error {
 	maxRedirects := policy.MaxRedirects
 	if maxRedirects <= 0 {
@@ -203,13 +203,17 @@ func (p RedirectPolicy) reject(reason RedirectReason) error {
 	return &RedirectRejectError{Reason: reason}
 }
 
-// sensitiveRedirectHeaders are credentials that must never follow a cross-origin
-// redirect. The standard library drops some automatically, but keeps them for
-// subdomains and omits Proxy-Authorization, so the policy removes them explicitly.
+// sensitiveRedirectHeaders are headers that must never follow a cross-origin redirect. The
+// standard library drops some credential headers automatically, but keeps them for
+// subdomains and omits Proxy-Authorization, so the policy removes them explicitly. Referer is
+// removed as well: before invoking CheckRedirect net/http fills it with the previous hop's
+// full URL, which on an HTTPS -> HTTPS redirect can carry a signed query string that must not
+// reach another origin.
 var sensitiveRedirectHeaders = []string{
 	"Authorization",
 	"Cookie",
 	"Proxy-Authorization",
+	"Referer",
 }
 
 func isReadMethod(method string) bool {
