@@ -351,10 +351,15 @@ func apiRead(args []string) bool {
 	isGraphQL := false
 	explicitReadMethod := false
 	hasRawField := false
+	afterEnd := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if !strings.HasPrefix(a, "-") {
-			if endpoint || a == "" || strings.HasPrefix(a, "//") || strings.ContainsAny(a, "\\ \r\n") {
+		if !afterEnd && a == "--" {
+			afterEnd = true
+			continue
+		}
+		if afterEnd || !strings.HasPrefix(a, "-") {
+			if endpoint || a == "" || strings.HasPrefix(a, "-") || strings.HasPrefix(a, "//") || strings.ContainsAny(a, "\\ \r\n") {
 				return false
 			}
 			u, err := url.Parse(a)
@@ -386,7 +391,8 @@ func apiRead(args []string) bool {
 			}
 			v = args[i]
 		}
-		if v == "" || strings.HasPrefix(v, "-") {
+		allowDashVal := key == "-t" || key == "--template" || key == "-q" || key == "--jq"
+		if v == "" || (!allowDashVal && strings.HasPrefix(v, "-")) {
 			return false
 		}
 		switch key {

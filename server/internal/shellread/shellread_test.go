@@ -2,7 +2,10 @@ package shellread
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+
+	"pgregory.net/rapid"
 )
 
 func TestFixedLoopSyntax(t *testing.T) {
@@ -687,4 +690,161 @@ func TestKubeContextAuthAPIVersionsAndGHAPIFalsePositives(t *testing.T) {
 			t.Errorf("Command(%q) = true, want false", cmd)
 		}
 	}
+}
+
+func TestSedMultilineAndCommentedReadonlyScripts(t *testing.T) {
+	allowed := []string{
+		"# extract header\n1,10p",
+		"#n\n1,5p\n",
+		"/BEGIN/,/END/{\n  s/foo/bar/g\n  p\n}",
+		"\n  s/foo/bar/g\n  /baz/d\n",
+		"/foo/{\n  # inside block\n  p\n  q\n}",
+		"y/abc/ABC/\n1,3p",
+	}
+	for _, script := range allowed {
+		if !isSafeSedFilterScript(script) {
+			t.Errorf("isSafeSedFilterScript(%q) = false, want true", script)
+		}
+		if !SedReads([]string{"-n", script, "README.md"}) {
+			t.Errorf("SedReads(-n %q README.md) = false, want true", script)
+		}
+		if !StreamFilter([]string{"sed", "-n", script}) {
+			t.Errorf("StreamFilter(sed -n %q) = false, want true", script)
+		}
+	}
+
+	refused := []string{
+		"#/\ns|.*|x|w /tmp/x\n#/",
+		"1p\n2w /tmp/out",
+		"1p\n2e id",
+		"1p\r\n2p",
+		"s/a/b\nc/",
+		"s/a/b\\\nc/",
+		"/a\nb/p",
+		"/[a\nb]/p",
+		"# comment only\n",
+		"1p; # inline comment",
+		"/foo/\np",
+		"/foo/{\n  p\n",
+	}
+	for _, script := range refused {
+		if isSafeSedFilterScript(script) {
+			t.Errorf("isSafeSedFilterScript(%q) = true, want false", script)
+		}
+	}
+}
+
+func TestGHAPIDashTemplateJqAndDoubleDash(t *testing.T) {
+	allowed := []string{
+		`gh api repos/nwverse/persona/pulls/1 --template '- {{.title}}\n'`,
+		`gh api repos/nwverse/persona/pulls/1 --template='- {{.title}}\n'`,
+		`gh api repos/nwverse/persona/pulls/1 -t '- {{.title}}'`,
+		`gh api repos/nwverse/persona/pulls/1 --jq '-(.additions)'`,
+		`gh api repos/nwverse/persona/pulls/1 --jq='-1'`,
+		`gh api repos/nwverse/persona/pulls/1 -q '-1'`,
+		`gh api -- repos/nwverse/persona/pulls/1`,
+		`gh api -X GET -f state=open -- repos/nwverse/persona/pulls`,
+	}
+	for _, cmd := range allowed {
+		if !Command(cmd) {
+			t.Errorf("Command(%q) = false, want true", cmd)
+		}
+	}
+
+	refused := []string{
+		`gh api -- -X POST repos/nwverse/persona/pulls`,
+		`gh api --template -X POST repos/nwverse/persona/pulls`,
+		`gh api repos/nwverse/persona/pulls --jq '-env'`,
+		`gh api repos/nwverse/persona/pulls --template ''`,
+		`gh api repos/nwverse/persona/pulls -X -GET`,
+		`gh api repos/nwverse/persona/pulls -H '-bad: val'`,
+		`gh api -X GET repos/nwverse/persona/pulls -f -bad=val`,
+		`gh api -- repos/nwverse/persona/pulls extra`,
+	}
+	for _, cmd := range refused {
+		if Command(cmd) {
+			t.Errorf("Command(%q) = true, want false", cmd)
+		}
+	}
+}
+
+func TestRapidSedMultilineAndGHAPIOptionOracle(t *testing.T) {
+	t.Setenv("RAPID_CHECKS", "80")
+	rapid.Check(t, func(rt *rapid.T) {
+		safeCmds := []string{"1,5p", "s/foo/bar/g", "/err/d", "y/ab/AB/", "q 0", "="}
+		n := rapid.IntRange(1, 4).Draw(rt, "sed-cmds")
+		var lines []string
+		if rapid.Bool().Draw(rt, "leading-comment") {
+			lines = append(lines, "  # header comment")
+		}
+		wrapped := rapid.Bool().Draw(rt, "block")
+		if wrapped {
+			lines = append(lines, "/START/,/END/{")
+		}
+		for range n {
+			lines = append(lines, "  "+rapid.SampledFrom(safeCmds).Draw(rt, "cmd"))
+		}
+		inject := rapid.SampledFrom([]string{"none", "write", "exec", "cr", "nl-in-sub", "inline-comment"}).Draw(rt, "inject")
+		switch inject {
+		case "write":
+			lines = append(lines, "  w /tmp/out")
+		case "exec":
+			lines = append(lines, "  e id")
+		case "cr":
+			lines = append(lines, "  1p\r")
+		case "nl-in-sub":
+			lines = append(lines, "  s/a/b\\\nc/")
+		case "inline-comment":
+			lines = append(lines, "  1p; # comment")
+		}
+		if wrapped {
+			lines = append(lines, "}")
+		}
+		script := strings.Join(lines, "\n")
+		wantSed := inject == "none"
+		if got := isSafeSedFilterScript(script); got != wantSed {
+			rt.Fatalf("isSafeSedFilterScript(%q) = %v, want %v (inject=%s)", script, got, wantSed, inject)
+		}
+
+		// gh api oracle
+		var args []string
+		method := rapid.SampledFrom([]string{"none", "GET", "HEAD", "POST"}).Draw(rt, "method")
+		if method != "none" {
+			args = append(args, "-X", method)
+		}
+		hasRaw := rapid.Bool().Draw(rt, "raw-field")
+		if hasRaw {
+			args = append(args, "-f", "state=open")
+		}
+		tmplKind := rapid.SampledFrom([]string{"none", "dash-sep", "dash-inline", "empty"}).Draw(rt, "tmpl")
+		switch tmplKind {
+		case "dash-sep":
+			args = append(args, "--template", "- {{.title}}")
+		case "dash-inline":
+			args = append(args, "--template=- {{.title}}")
+		case "empty":
+			args = append(args, "--template", "")
+		}
+		jqKind := rapid.SampledFrom([]string{"none", "dash-safe", "dash-env"}).Draw(rt, "jq")
+		switch jqKind {
+		case "dash-safe":
+			args = append(args, "--jq", "-(.additions)")
+		case "dash-env":
+			args = append(args, "--jq", "-env")
+		}
+		if rapid.Bool().Draw(rt, "double-dash") {
+			args = append(args, "--")
+		}
+		ep := rapid.SampledFrom([]string{"repos/o/r/pulls", "graphql", "-bad"}).Draw(rt, "endpoint")
+		args = append(args, ep)
+
+		wantAPI := ep != "-bad" &&
+			method != "POST" &&
+			tmplKind != "empty" &&
+			jqKind != "dash-env" &&
+			(!hasRaw || ((method == "GET" || method == "HEAD") && ep != "graphql"))
+		if got := apiRead(args); got != wantAPI {
+			rt.Fatalf("apiRead(%q) = %v, want %v", args, got, wantAPI)
+		}
+	})
 }

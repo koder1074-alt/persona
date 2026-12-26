@@ -797,7 +797,7 @@ func sedReadArgs(args []string, allowFiles bool) bool {
 }
 
 func isSafeSedFilterScript(s string) bool {
-	if strings.ContainsAny(s, "\r\n\x00") {
+	if strings.ContainsAny(s, "\r\x00") {
 		return false
 	}
 	skipWS := func(i int) int {
@@ -817,10 +817,12 @@ func isSafeSedFilterScript(s string) bool {
 		for j < len(s) {
 			switch s[j] {
 			case '\\':
-				if j+1 >= len(s) || s[j+1] == ']' || s[j+1] == delim {
+				if j+1 >= len(s) || s[j+1] == ']' || s[j+1] == delim || s[j+1] == '\n' {
 					return len(s), false
 				}
 				j += 2
+			case '\n':
+				return len(s), false
 			case '[':
 				if j+1 < len(s) && (s[j+1] == ':' || s[j+1] == '.' || s[j+1] == '=') {
 					if s[j+1] != ':' {
@@ -864,10 +866,12 @@ func isSafeSedFilterScript(s string) bool {
 		for i := start; i < len(s); i++ {
 			switch s[i] {
 			case '\\':
-				if i+1 >= len(s) {
+				if i+1 >= len(s) || s[i+1] == '\n' {
 					return len(s), false
 				}
 				i++
+			case '\n':
+				return len(s), false
 			case '[':
 				if regex {
 					next, ok := scanBracket(i, delim)
@@ -934,9 +938,31 @@ func isSafeSedFilterScript(s string) bool {
 	}
 
 	depth, cmdCount := 0, 0
+	lineStart := true
 	for i := 0; i < len(s); {
-		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == ';') {
-			i++
+		for i < len(s) {
+			switch s[i] {
+			case ' ', '\t':
+				i++
+				continue
+			case '\n':
+				lineStart = true
+				i++
+				continue
+			case ';':
+				lineStart = false
+				i++
+				continue
+			case '#':
+				if !lineStart {
+					return false
+				}
+				for i < len(s) && s[i] != '\n' {
+					i++
+				}
+				continue
+			}
+			break
 		}
 		if i >= len(s) {
 			break
@@ -946,9 +972,11 @@ func isSafeSedFilterScript(s string) bool {
 				return false
 			}
 			depth--
+			lineStart = false
 			i++
 			continue
 		}
+		lineStart = false
 		hasAddr := false
 		if next, ok := scanAddr(i); ok {
 			hasAddr = true
@@ -989,7 +1017,7 @@ func isSafeSedFilterScript(s string) bool {
 		case 'p', 'P', 'd', 'D', '=', 'n', 'N', 'h', 'H', 'g', 'G', 'x', 'z':
 			cmdCount++
 			i = skipWS(i + 1)
-			if i < len(s) && s[i] != ';' && s[i] != '}' {
+			if i < len(s) && s[i] != ';' && s[i] != '}' && s[i] != '\n' {
 				return false
 			}
 		case 'q', 'Q':
@@ -999,7 +1027,7 @@ func isSafeSedFilterScript(s string) bool {
 				i++
 			}
 			i = skipWS(i)
-			if i < len(s) && s[i] != ';' && s[i] != '}' {
+			if i < len(s) && s[i] != ';' && s[i] != '}' && s[i] != '\n' {
 				return false
 			}
 		case 's':
@@ -1026,7 +1054,7 @@ func isSafeSedFilterScript(s string) bool {
 			}
 			cmdCount++
 			i = skipWS(i)
-			if i < len(s) && s[i] != ';' && s[i] != '}' {
+			if i < len(s) && s[i] != ';' && s[i] != '}' && s[i] != '\n' {
 				return false
 			}
 		case 'y':
@@ -1044,7 +1072,7 @@ func isSafeSedFilterScript(s string) bool {
 			}
 			cmdCount++
 			i = skipWS(next)
-			if i < len(s) && s[i] != ';' && s[i] != '}' {
+			if i < len(s) && s[i] != ';' && s[i] != '}' && s[i] != '\n' {
 				return false
 			}
 		default:
