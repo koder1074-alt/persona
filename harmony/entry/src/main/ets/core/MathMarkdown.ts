@@ -166,6 +166,12 @@ function splitTableCells(row: string): string[] {
   return parts;
 }
 
+function hasTableSeparator(text: string): boolean {
+  const trimmed = text.trim();
+  return splitTableCells(trimmed).length > 1 || trimmed.startsWith('|') ||
+    (trimmed.endsWith('|') && !endsWithEscapedPipe(trimmed));
+}
+
 function isDelimiterRow(text: string): boolean {
   if (!text.includes('-')) return false;
   const cells = splitTableCells(text);
@@ -190,15 +196,16 @@ function opensTable(trimmed: string, nextLine: string): TableState | undefined {
       return undefined;
     }
   }
-  if (!isDelimiterRow(divQ.rest) || isAtxHeading(headQ.rest)) return undefined;
+  if (!hasTableSeparator(divQ.rest) || !isDelimiterRow(divQ.rest) || isAtxHeading(headQ.rest)) return undefined;
   const headerText = itemContent !== undefined ? itemContent : headQ.rest;
+  if (!hasTableSeparator(headerText)) return undefined;
   if (splitTableCells(headerText).length !== splitTableCells(divQ.rest).length) return undefined;
   return { depth: headQ.depth, inItem };
 }
 
 function continuesTable(table: TableState, line: string, trimmed: string): boolean {
   const q = unquoteLine(trimmed);
-  if (q.depth !== table.depth || !q.rest || !q.rest.includes('|')) return false;
+  if (q.depth !== table.depth || !q.rest || !hasTableSeparator(q.rest)) return false;
   if (table.inItem && table.depth === 0 && !(line.startsWith(' ') || line.startsWith('\t'))) return false;
   if (isAtxHeading(q.rest) || isThematicBreak(q.rest) || stripListMarker(q.rest) !== undefined) return false;
   return true;

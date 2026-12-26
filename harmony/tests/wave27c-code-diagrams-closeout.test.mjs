@@ -760,6 +760,35 @@ test('MathMarkdown isolates dollar signs per table cell and ignores 4-space inde
   // A dedented ``` after an unclosed list fence ends the list item and opens a top-level fence.
   const dedentedFenceAfterList = '1. item\n    ```ts\n    const x = $a$;\n```\n$x^2$';
   assert.equal(rewriteMathMarkdown(dedentedFenceAfterList), dedentedFenceAfterList);
+
+  // Escaped-pipe and code-span-only lines do not continue or open tables (matching Markdown.ts hasTableSeparator).
+  for (const breaker of ['Note \\| text', 'Note \\|', 'Use `a|b`', 'Use `a\\|b`']) {
+    const md = `| a | b |\n|---|---|\n| 1 | 2 |\n${breaker}\n$|x|$`;
+    assert.equal(
+      rewriteMathMarkdown(md),
+      `| a | b |\n|---|---|\n| 1 | 2 |\n${breaker}\n\`\`\`math\n|x|\n\`\`\``,
+      `table breaker: ${breaker}`
+    );
+  }
+  // Display math with only escaped pipes right after a table terminates the table instead of rewriting as a row.
+  assert.equal(
+    rewriteMathMarkdown('| a | b |\n|---|---|\n| 1 | 2 |\n$\\|x\\|$'),
+    '| a | b |\n|---|---|\n| 1 | 2 |\n```math\n\\|x\\|\n```'
+  );
+  // Escaped-pipe and code-span-only lines before a single-column delimiter row do not open a phantom table.
+  for (const fakeHeader of ['Note \\| text', 'Note \\|', 'Use `a|b`']) {
+    const md = `${fakeHeader}\n|---|\n$|x|$`;
+    assert.equal(
+      rewriteMathMarkdown(md),
+      `${fakeHeader}\n|---|\n\`\`\`math\n|x|\n\`\`\``,
+      `non-table header: ${fakeHeader}`
+    );
+  }
+  // An unescaped trailing pipe after an even number of backslashes still continues the table.
+  assert.equal(
+    rewriteMathMarkdown('| a | b |\n|---|---|\n| 1 | 2 |\nNote \\\\|\n| $p\\|q$ | $r$ |'),
+    `| a | b |\n|---|---|\n| 1 | 2 |\nNote \\\\|\n| ${img('p\\|q')} | ${img('r')} |`
+  );
 });
 
 test('MarkdownRenderCache blocks percent-encoded/query rawfile traversals, validates matte buffer bounds, and encodes lone surrogates as U+FFFD in sha256Hex', async () => {
