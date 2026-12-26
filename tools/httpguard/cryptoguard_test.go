@@ -787,20 +787,61 @@ func f() {
 		}
 	})
 
-	t.Run("alias reassignment clears derivation", func(t *testing.T) {
+	t.Run("alias propagates derivation", func(t *testing.T) {
 		src := `package p
 import "math/rand"
-func f(rng *rand.Rand) {
+func f() {
 	r := rand.New(rand.NewSource(1))
 	alias := r
 	token := alias.Uint64()
 	_ = token
 }
 `
-		// Only a direct rand.New initializer derives a local; an alias copy is
-		// not tracked, so this avoids attributing the method to rand.
-		if findings := cryptoGuardScan(t, src); len(findings) != 0 {
-			t.Fatalf("alias assignment must not inherit derivation, got %+v", findings)
+		findings := cryptoGuardScan(t, src)
+		if len(findings) != 1 {
+			t.Fatalf("alias of a rand.New-derived variable must stay derived, got %+v", findings)
+		}
+		if findings[0].Kind != CryptoGuardKindInsecureRand ||
+			!strings.Contains(findings[0].Detail, "token") {
+			t.Fatalf("unexpected alias finding: %+v", findings[0])
+		}
+	})
+
+	t.Run("swap snapshots RHS derivation before updating LHS", func(t *testing.T) {
+		src := `package p
+import "math/rand"
+func f() {
+	r1 := rand.New(rand.NewSource(1))
+	r2 := 0
+	r1, r2 = r2, r1
+	token := r2.Uint64()
+	_ = token
+}
+`
+		// Snapshot semantics: after the swap r2 holds the old r1 derivation, so
+		// its method call is flagged. Updating r1 first must not clear r2.
+		findings := cryptoGuardScan(t, src)
+		if len(findings) != 1 {
+			t.Fatalf("swapped derived variable should retain provenance, got %+v", findings)
+		}
+	})
+
+	t.Run("typed parameter alias propagates derivation", func(t *testing.T) {
+		src := `package p
+import "math/rand"
+func f(rng *rand.Rand) {
+	r := rand.New(rand.NewSource(1))
+	r = rng
+	token := r.Uint64()
+	_ = token
+}
+`
+		// rng is itself a typed *rand.Rand parameter, so the alias still derives;
+		// use a plain non-Rand value in the dedicated clear case above. This
+		// case guards that an identifier alias of a derived parameter propagates.
+		findings := cryptoGuardScan(t, src)
+		if len(findings) != 1 {
+			t.Fatalf("alias of a typed rand.Rand parameter should derive, got %+v", findings)
 		}
 	})
 

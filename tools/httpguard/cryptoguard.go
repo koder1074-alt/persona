@@ -569,6 +569,12 @@ func (a *cryptoGuardAnalyzer) processAssign(stmt *ast.AssignStmt) {
 		a.walkExpr(rhs, ctx)
 	}
 
+	// Snapshot every RHS provenance before updating any LHS so a multi-variable
+	// swap such as a, b = b, a cannot observe a partially updated binding.
+	derived := make([]bool, len(stmt.Lhs))
+	for i := range stmt.Lhs {
+		derived[i] = a.rhsDerivedAt(stmt.Rhs, i)
+	}
 	for i, lhs := range stmt.Lhs {
 		ident, ok := lhs.(*ast.Ident)
 		if !ok {
@@ -577,18 +583,26 @@ func (a *cryptoGuardAnalyzer) processAssign(stmt *ast.AssignStmt) {
 		if stmt.Tok == token.DEFINE {
 			a.declare(ident.Name)
 		}
-		a.setRandDerived(ident.Name, a.rhsDerivedAt(stmt.Rhs, i))
+		a.setRandDerived(ident.Name, derived[i])
 	}
 }
 
-// rhsDerivedAt reports whether the RHS at index i directly constructs a
-// math/rand source via rand.New. Any other value (including an alias of an
-// already-derived variable) clears provenance, as required for reassignment.
+// rhsDerivedAt reports whether the RHS at index i derives a math/rand source.
+// It accepts both a direct rand.New(...) call and an identifier alias of an
+// already-derived variable. Any other value (r = nil, r = safe(), ...) reports
+// false so reassignment clears stale provenance.
 func (a *cryptoGuardAnalyzer) rhsDerivedAt(rhs []ast.Expr, i int) bool {
 	if i >= len(rhs) {
 		return false
 	}
-	return a.exprIsRandNew(cryptoGuardAsCall(rhs[i]))
+	expr := rhs[i]
+	if call := cryptoGuardAsCall(expr); call != nil && a.exprIsRandNew(call) {
+		return true
+	}
+	if ident, ok := unwrapParen(expr).(*ast.Ident); ok && a.lookupRandDerived(ident.Name) {
+		return true
+	}
+	return false
 }
 
 func (a *cryptoGuardAnalyzer) processDecl(stmt *ast.DeclStmt) {
