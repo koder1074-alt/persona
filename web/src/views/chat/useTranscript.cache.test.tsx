@@ -89,6 +89,7 @@ describe("main conversation first-screen cache", () => {
     let following = true;
     render({ isFollowing: () => following });
     await answer({ history: "v1", items: [item("first", 1)], to_seq: 1, has_more: false });
+    await settle(); // the rule that cuts a followed chat
     const turns = Array.from({ length: 66 }, (_, index) => {
       const seq = index + 2;
       return [item(`${seq}#0`, seq, "Question", "user"), item(`${seq}#1`, seq, "Reply")];
@@ -114,6 +115,7 @@ describe("main conversation first-screen cache", () => {
     let following = true;
     render({ isFollowing: () => following });
     await answer({ history: "v1", items: [item("first", 1)], to_seq: 1, has_more: false });
+    await settle(); // the rule that cuts a followed chat
     const rows = Array.from({ length: 140 }, (_, index) => item(`long-${index}#${index}`, 2, `part-${index}`));
     push({ history: "v1", items: rows, from_seq: 1, to_seq: 2 });
     expect(shown.items).toHaveLength(128);
@@ -151,6 +153,7 @@ describe("main conversation first-screen cache", () => {
     let following = true;
     render({ isFollowing: () => following });
     await answer({ history: "v1", items: [item("first", 1)], to_seq: 1, has_more: false });
+    await settle(); // the rule that cuts a followed chat
     const rows = Array.from({ length: 140 }, (_, index) => item(`long-${index}#${index}`, 2));
     push({ history: "v1", items: rows, from_seq: 1, to_seq: 2 });
     expect(shown.items).toHaveLength(128);
