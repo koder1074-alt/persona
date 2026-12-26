@@ -1692,6 +1692,15 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 				ps.notifyModelChannelsProcessState(id, hp, p, assistantwire.ExtensionChannelEventProcessRunning, "")
 			}
 		}
+		if extension.DeclaresMemorySources(p) {
+			prevUp := s.OnUp
+			s.OnUp = func() {
+				if prevUp != nil {
+					prevUp()
+				}
+				ps.memorySourceUp(hp, p)
+			}
+		}
 		s.Observe = &runtimeObserver{Observer: s.Observe, release: s.Release, onRun: onRun}
 	}
 	// A relayed manager hands its extensions no token of the hub's own: those granted it get one of every scope, through
