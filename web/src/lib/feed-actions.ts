@@ -4,7 +4,7 @@ import { askConfirm } from "../ui/confirm";
 import { api, ApiError, credentialOwner, enc } from "./api";
 import {
   applyDraftReceipt, cardDismissed, cardFiled, cardSent, clearTaskRoutes, conversationHeaders,
-  currentCard, draftHeaders, field, getFeedState, markDraftSent, receiveFeedItems, recordPlanDecision,
+  currentCard, draftHeaders, field, getFeedState, loadFeed, markDraftSent, receiveFeedItems, recordPlanDecision,
   routeTodoId, setFeedActionBusy, setRoute, type FeedItem, type PlanPermissionPreview, type PlanStartOptions, type PlanTask, type TaskPlan,
 } from "./feed";
 import { getInbox, itemPath, loadRoutedItem } from "./inbox-more";
@@ -213,10 +213,13 @@ export async function sendMessage(card: FeedItem, text: string, selectedSender?:
   const blank = draftPlaceholder(text);
   if (blank) throw new Error(t("lib-feed.draft_blank", { blank }));
   setFeedActionBusy(card.id, true);
+  const headers = draftHeaders(card);
   try {
     const { items, history } = getInbox();
     const listed = items.filter((it) => it.id === itemId);
-    const headers = draftHeaders(card, listed.length === 1 ? listed[0].manager : undefined);
+    if (listed.length === 1) {
+      Object.assign(headers, draftHeaders(card, listed[0].manager));
+    }
     const manager = headers[MANAGER_HEADER];
     if (!listed.some((it) => sameManager(it.manager, manager))
       && !history.some((it) => it.id === itemId && sameManager(it.manager, manager))) await loadRoutedItem(itemId, manager);
@@ -235,8 +238,47 @@ export async function sendMessage(card: FeedItem, text: string, selectedSender?:
     if (!alive()) return undefined;
     markDraftSent(card, text);
     return true;
+  } catch (err) {
+    if (!draftStaleConflict(err)) throw err;
+    // Already filed/sent/dismissed elsewhere: converge silently instead of a send-failed toast and a retry loop.
+    if (alive()) await reconcileDraftStale(card, err, headers[MANAGER_HEADER]);
+    return false;
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
+  }
+}
+
+/** The hub's `task_draft_stale` 409: the draft was filed, sent, dismissed or superseded elsewhere (#41321). New hubs
+ *  return the latest projected card in `item`; older hubs omit it. `code` is the canonical field; `error_code` covers
+ *  an older envelope spelling. Other 409s stay ordinary errors. */
+function draftStaleConflict(err: unknown): ApiError | undefined {
+  if (!(err instanceof ApiError) || err.status !== 409) return undefined;
+  const body = err.body ?? {};
+  const code = typeof body.code === "string" ? body.code : body.error_code;
+  return code === "task_draft_stale" ? err : undefined;
+}
+
+/** The projected card a stale conflict carries, only when it is the very message card this action targeted. */
+function staleConflictItem(err: ApiError, card: FeedItem): FeedItem | undefined {
+  const raw = err.body?.item;
+  if (!raw || typeof raw !== "object") return undefined;
+  const it = raw as Record<string, unknown>;
+  if (it.id !== card.id || it.kind !== "message" || it.conversation !== card.conversation) return undefined;
+  if (!it.body || typeof it.body !== "object") return undefined;
+  return it as unknown as FeedItem;
+}
+
+/** Converge a task_draft_stale conflict into the feed store the same way an assistant_feed event does, so a card the
+ *  hub already filed/sent/dismissed leaves Needs you instead of looping 409. An older hub that omits `item` gets one
+ *  bounded feed re-read to pull the projection. */
+async function reconcileDraftStale(card: FeedItem, err: unknown, owner: string): Promise<void> {
+  const conflict = draftStaleConflict(err);
+  if (!conflict) return;
+  const item = staleConflictItem(conflict, card);
+  if (item) {
+    applyDraftReceipt(card, currentCard(card).body, item, owner);
+  } else {
+    await loadFeed(card.conversation);
   }
 }
 
@@ -255,6 +297,11 @@ export async function dismissMessage(card: FeedItem): Promise<string | undefined
     if (!alive()) return undefined;
     applyDraftReceipt(card, beforeBody, result.item, headers[MANAGER_HEADER]);
     return result.dismissal_id;
+  } catch (err) {
+    if (!draftStaleConflict(err)) throw err;
+    // Filed/sent elsewhere: merge the hub projection (or re-read on old hubs) and stay silent, no error toast/loop.
+    if (alive()) await reconcileDraftStale(card, err, headers[MANAGER_HEADER]);
+    return undefined;
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
   }
@@ -273,9 +320,13 @@ export async function undoDismissMessage(card: FeedItem, dismissalId: string): P
     });
     if (!alive()) return false;
     applyDraftReceipt(card, beforeBody, result.item, headers[MANAGER_HEADER]);
-    const now = currentCard(card);
-    return !cardDismissed(now) && !cardSent(now) && !cardFiled(now);
+  } catch (err) {
+    if (!draftStaleConflict(err)) throw err;
+    if (alive()) await reconcileDraftStale(card, err, headers[MANAGER_HEADER]);
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
   }
+  if (!alive()) return false;
+  const now = currentCard(card);
+  return !cardDismissed(now) && !cardSent(now) && !cardFiled(now);
 }
