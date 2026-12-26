@@ -38,7 +38,7 @@ import { noteTranslationOff } from "../../lib/translation-switch";
 import { useWorkspaceBoardSetting } from "../../lib/workspace-board-setting";
 import { Button, cx, Dialog, IconButton, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { setReplyMotionEnabled, useReplyMotionSetting } from "../../ui/stream/motion";
+import { setReplyMotionEnabled, useReplyMotionSetting } from "../../ui/stream/reply-motion";
 import { LarkAvatar } from "../inbox/InboxParts";
 import { useNavPages } from "../SidebarParts";
 import { AccountLanguageRow } from "../settings/AccountLanguageRow";

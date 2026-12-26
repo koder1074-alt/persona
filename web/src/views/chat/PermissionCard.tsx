@@ -13,7 +13,7 @@ import { lazyPage } from "../../lib/lazy-page";
 import { ownerApprovalAttempt, replyOwnerApproval } from "../../lib/owner-approval";
 import { stripPermissionProtocol, type PermissionContext } from "../../lib/permission-context";
 import { draftSha256 } from "../../lib/sha256";
-import { cardToolName } from "../../lib/turns";
+import { cardToolName } from "../../lib/turn-words";
 import type { AutoAllowOption, Interaction } from "../../lib/types";
 import { Button, cx, Kbd, Menu, SECRET_INPUT, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";

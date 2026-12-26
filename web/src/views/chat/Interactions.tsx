@@ -31,7 +31,7 @@ import { safeWebURL, sessionCan } from "../../lib/format";
 import { modeTitle, PERMISSION_MODE_IDS } from "../../lib/session-actions";
 import { interactionAskLine } from "../../lib/inbox";
 import { plainMarkdown } from "../../lib/plain-markdown";
-import { cardToolName } from "../../lib/turns";
+import { cardToolName } from "../../lib/turn-words";
 import { isCommandInput, isSecretHandoff, isSecretRun, optionDisplay } from "../../lib/tool-detail";
 import { RecommendedTag } from "../../ui/RecommendedTag";
 import { dropAnswered, getSession, useStore, type AnsweredCard as Answered } from "../../lib/store";

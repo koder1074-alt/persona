@@ -67,9 +67,6 @@ export const reducedMotion = () => prefersReducedMotion();
 
 const same = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 
-/** The running bar's curve: fast, then settling (1 − (1 − p)³). */
-export const easeOutCubic = (p: number) => 1 - (1 - p) ** 3;
-
 export interface TweenOptions {
   /** How long a move takes (TWEEN_MS). */
   ms?: number;
@@ -124,14 +121,6 @@ export function useTween(to: number[], shape: string, { ms = TWEEN_MS, curve = e
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
   return now && now.id === id && now.v.length === to.length ? now.v : null;
-}
-
-const goesDown = (from: number[], to: number[]) => to[0] < from[0];
-
-/** One number easing up to `target` over `ms` (the running bar's tokens, cindy's useAnimatedNumber): a drop (a new
- *  turn) snaps, and so does everything with reduced motion. */
-export function useCountUp(target: number, ms = COUNT_MS): number {
-  return useTween([target], "count", { ms, curve: easeOutCubic, jump: goesDown })?.[0] ?? target;
 }
 
 // A number in a value: 1,234.5 or 12 or 0.75 (a sign, a currency, a unit and the rest stay as they are)
@@ -256,7 +245,6 @@ export function useReorderGlide(root: RefObject<HTMLElement | null>, held: boole
     }
   });
 }
-
 
 /** A thing that just came in or changed: it fades in (opacity only, nothing moves). */
 export const fadeInStyle = (ms = ENTER_MS): React.CSSProperties => ({ animation: `fade-in ${ms}ms ${EASE} both` });

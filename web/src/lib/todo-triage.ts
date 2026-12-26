@@ -4,7 +4,7 @@
 
 import { acceptanceStands, decisionDismissed, latestReview, reviewState } from "./supervision";
 import { CORE_TASK_PHASES } from "./task-core-wire";
-import { activeDecisionLater, askOptions, coreAgentAsks, failedToStart, heldDelivery, heldForBriefing, isCancelled, isClosedForHistory, isSupersededFailedStart, normalizedPR, openAsk, openMergePRs, PR_STATUS_FRESH_MS, readableTodoView, todoDueBy, todoStatus, waitsForOwner, type PRFacts, type SessionLookup, type Todo, type TodoStatus } from "./todos";
+import { activeDecisionLater, coreAgentAsks, failedToStart, heldDelivery, isCancelled, isClosedForHistory, isSupersededFailedStart, normalizedPR, openAsk, openMergePRs, PR_STATUS_FRESH_MS, readableTodoView, todoDueBy, todoStatus, waitsForOwner, type SessionLookup, type Todo, type TodoStatus } from "./todos";
 export { normalizedPR, openMergePRs, PR_STATUS_FRESH_MS };
 
 /** Where a to-do shows: merge waits join explicit holds on the web (#9325); cancelled stays apart from Done (#5732). */
@@ -43,19 +43,6 @@ export function waitingForMerge(todo: Todo, lookup: SessionLookup | undefined, n
   if (!activeDecisionLater(todo) && todo.supervision?.state === "user_check") return false;
   if (!decisionDismissed(todo) && waitsForOwner(todo)) return false;
   return true;
-}
-
-/** What holds one PR (its own facts), or the to-do's current PR when none is given. */
-export function prBlockers(todo: Todo, facts: PRFacts | undefined = todo.pr_status): string[] {
-  if (!facts) return [];
-  const blockers: string[] = [];
-  if (facts.review === "required") blockers.push("review_required");
-  if (facts.review === "changes_requested") blockers.push("changes_requested");
-  if (facts.checks === "failure") blockers.push("checks_failed");
-  if (facts.checks === "pending") blockers.push("checks_pending");
-  if (facts.conflicts) blockers.push("conflicts");
-  if (!blockers.length) blockers.push("waiting_maintainer");
-  return blockers;
 }
 
 /** Which SOP rule placed a to-do (for tests and the SOP's wording); the section follows from it. */
@@ -377,13 +364,6 @@ export function ownerRequestElsewhere(todo: Todo, conversation: string, isMain =
   return Boolean(supervisor && supervisor !== conversation && (!isMain || todo.origin === conversation));
 }
 
-/** The current decision with an answer the owner can submit from the task row. */
-export function answerableDecisionAsk(todo: Todo, locallyDeferred = false) {
-  if (todo.done_at || isCancelled(todo) || locallyDeferred || decisionDismissed(todo) || activeDecisionLater(todo) || heldForBriefing(todo)) return undefined;
-  const ask = openAsk(todo);
-  if (ask?.outcome === "decide" && (ask.questions?.length || askOptions(ask).length || ask.recommend)) return ask;
-}
-
 /**
  * Whether the hub counts this to-do in its `needs_you` (projection Counts, `GET todos` counts.needs_you): its view's
  * section is Needs you, it is not quiet, and it is not a step an open parent carries (a step is counted with its
@@ -504,15 +484,6 @@ export function ownerNeeds(todos: Todo[], lookup: SessionLookup | undefined, now
 /** The ids ownerNeeds counts: the badge's to-dos, its number their count. */
 export function ownerBadge(todos: Todo[], lookup: SessionLookup | undefined, now: number, restored: ReadonlyMap<string, number> = new Map()): ReadonlySet<string> {
   return new Set(ownerNeeds(todos, lookup, now, restored).keys());
-}
-
-/** Whether a to-do's checkbox shows it open: not closed, or a failed start still waiting on the owner (rule 1), which
- *  the hub closed itself and the page counts as open (#3713). Ticking an open one closes it (`done: true`: for a failed
- *  start the hub clears its start error, so it moves to Just finished); unticking a closed one reopens it. */
-export function checksAsOpen(todo: Todo, section?: TriageSection): boolean {
-  if (isSupersededFailedStart(todo)) return false;
-  if (failedToStart(todo) && section === "done") return false;
-  return !isClosedForHistory(todo);
 }
 
 // ── Related to-dos ────────────────────────────────────────────

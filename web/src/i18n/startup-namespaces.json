@@ -328,7 +328,6 @@
   "lib-model-config.runtime_fallback",
   "lib-outbox",
   "lib-palette",
-  "lib-persona",
   "lib-readiness",
   "lib-session-actions",
   "lib-session-link",

@@ -3,7 +3,8 @@ import { sameManager } from "./manager-choice";
 import { decisionDismissed, reviewState } from "./supervision";
 import { byTime } from "./times";
 import { activeDecisionLater, isCancelled, openAsk, type Todo } from "./todos";
-import { answerableDecisionAsk, hubNeedsYouSection, ownerDeliveryApproval } from "./todo-triage";
+import { hubNeedsYouSection, ownerDeliveryApproval } from "./todo-triage";
+import { answerableDecisionAsk } from "./todo-blockers";
 import type { Interaction } from "./types";
 
 /** Resolve evidence through the hub's projected ask ID, within the to-do's manager. */

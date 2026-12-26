@@ -1,10 +1,10 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { enabledNavItems, moduleOn, useModuleStates } from "../../../core/module-host";
 import { t } from "../../../i18n";
 import { ApiError } from "../../../lib/api";
 import { useLoadedArtifactsEnabled } from "../../../lib/artifacts-availability";
 import { useLoadedExtensionSlot } from "../../../lib/extension-slots";
-import { useChosenManager } from "../../../lib/manager-choice";
+import { useChosenManager, useShownManager } from "../../../lib/manager-choice";
 import { useMessagesHome } from "../../../lib/messages-home";
 import {
   DEFAULT_ROW_DISPLAY,
@@ -26,12 +26,12 @@ import { addPageGroup, movePage, renamePageGroup } from "../../../lib/sidebar-pa
 import { useLoadedStarredCount, useStarredSetting } from "../../../lib/starred-summary";
 import { patchSidebarVisibility } from "../../../lib/start-page";
 import { useStore } from "../../../lib/store";
-import { useTodosSplitReadOnly } from "../../../lib/todos-split";
 import { useLoadedWorkspaceBoardEnabled } from "../../../lib/workspace-board-setting";
 import { toast } from "../../../ui/atoms";
 import { SIDEBAR_ROW_META_DESCRIPTORS } from "../../display-placement-edits";
 import { arrangePageList, MORE_GROUP, movePageIn, type PageArrangement } from "../../SidebarPageList";
 import { buildSidebarPages, type NavPage } from "../../SidebarParts";
+import { currentRoster, onRoster } from "../../../lib/managers";
 
 export const OMITTED_DESTINATION = "__omitted__";
 
@@ -508,4 +508,13 @@ export function useWorkbenchSidebar(sidebarPrefs: SidebarPrefs, applyLocalEdit: 
     handleShowLocalRowMeta,
     handleClearLocalMasks,
   };
+}
+
+/** Side-effect-free variant of `useTodosSplit()` that reads only already-loaded roster and store state (zero network fetches). */
+export function useTodosSplitReadOnly(): boolean {
+  const roster = useSyncExternalStore(onRoster, currentRoster, currentRoster);
+  const shown = useShownManager();
+  const hub = useStore((s) => s.features.includes("tasks_contracts_v1") || s.assistant?.tasks_kernel === true);
+  const entry = roster?.managers.find((m) => m.id === shown);
+  return entry ? entry.tasks_contracts_v1 === true : hub;
 }

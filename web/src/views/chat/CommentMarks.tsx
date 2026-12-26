@@ -8,7 +8,8 @@ import { clearInstanceHighlights, clearSelectionOver, setInstanceHighlights, sup
 import { anchorOf, jumpToComment, onJumpToComment, rangeFor, readElementBounds, sameBounds } from "../../lib/comment-marks";
 import { type TextAnchor } from "../../lib/comments";
 import { textQuote } from "../../lib/comments-code";
-import { addQuote, cancelNote, getQuotes, removeQuote, setCommentImages, setNote, useQuotes, type CommentImage, type CommentImagePicker } from "../../lib/drafts";
+import { addQuote, getQuotes, removeQuote, useQuotes, type CommentImage, type CommentImagePicker } from "../../lib/drafts";
+import { cancelNote, setCommentImages, setNote } from "../../lib/comment-draft-edits";
 import { focusComposer } from "../../lib/card-keys";
 import { selectionAutofocusLab } from "../../lib/labs";
 import { dataSaverEnabled } from "../../lib/lazy-page";

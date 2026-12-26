@@ -70,7 +70,7 @@ import { resolveBotLocateTarget, useSidebarBotHomes } from "../../agents/bot-hom
 import { hasActiveDimensionFilters } from "../../../lib/agent-chatlist-filter";
 import { useAgentListFilters } from "../../../lib/agent-list-filters";
 import { indexDerivedByConversation } from "../../../lib/conversation-derived";
-import { useSidebarDerivedClickPopover } from "../../../lib/ui-lab-preferences";
+import { useSidebarDerivedClickPopover } from "../../../lib/derived-click-popover";
 import { NoComputers, useAddComputer } from "../../machines/AddComputerEntry";
 import { SectionAdd } from "../../SectionAdd";
 import { SidebarFilterSegments } from "../../SidebarFilterSegments";
