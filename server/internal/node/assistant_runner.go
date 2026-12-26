@@ -54,6 +54,7 @@ var runnerInputs = handover.NewInSeqTracker()
 // that ends for a hot update hands it over (handOff) instead of stopping it, and the next one takes it over through
 // the handover state machine, re-dialing with the applied cursor (runner_handover.go).
 type runnerProcess struct {
+	trace     nodeassistant.RunnerTrace
 	conv      string               // the conversation it hosts ("" numbers no input)
 	runtime   string               // what its child is (runnerRuntimes), recorded in the runner's metadata
 	slot      string               // launch slot key, guarded by runnerSlotTable.mu
@@ -113,11 +114,7 @@ func (r *runnerProcess) beginRetire() { r.retiring.Store(true) }
 
 func (r *runnerProcess) signal(force bool) error {
 	r.beginRetire()
-	signal := "term"
-	if force {
-		signal = "kill"
-	}
-	return r.client.Send(runnerproto.Request{Type: runnerproto.RequestSignal, Signal: signal})
+	return r.trace.Signal(r.conv, r.childPID, r.client, force)
 }
 func (r *runnerProcess) wait() error { <-r.childDone; r.mu.Lock(); defer r.mu.Unlock(); return r.err }
 func (r *runnerProcess) start(ctx context.Context, child runnerproto.Child) error {
@@ -780,11 +777,7 @@ func (r *runnerProcess) W123ForgetInput() {
 func (r *runnerProcess) W123StreamCloseWrite() { r.streams.CloseWrite() }
 
 func (r *runnerProcess) W123WaitPrepared() {
-	if r.prepared != nil {
-		r.prepared.Wait()
-	} else {
-		noderunner.Settle(r.meta)
-	}
+	nodeassistant.WaitRunner(r.prepared, r.meta)
 }
 
 func (r *runnerProcess) W123FinishChild() { r.finishChild() }
@@ -804,7 +797,7 @@ func (r *runnerProcess) W123RecordReadError(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.childFinished() {
-		r.err = err
+		r.err = r.trace.ControlError(r.conv, r.childPID, err)
 	}
 }
 
@@ -823,11 +816,7 @@ func (r *runnerProcess) W123CacheEvent(token string, discarded, tripped bool) (c
 }
 
 func (r *runnerProcess) W123StreamHand(stderr bool, seq uint64, data []byte) error {
-	stream := sessionexec.RunnerStdout
-	if stderr {
-		stream = sessionexec.RunnerStderr
-	}
-	return r.streams.Hand(stream, seq, data)
+	return r.trace.Hand(r.conv, r.childPID, stderr, seq, r.streams, data)
 }
 
 func (r *runnerProcess) W123SignalForce(force bool) error { return r.signal(force) }
@@ -836,16 +825,12 @@ func (r *runnerProcess) W123RecordExit(code int, message string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.exitCode = code
-	if message != "" {
-		r.err = errors.New("runner child ended")
-	}
+	r.err = r.trace.Exit(r.conv, r.childPID, code, message)
 }
 
 func (r *runnerProcess) W123CacheBase() string { return r.endpoints().CacheBase }
 func (r *runnerProcess) W123RecordProtocolError() {
-	r.mu.Lock()
-	r.err = errors.New("runner protocol failed")
-	r.mu.Unlock()
+	r.W123RecordReadError(errors.New("runner protocol failed"))
 }
 
 func (r *runnerProcess) W123ChildFinished() bool   { return r.childFinished() }

@@ -73,10 +73,7 @@ func (s *Service) setSessionsWithDelta(machine string, list []proto.Session, del
 	list = s.deletionRows(context.Background(), machine, list, false)
 	list = slices.DeleteFunc(list, func(row proto.Session) bool { return row.IsDeleted() })
 	before, beforeConn := s.fleetPrevious(machine), s.fleetPreviousConn(machine)
-	var connected time.Time
-	if s.devs != nil {
-		connected = s.devs.ConnectedAt(machine)
-	}
+	connected := s.models().DeviceConnectedAt(machine)
 	// The first list of a new connection after one with a list: a node that started again (an ssh node whose link dropped) can list a turn still running as stopped. Its transcript says whether such a stop ended the turn.
 	reconnected := len(before) > 0 && !connected.Equal(beforeConn)
 	var unsure []proto.Session
@@ -107,6 +104,9 @@ func (s *Service) setSessionsWithDelta(machine string, list []proto.Session, del
 		wasWorking := prev == proto.StatusWorking || was.WorkingBeforeUnknown
 		if sess.Assistant && sess.Status == proto.StatusWorking && (reconnected || !wasWorking) && (s.a2aInTurn.HasMatching(sess.SessionID, nil) || s.queuedFor(sess.SessionID) > 0) {
 			s.signalInTurn(s.runCtx(), machine, sess.SessionID)
+		}
+		if !wasWorking && fleetstate.LateAnswer(sess, prev, was.Rev) {
+			go s.turnResumeComponent().CheckAnswer(s.runCtx(), machine, sess)
 		}
 		reconnectStop := reconnected || was.ReconnectedBeforeUnknown
 		lateRecovery := models.TurnErrorTransient(sess) || models.UpstreamInvalidArgument(sess) || sess.TurnErrorKind == proto.TurnErrorUsageLimit

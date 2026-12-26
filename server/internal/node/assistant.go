@@ -2088,19 +2088,8 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			return "", err
 		}
 		p.mu.Lock()
-		wasBusy := p.busy
-		p.busy = true
+		p.beginTurnLocked(clientID, execution, recovery, fromRecovery)
 		p.printed()
-		p.turnInterrupted = false
-		p.turnError = ""
-		p.turnErrorKind = ""
-		p.lastActive = time.Now()
-		p.model.NewModelChoice = execution.NewModelChoice
-		if recovery != nil || !wasBusy {
-			p.turnRecovery = recovery
-			p.model.PersistedModel = execution.PersistedModel
-			p.model.FromRecovery = fromRecovery
-		}
 		p.mu.Unlock()
 		n.clearAssistantExitError(id)
 		codexLive := live
@@ -2236,21 +2225,11 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			}
 		}
 		p.mu.Lock()
-		wasBusy := p.busy
-		in.midTurn, p.busy = wasBusy, true
+		wasBusy := p.beginTurnLocked(clientID, execution, recovery, fromRecovery)
 		p.printed() // Claude's idle record and transcript can still describe the previous turn.
-		p.turnInterrupted = false
-		p.turnError = ""
-		p.turnErrorKind = ""
+		in.midTurn = wasBusy
 		p.compacted = false // a new turn: compact again when it is idle and long
-		p.lastActive = time.Now()
 		p.partial.Reset()
-		p.model.NewModelChoice = execution.NewModelChoice
-		if recovery != nil || !wasBusy {
-			p.turnRecovery = recovery
-			p.model.PersistedModel = execution.PersistedModel
-			p.model.FromRecovery = fromRecovery
-		}
 		p.mu.Unlock()
 		n.clearAssistantExitError(id)
 		var timeout *assistantControlTimeoutError
@@ -2384,6 +2363,31 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	commit()
 	nodeassistant.AwaitList(n.notifySessionsSoon(), listPushWait)
 	return id, nil
+}
+
+func (p *assistantProc) beginTurnLocked(clientID string, execution modelExecution, recovery *assistantTurnRecovery, fromRecovery bool) bool {
+	wasBusy := p.busy
+	if p.runner != nil && !wasBusy {
+		p.runner.trace.Begin(clientID)
+	}
+	p.busy = true
+	p.turnInterrupted = false
+	p.turnError, p.turnErrorKind = "", ""
+	p.lastActive = time.Now()
+	p.model.NewModelChoice = execution.NewModelChoice
+	if recovery != nil || !wasBusy {
+		p.turnRecovery = recovery
+		p.model.PersistedModel = execution.PersistedModel
+		p.model.FromRecovery = fromRecovery
+	}
+	return wasBusy
+}
+
+func (p *assistantProc) finishTurnLocked() {
+	p.busy = false
+	if p.runner != nil {
+		p.runner.trace.Clear()
+	}
 }
 
 // storedCwd is where a conversation resumed without a folder runs: the folder it ran in before (the node's state, kept
@@ -2724,7 +2728,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			changed, idleAt := p.followWindow(window), p.compactIdleAt
 			p.compacting = false
 			if !recovering {
-				p.busy = false
+				p.finishTurnLocked()
 				turnEnded = p.turns.Ended(p.id)
 				p.finalMessage = false
 				// A failed turn (is_error, or an answer that is only an auth / upstream error) is the session's turn

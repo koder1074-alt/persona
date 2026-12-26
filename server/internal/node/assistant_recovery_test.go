@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/runnerexit"
 )
 
 // A transient failure goes to the manager's durable retry scheduler: the node must not replay the request or retry immediately.
@@ -432,27 +433,25 @@ func TestAssistantStartupRetryKeepsItsRecovery(t *testing.T) {
 	n.stopAssistant(id)
 }
 
+func TestRunnerExitOwnership(t *testing.T) {
+	p := &assistantProc{agent: "codex"}
+	runnerexit.CheckStop(t, &p.mu, &p.id, p.stopOwned)
+	child := &runnerProcess{childDone: make(chan struct{})}
+	close(child.childDone)
+	runnerexit.CheckLateProtocolError(t, child.W123RecordProtocolError, child.wait)
+	runnerexit.CheckRecovery(t, func(last string, err error) (string, bool) {
+		n := assistantNode(t)
+		p := &assistantProc{id: "fixture", busy: true}
+		r := &assistantTurnRecovery{lastResult: last, running: true, toolSearchRetried: true}
+		n.recoveryReg().Replace(map[string]*assistantTurnRecovery{p.id: r})
+		n.finishAssistantRecoveryOnExit(p, r, err)
+		return n.exitErrors[p.id].text, n.recoveryReg().Lookup(p.id) != nil
+	})
+}
+
 func TestAssistantProcessExitClearsItsRecovery(t *testing.T) {
 	f := cliTest(t)
-	script := `printf '%s\n' "$*" >> "$CLI_FAKE_DIR/cli-argv"
-echo '{"type":"system","subtype":"init"}'
-echo '{"type":"control_response","response":{"subtype":"success","request_id":"persona-models","response":{"models":[{"value":"default"},{"value":"fallback-model"}]}}}'
-echo '{"type":"system","subtype":"background_tasks_changed","tasks":[]}'
-while IFS= read -r line; do
-  case "$line" in *'"type":"user"'*)
-    printf '%s\n' "$line" >> "$CLI_FAKE_DIR/user.jsonl"
-    count=$(cat "$CLI_FAKE_DIR/attempts" 2>/dev/null || echo 0)
-    count=$((count+1))
-    echo "$count" > "$CLI_FAKE_DIR/attempts"
-    if [ "$count" -eq 1 ]; then
-      echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: 503 unavailable"}'
-    else
-      exit 0 # the recovered turn ends without any result event
-    fi ;;
-  esac
-done
-`
-	replaceFakeClaude(t, script)
+	replaceFakeClaude(t, runnerexit.ExitOnRetry)
 	id, err := f.n.assistantSend(context.Background(), "", t.TempDir(), "claude", "original request", nil, "", "")
 	if err != nil {
 		t.Fatal(err)

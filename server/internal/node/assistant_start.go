@@ -784,7 +784,7 @@ func (n *Node) watchClaudeExit(p *assistantProc, cmd *exec.Cmd, cacheProxy assis
 		return
 	}
 	if recovery != nil {
-		owner.finishAssistantRecoveryOnExit(p, recovery)
+		owner.finishAssistantRecoveryOnExit(p, recovery, waitErr)
 		return
 	}
 	o := p.ownerOr(owner)

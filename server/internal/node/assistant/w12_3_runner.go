@@ -273,11 +273,15 @@ func W123RunnerAttach(sink W123RunnerAttachSink, c *noderunner.Client, meta runn
 					return
 				}
 			case runnerproto.EventExit:
+				sink.W123BeginRetire()
 				sink.W123RecordExit(event.ExitCode, event.Message)
+				// Let a final result already in the reader win. A confirmed child exit does
+				// not depend on runner cleanup, which still owns the launch slot.
+				sink.W123StreamSettle(time.Now().Add(time.Second))
+				sink.W123FinishChild()
 				if sink.W123CacheBase() == "" {
 					return
 				}
-				sink.W123FinishChild()
 				sink.W123Retire() // only its cache goes on: nothing to hand over any more
 			// Keep reading cache acknowledgements after the CLI is released.
 			case runnerproto.EventError:

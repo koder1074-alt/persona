@@ -129,7 +129,7 @@ func (c *Component) Sweep(ctx context.Context, started time.Time) {
 		if now.Sub(t.UpdatedAt) < turnResumeMinAge {
 			continue
 		}
-		c.reconcile(ctx, t, nil, started)
+		c.reconcile(ctx, t, nil, started, false)
 	}
 }
 
@@ -195,12 +195,12 @@ func (c *Component) fetchScope(ctx context.Context, machineID, physicalSession, 
 }
 
 func (c *Component) RecoverOne(ctx context.Context, t db.TurnExecution) {
-	c.reconcile(ctx, t, nil, time.Now())
+	c.reconcile(ctx, t, nil, time.Now(), false)
 }
 
 // reconcile settles or continues one unfinished turn. end is the session whose end event
 // asked for it, nil for a scan by the manager that started at started.
-func (c *Component) reconcile(ctx context.Context, t db.TurnExecution, end *proto.Session, started time.Time) {
+func (c *Component) reconcile(ctx context.Context, t db.TurnExecution, end *proto.Session, started time.Time, answerOnly bool) {
 	endEvent := end != nil
 	if c.conversationDisabled != nil && c.conversationDisabled(ctx, t.Machine, t.Session) {
 		return
@@ -288,6 +288,9 @@ func (c *Component) reconcile(ctx context.Context, t db.TurnExecution, end *prot
 	boundary, reason := assess(pageItems)
 	if reason == transcript.TurnResumeNoOwner && len(t.OwnerTextHash) == 32 && c.hydrateTruncatedUserItems(ctx, active.MachineID, active.SessionID, pageItems, !transcript.IsSystemTurnID(t.ClientMsgID)) {
 		boundary, reason = assess(pageItems)
+	}
+	if answerOnly && reason != transcript.TurnResumeAlreadyAnswered {
+		return
 	}
 	switch reason {
 	case transcript.TurnResumeAlreadyAnswered:
@@ -552,65 +555,74 @@ func (c *Component) awaitInput(ctx context.Context, t db.TurnExecution, items []
 
 // SettleLedger reconciles an end event under the manager's run context.
 func (c *Component) SettleLedger(ctx context.Context, machine string, sess proto.Session) {
+	c.settleLedger(ctx, machine, sess, false)
+}
+
+// CheckAnswer handles a late revision without replaying turn-end side effects.
+// A tool-only revision cannot claim a continuation or trigger a missing-reply notice.
+func (c *Component) CheckAnswer(ctx context.Context, machine string, sess proto.Session) {
+	c.settleLedger(ctx, machine, sess, true)
+}
+
+func (c *Component) settleLedger(ctx context.Context, machine string, sess proto.Session, answerOnly bool) {
 	if ctx.Err() != nil {
 		return
 	}
-	physicalSession := sess.SessionID
 	ledger := c.ledger()
 	st := c.logicalStore()
 	if ledger == nil || st == nil {
 		return
 	}
-	var roots []db.LogicalConversation
-	// A session-ending callback knows the physical node identity. Use its unique segment mapping when the store
-	// provides it instead of loading every logical conversation just to find this one.
-	if physical, ok := st.(interface {
-		LogicalConversationForPhysicalSession(context.Context, string, string) (*db.LogicalConversation, error)
-	}); ok {
-		conv, err := physical.LogicalConversationForPhysicalSession(ctx, machine, physicalSession)
-		if err != nil {
-			return
-		}
-		if conv != nil {
-			active, ok := conv.Active()
-			if !ok || !c.host.SameMachine(active.MachineID, machine) || active.SessionID != physicalSession {
-				conv = nil // stale/alias mapping: let the full index resolve the physical session below
-			}
-		}
-		if conv != nil {
-			roots = []db.LogicalConversation{*conv}
-		} else {
-			// The callback's physical machine may be an absorbed alias. The full index's SameMachine check below
-			// still resolves that case, so only a definite mapping hit avoids the legacy scan.
-			loaded, err := st.LogicalConversations(ctx)
-			if err != nil {
-				return
-			}
-			roots = loaded
-		}
-	} else {
-		loaded, err := st.LogicalConversations(ctx)
-		if err != nil {
-			return
-		}
-		roots = loaded
-	}
-	for _, conv := range roots {
-		if conv.Deleted {
-			continue
-		}
-		active, ok := conv.Active()
-		if !ok || !c.host.SameMachine(active.MachineID, machine) || active.SessionID != physicalSession {
-			continue
-		}
+	settle := func(conv *db.LogicalConversation) {
 		rows, err := ledger.RecoverableTurns(ctx, conv.MachineID, conv.SessionID, 10)
 		if err != nil {
 			return
 		}
 		for _, t := range rows {
-			c.reconcile(ctx, t, &sess, time.Time{})
+			c.reconcile(ctx, t, &sess, time.Time{}, answerOnly)
 		}
+	}
+	// Fleet rows name the logical root even after the active segment moves.
+	root, err := st.LogicalConversation(ctx, machine, sess.SessionID)
+	if err != nil {
 		return
+	}
+	if root != nil && !root.Deleted {
+		if _, ok := root.Active(); ok {
+			settle(root)
+			return
+		}
+	}
+	// Physical callbacks must still identify the current segment. A stale
+	// mapping or an absorbed machine alias can require the legacy index.
+	matches := func(conv *db.LogicalConversation) bool {
+		if conv == nil || conv.Deleted {
+			return false
+		}
+		active, ok := conv.Active()
+		return ok && c.host.SameMachine(active.MachineID, machine) && active.SessionID == sess.SessionID
+	}
+	if physical, ok := st.(interface {
+		LogicalConversationForPhysicalSession(context.Context, string, string) (*db.LogicalConversation, error)
+	}); ok {
+		conv, err := physical.LogicalConversationForPhysicalSession(ctx, machine, sess.SessionID)
+		if err != nil {
+			return
+		}
+		if matches(conv) {
+			settle(conv)
+			return
+		}
+	}
+	roots, err := st.LogicalConversations(ctx)
+	if err != nil {
+		return
+	}
+	for i := range roots {
+		if matches(&roots[i]) {
+			settle(&roots[i])
+			return
+		}
 	}
 }
 
