@@ -3,6 +3,7 @@ package x
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -118,12 +119,38 @@ type syncState struct {
 // store reads and writes the files.
 type store struct{ dir string }
 
+// path confines a flat store filename to s.dir. JoinUnder rejects absolute
+// fragments, ".." escapes, NUL bytes and symlinks that resolve outside s.dir;
+// the exact parent check keeps the store flat, so a name may not introduce a
+// subdirectory or empty segment spelling.
+func (s store) path(name string) (string, error) {
+	if name == "" {
+		return "", fmt.Errorf("%w: empty store filename", pluginkit.ErrPathEscape)
+	}
+	rootAbs, err := filepath.Abs(s.dir)
+	if err != nil {
+		return "", err
+	}
+	p, err := pluginkit.JoinUnder(rootAbs, name)
+	if err != nil {
+		return "", err
+	}
+	if filepath.Dir(p) != rootAbs {
+		return "", fmt.Errorf("%w: store filename must stay directly in %s", pluginkit.ErrPathEscape, rootAbs)
+	}
+	return p, nil
+}
+
 // read decodes name into v; a missing file leaves v as it is.
 func (s store) read(name string, v any) error {
 	if s.dir == "" {
 		return nil
 	}
-	b, err := os.ReadFile(filepath.Join(s.dir, name))
+	p, err := s.path(name)
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -145,7 +172,11 @@ func (s store) write(name string, v any) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
-	return pluginkit.WriteFileAtomic(filepath.Join(s.dir, name), b, 0o600)
+	p, err := s.path(name)
+	if err != nil {
+		return err
+	}
+	return pluginkit.WriteFileAtomic(p, b, 0o600)
 }
 
 // remove removes name.
@@ -153,7 +184,11 @@ func (s store) remove(name string) error {
 	if s.dir == "" {
 		return nil
 	}
-	err := os.Remove(filepath.Join(s.dir, name))
+	p, err := s.path(name)
+	if err != nil {
+		return err
+	}
+	err = os.Remove(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
