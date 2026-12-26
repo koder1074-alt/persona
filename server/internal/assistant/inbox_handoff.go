@@ -428,7 +428,7 @@ func handoffTo(it *InboxItem, sid string) *InboxHandoff {
 }
 
 func (it *InboxItem) currentHandoffs() []InboxHandoff {
-	return inboxreconcile.CurrentHandoffs(it.Handoffs, it.hasExternalReviewHistory(), it.ExternalReviewGen)
+	return inboxreconcile.CurrentHandoffs(it.Handoffs, it.ExternalReviewGen > 0, it.ExternalReviewGen)
 }
 
 // Under b.mu, resolve inbox_suggest to its processing agent (nil ref) or a current handoff.
