@@ -1,12 +1,15 @@
 package usageledger
 
 import (
+	"encoding/json"
+	"math"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/tokenuse"
+	"pgregory.net/rapid"
 )
 
 // A fixed five-second-aligned clock.
@@ -309,4 +312,104 @@ func abs(x float64) float64 {
 		return -x
 	}
 	return x
+}
+
+func TestLiveRateSnapshotInvalidWindowFallsBackWithoutNaN(t *testing.T) {
+	now := liveBase
+	l, _ := newTestLive(t, now)
+	l.observe(liveNanos(now.Unix()-4), "claude", "claude", "s1", 50, true)
+
+	for _, bad := range []int{-10, 5, 60, 175, 181, 1805, 9999} {
+		rep := l.Snapshot(now, bad)
+		if rep.WindowSeconds != proto.LiveRateWindowDefaultSeconds {
+			t.Fatalf("Snapshot(%d).WindowSeconds = %d, want default %d", bad, rep.WindowSeconds, proto.LiveRateWindowDefaultSeconds)
+		}
+		if math.IsNaN(rep.AvgTPS) || math.IsInf(rep.AvgTPS, 0) ||
+			math.IsNaN(rep.TPM) || math.IsInf(rep.TPM, 0) ||
+			math.IsNaN(rep.AvgRPM) || math.IsInf(rep.AvgRPM, 0) {
+			t.Fatalf("Snapshot(%d) produced non-finite rate: %+v", bad, rep)
+		}
+		if _, err := json.Marshal(rep); err != nil {
+			t.Fatalf("Snapshot(%d) failed JSON marshal: %v", bad, err)
+		}
+	}
+}
+
+func TestLiveRateStateEmptyEarlyClockAndBackwardStep(t *testing.T) {
+	// Empty ring at early Unix epoch must be idle, not live.
+	empty := newLiveRate()
+	if rep := empty.Snapshot(time.Unix(5, 0), 180); rep.State != proto.LiveRateStateIdle {
+		t.Fatalf("empty ring at t=5 state = %q, want idle", rep.State)
+	}
+
+	// Backward wall-clock step before lastActiveStart must report idle, not stay stuck live.
+	now := liveBase
+	l, _ := newTestLive(t, now)
+	l.observe(liveNanos(now.Unix()-4), "m", "claude", "s1", 10, true)
+	if rep := l.Snapshot(now.Add(-time.Hour), 180); rep.State != proto.LiveRateStateIdle {
+		t.Fatalf("backward clock step state = %q, want idle", rep.State)
+	}
+}
+
+func TestAlignStartFloorsNegativeTimestamps(t *testing.T) {
+	for _, tc := range []struct {
+		sec  int64
+		want int64
+	}{
+		{0, 0},
+		{4, 0},
+		{5, 5},
+		{-1, -5},
+		{-5, -5},
+		{-6, -10},
+	} {
+		if got := alignStart(tc.sec); got != tc.want {
+			t.Fatalf("alignStart(%d) = %d, want %d", tc.sec, got, tc.want)
+		}
+	}
+}
+
+func TestRapidLiveRateSnapshotAndAlignOracle(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		sec := rapid.Int64Range(-1000, 1000).Draw(rt, "sec")
+		a := alignStart(sec)
+		if a%liveBucketSeconds != 0 || a > sec || sec-a >= liveBucketSeconds {
+			rt.Fatalf("alignStart(%d) = %d violates floor invariant", sec, a)
+		}
+
+		now := liveBase
+		l, _ := newTestLive(t, now)
+		observed := rapid.Bool().Draw(rt, "observed")
+		if observed {
+			l.observe(liveNanos(now.Unix()-4), "m", "claude", "s1", rapid.Int64Range(0, 500).Draw(rt, "out"), true)
+		}
+		win := rapid.IntRange(-50, 2000).Draw(rt, "win")
+		deltaSec := rapid.Int64Range(-3600, 3600).Draw(rt, "deltaSec")
+		snapAt := now.Add(time.Duration(deltaSec) * time.Second)
+		rep := l.Snapshot(snapAt, win)
+
+		wantWin, ok := liveWindow(win)
+		if !ok {
+			wantWin = proto.LiveRateWindowDefaultSeconds
+		}
+		if rep.WindowSeconds != wantWin {
+			rt.Fatalf("WindowSeconds = %d, want %d (in=%d)", rep.WindowSeconds, wantWin, win)
+		}
+		if math.IsNaN(rep.AvgTPS) || math.IsInf(rep.AvgTPS, 0) ||
+			math.IsNaN(rep.TPM) || math.IsInf(rep.TPM, 0) ||
+			math.IsNaN(rep.AvgRPM) || math.IsInf(rep.AvgRPM, 0) {
+			rt.Fatalf("non-finite rates in snapshot: %+v", rep)
+		}
+		wantState := proto.LiveRateStateIdle
+		if observed {
+			lastStart := alignStart(now.Unix() - 4)
+			age := snapAt.Unix() - lastStart
+			if age >= 0 && age <= proto.LiveRateStateFreshSeconds {
+				wantState = proto.LiveRateStateLive
+			}
+		}
+		if rep.State != wantState {
+			rt.Fatalf("State = %q, want %q (observed=%v delta=%d)", rep.State, wantState, observed, deltaSec)
+		}
+	})
 }

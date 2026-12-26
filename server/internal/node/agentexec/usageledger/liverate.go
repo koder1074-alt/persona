@@ -51,6 +51,8 @@ type LiveRate struct {
 	dirty map[int64]struct{}
 	// sentFull says the first full ring has been sent.
 	sentFull bool
+	// hasActive reports whether any observation has entered the ring.
+	hasActive bool
 	// lastActiveStart is the newest bucket start that received a record.
 	lastActiveStart int64
 }
@@ -68,7 +70,13 @@ func newLiveRateAt(now func() time.Time) *LiveRate {
 }
 
 // alignStart floors Unix seconds to a five-second boundary.
-func alignStart(sec int64) int64 { return sec - sec%liveBucketSeconds }
+func alignStart(sec int64) int64 {
+	rem := sec % liveBucketSeconds
+	if rem < 0 {
+		rem += liveBucketSeconds
+	}
+	return sec - rem
+}
 
 func (l *LiveRate) bucket(start int64) *liveBucket {
 	b := l.buckets[start]
@@ -114,8 +122,9 @@ func (l *LiveRate) observe(whenNanos int64, model, launcher, session string, out
 	}
 	b.scopes[key] = s
 	l.dirty[start] = struct{}{}
-	if start > l.lastActiveStart {
+	if !l.hasActive || start > l.lastActiveStart {
 		l.lastActiveStart = start
+		l.hasActive = true
 	}
 }
 
@@ -235,7 +244,10 @@ func buildGrid(nowSec, windowSeconds int64) grid {
 func (l *LiveRate) Snapshot(now time.Time, windowSeconds int) proto.LiveRateReport {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	window, _ := liveWindow(windowSeconds)
+	window, ok := liveWindow(windowSeconds)
+	if !ok {
+		window = proto.LiveRateWindowDefaultSeconds
+	}
 	nowSec := now.Unix()
 	g := buildGrid(nowSec, int64(window))
 	byStart := make(map[int64]*liveBucket, len(l.buckets))
@@ -272,7 +284,7 @@ func (l *LiveRate) Snapshot(now time.Time, windowSeconds int) proto.LiveRateRepo
 	}
 
 	state := proto.LiveRateStateIdle
-	if nowSec-l.lastActiveStart <= proto.LiveRateStateFreshSeconds {
+	if l.hasActive && nowSec >= l.lastActiveStart && nowSec-l.lastActiveStart <= proto.LiveRateStateFreshSeconds {
 		state = proto.LiveRateStateLive
 	}
 
