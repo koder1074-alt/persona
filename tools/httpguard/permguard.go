@@ -440,7 +440,7 @@ type permGuardEnv struct {
 	// in the enclosing function. A closure captures only objects whose latest
 	// write is after the literal, so a value assigned before the closure is
 	// not washed away.
-	writes map[*ast.Object]token.Pos
+	writes map[*ast.Object]permGuardWriteInfo
 }
 
 func permGuardNewEnv(parent *permGuardEnv) *permGuardEnv {
@@ -518,14 +518,29 @@ func (e *permGuardEnv) assign(name string, b permGuardBinding) bool {
 	// or not at all, so invalidate the real captured binding (function frame or
 	// enclosing closure frame alike) and keep the new value only in this
 	// closure's own placeholder for flow-sensitive reads inside its body.
-	if e.closure && old.synthetic && old.source != nil {
-		src := old.source
-		sf := old.sourceFrame
-		src.invalidateValue()
-		if sf != nil && sf.touched != nil {
-			sf.touched[src.root] = true
+	if e.closure && old.synthetic {
+		// Propagate invalidation through every nested synthetic source until
+		// the real function/branch binding is reached, so outer snapshots are
+		// not left stale.
+		cur := old
+		for cur != nil && cur.synthetic {
+			src := cur.source
+			sf := cur.sourceFrame
+			if src != nil {
+				src.invalidateValue()
+				if sf != nil && sf.touched != nil {
+					sf.touched[src.root] = true
+				}
+			}
+			cur = src
 		}
-		permGuardCopyBindingValue(old, b)
+		// Keep the new value in this closure's own placeholder only when it is
+		// a local of the same literal; a cross-closure write invalidates it.
+		if permGuardSameClosure(f, e) {
+			permGuardCopyBindingValue(old, b)
+		} else {
+			old.invalidateValue()
+		}
 		if f.touched != nil {
 			f.touched[old.root] = true
 		}
@@ -594,13 +609,21 @@ func (e *permGuardEnv) cloneWith(touched map[*permGuardBinding]bool) *permGuardE
 
 // closureEnv creates the scope of a nested function literal. It keeps the
 // direct outer environment in its parent chain and installs a synthetic
-// unknown shadow only for a captured binding whose object is written at a
-// source position after this literal. A value assigned before the closure is
-// already reflected in the current snapshot and is kept; a same-named shadow
-// with a different object is unrelated and is not touched.
-func (e *permGuardEnv) closureEnv(litPos token.Pos) *permGuardEnv {
+// shadow only for a captured binding whose object is written after this
+// literal. A write inside the closure body stays unknown (a read may precede
+// it); a write after the closure completes uses the assigned RHS value when
+// statically known, so a risky value bound by a same-statement assignment is
+// still reported. A value assigned before the closure is already reflected in
+// the current snapshot and is kept; a same-named shadow with a different
+// object is unrelated and is not touched.
+func (e *permGuardEnv) closureEnv(lit *ast.FuncLit, eval func(ast.Expr) permGuardBinding) *permGuardEnv {
 	if e == nil {
 		e = permGuardNewEnv(nil)
+	}
+	litPos := lit.Pos()
+	var bodyEnd token.Pos
+	if lit.Body != nil {
+		bodyEnd = lit.Body.End()
 	}
 	c := &permGuardEnv{
 		parent:  e,
@@ -620,16 +643,27 @@ func (e *permGuardEnv) closureEnv(litPos token.Pos) *permGuardEnv {
 			if b.obj == nil {
 				continue
 			}
-			if pos, ok := e.writes[b.obj]; ok && pos > litPos {
-				sh := &permGuardBinding{
-					obj:         b.obj,
-					synthetic:   true,
-					source:      b,
-					sourceFrame: cur,
-				}
-				sh.root = sh
-				c.vars[name] = sh
+			w, ok := e.writes[b.obj]
+			if !ok || w.pos <= litPos {
+				continue
 			}
+			sh := &permGuardBinding{
+				obj:         b.obj,
+				synthetic:   true,
+				source:      b,
+				sourceFrame: cur,
+			}
+			sh.root = sh
+			// A write outside this literal completes after the closure is
+			// created; use its known assigned value. A statement starting
+			// inside the body may run after a read, so leave it unknown.
+			insideBody := w.start >= litPos && (bodyEnd == token.NoPos || w.start <= bodyEnd)
+			if !insideBody && w.rhs != nil && eval != nil {
+				if v := eval(w.rhs); v.valKnown {
+					permGuardCopyBindingValue(sh, v)
+				}
+			}
+			c.vars[name] = sh
 		}
 	}
 	return c
@@ -969,7 +1003,9 @@ func (a *permGuardAnalyzer) checkExpr(expr ast.Expr, env *permGuardEnv) {
 }
 
 func (a *permGuardAnalyzer) scanFuncLit(lit *ast.FuncLit, env *permGuardEnv) {
-	closure := env.closureEnv(lit.Pos())
+	closure := env.closureEnv(lit, func(expr ast.Expr) permGuardBinding {
+		return a.snapshot(expr, env)
+	})
 	permGuardBindFieldList(lit.Type.Params, closure)
 	permGuardBindFieldList(lit.Type.Results, closure)
 	if lit.Body != nil {
@@ -985,33 +1021,55 @@ func (a *permGuardAnalyzer) scanFuncLit(lit *ast.FuncLit, env *permGuardEnv) {
 // (`mode, x := ...`, sharing the existing object) distinct from a same-named
 // shadow in a nested block (a new object). The latest position lets closure
 // analysis unknownize a capture only when a write can occur after the literal.
-func permGuardCollectWrites(fn *ast.FuncDecl) map[*ast.Object]token.Pos {
-	out := map[*ast.Object]token.Pos{}
+// permGuardWriteInfo records the latest assignment to one object in the
+// enclosing function. pos is the end of the enclosing statement so a closure
+// literal in an RHS is evaluated before that rebind is treated as a future
+// write; rhs carries the simple assigned expression when statically known.
+type permGuardWriteInfo struct {
+	start token.Pos
+	pos   token.Pos
+	rhs   ast.Expr
+}
+
+func permGuardCollectWrites(fn *ast.FuncDecl) map[*ast.Object]permGuardWriteInfo {
+	out := map[*ast.Object]permGuardWriteInfo{}
 	if fn == nil || fn.Body == nil {
 		return out
 	}
-	add := func(expr ast.Expr) {
-		id, ok := expr.(*ast.Ident)
-		if !ok || id.Obj == nil {
+	record := func(id *ast.Ident, start, end token.Pos, rhs ast.Expr) {
+		if id == nil || id.Obj == nil {
 			return
 		}
-		if pos := id.Pos(); pos > out[id.Obj] {
-			out[id.Obj] = pos
+		if end >= out[id.Obj].pos {
+			out[id.Obj] = permGuardWriteInfo{start: start, pos: end, rhs: rhs}
 		}
 	}
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		switch s := n.(type) {
 		case *ast.AssignStmt:
-			// Includes `:=`: a same-scope short declaration reuses the object
-			// of an existing variable, while a new shadow gets a new object.
-			for _, lhs := range s.Lhs {
-				add(lhs)
+			// `:=` reuses the object of an existing variable in the same
+			// scope while a new shadow gets a new object. End positions order
+			// an RHS closure before its enclosing rebind.
+			simple := s.Tok == token.ASSIGN || s.Tok == token.DEFINE
+			for i, lhs := range s.Lhs {
+				id, _ := lhs.(*ast.Ident)
+				var rhs ast.Expr
+				if simple && len(s.Rhs) == len(s.Lhs) {
+					rhs = s.Rhs[i]
+				}
+				record(id, s.Pos(), s.End(), rhs)
 			}
 		case *ast.IncDecStmt:
-			add(s.X)
+			if id, ok := s.X.(*ast.Ident); ok {
+				record(id, s.Pos(), s.End(), nil)
+			}
 		case *ast.RangeStmt:
-			add(s.Key)
-			add(s.Value)
+			if id, ok := s.Key.(*ast.Ident); ok {
+				record(id, s.Pos(), s.End(), nil)
+			}
+			if id, ok := s.Value.(*ast.Ident); ok {
+				record(id, s.Pos(), s.End(), nil)
+			}
 		}
 		return true
 	})

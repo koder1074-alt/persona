@@ -1711,6 +1711,77 @@ func f() {
 	})
 }
 
+func TestPermGuardWriteOrderAndSyntheticChain(t *testing.T) {
+	t.Run("same-statement closure observes risky rebind value", func(t *testing.T) {
+		src := `package p
+import "os"
+func f() {
+	mode := os.FileMode(0o600)
+	mode, g := os.FileMode(0o666), func() { _ = os.WriteFile("a.txt", nil, mode) }
+	g()
+}
+`
+		findings := permGuardScanSource(t, src)
+		counts := permGuardCountKinds(findings)
+		if counts[PermGuardKindWorldWritable] != 1 {
+			t.Fatalf("closure called after the same-statement 0666 rebind must be reported, got %v", findings)
+		}
+	})
+
+	t.Run("same-statement closure with safe rebind value is silent", func(t *testing.T) {
+		src := `package p
+import "os"
+func f() {
+	mode := os.FileMode(0o666)
+	mode, g := os.FileMode(0o600), func() { _ = os.WriteFile("a.txt", nil, mode) }
+	g()
+}
+`
+		if findings := permGuardScanSource(t, src); len(findings) != 0 {
+			t.Fatalf("closure called after a safe 0600 rebind must not report, got %v", findings)
+		}
+	})
+
+	t.Run("nested synthetic write invalidates the real outer binding", func(t *testing.T) {
+		src := `package p
+import "os"
+func f() {
+	mode := 0o666
+	g := func() {
+		h := func() { mode = 0o600 }
+		_ = h
+	}
+	_ = g
+	g()
+	_ = os.WriteFile("a.txt", nil, mode)
+}
+`
+		if findings := permGuardScanSource(t, src); len(findings) != 0 {
+			t.Fatalf("synthetic source chain must invalidate the function binding, got %v", findings)
+		}
+	})
+
+	t.Run("no nested write keeps outer binding reportable", func(t *testing.T) {
+		src := `package p
+import "os"
+func f() {
+	mode := 0o666
+	g := func() {
+		h := func() { _ = mode }
+		_ = h
+	}
+	_ = g
+	_ = os.WriteFile("a.txt", nil, mode)
+}
+`
+		findings := permGuardScanSource(t, src)
+		counts := permGuardCountKinds(findings)
+		if counts[PermGuardKindWorldWritable] != 1 {
+			t.Fatalf("read-only nested closures must not invalidate the outer 0666 value, got %v", findings)
+		}
+	})
+}
+
 func TestPermGuardBaselineRatchet(t *testing.T) {
 	baseline := map[string]int{
 		"extensions/a/client.go": 1,
