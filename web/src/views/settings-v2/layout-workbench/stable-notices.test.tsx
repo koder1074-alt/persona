@@ -19,7 +19,7 @@ import { connect, reset as resetStore } from "../../../lib/store";
 import { publicPlacementsSnapshot, type PublicPlacements } from "../../../lib/ui-placements-client";
 import {
   uIPlacementID, uIPlacementManagerID, uIPlacementPresetID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope,
-  type UIPlacementEntry, type UIPlacementPatch, type UIPlacementProtectedUndo,
+  type UIPlacementEntry, type UIPlacementPatch, type UIPlacementPlan, type UIPlacementProtectedUndo,
 } from "../../../lib/ui-placements-wire";
 import { applyOptimisticPlacementEdits } from "../interface-layout-model";
 import { InterfaceLayoutPage } from "../InterfaceLayoutPage";
@@ -67,6 +67,30 @@ function fakeHub(state = initial()) {
   const next = () => uIPlacementRevision(`r${++revision}`);
   const conflict = () => Response.json({ code: "revision_conflict", reread: true }, { status: 409 });
 
+  function serverPlan(): UIPlacementPlan {
+    const adoptedIds = new Set(state.layout.baseline.flatMap((b) => (b.entries ?? []).map((e) => e.id as string)));
+    const recEntries = state.recommendation.baseline.flatMap((b) => b.entries ?? []);
+    const changes = recEntries
+      .filter((item) => !adoptedIds.has(item.id as string))
+      .map((item) => ({
+        key: `${HEADER}:${item.id}:binding`,
+        region_id: HEADER,
+        id: item.id,
+        leaf: "binding" as const,
+        write_scope: REGULAR,
+        target: { visibility: item.visibility },
+        state: "new" as const,
+      }));
+    return {
+      owner: OWNER,
+      revision: state.layout.revision,
+      scope: REGULAR,
+      source: { kind: "recommendation" },
+      plan_digest: `plan-${state.layout.revision}-${changes.length}`,
+      changes,
+    };
+  }
+
   function write(patch: UIPlacementPatch) {
     const [first] = patch.operations;
     if (patch.revision !== state.layout.revision) return conflict();
@@ -74,6 +98,23 @@ function fakeHub(state = initial()) {
       if (first.revision !== state.protected_undo?.revision || !previous) return conflict();
       state = { ...previous, layout: { ...previous.layout, revision: next() } };
       return Response.json({ layout: state.layout });
+    }
+    if (first?.op === "apply_plan") {
+      if (first.revision !== state.layout.revision) return conflict();
+      const plan = serverPlan();
+      if (first.plan_digest !== plan.plan_digest) return Response.json({ code: "plan_conflict", reread: true }, { status: 409 });
+      const { protected_undo: _voided, ...before } = state;
+      previous = before;
+      const selected = new Set(first.selected);
+      const adoptedEntries = plan.changes
+        .filter((change) => selected.has(change.key) && change.id && change.target.visibility)
+        .map((change) => entry(change.id as string, change.target.visibility as "pinned" | "more"));
+      const existing = state.layout.baseline[0]?.entries ?? [];
+      const nextBaseline = [{ region_id: HEADER, scope: uIPlacementScope("global"), entries: [...existing, ...adoptedEntries] }];
+      const layout = { ...state.layout, baseline: nextBaseline, revision: next() };
+      const protected_undo: UIPlacementProtectedUndo = { revision: layout.revision, scopes: [REGULAR] };
+      state = { ...before, layout, protected_undo };
+      return Response.json({ layout, protected_undo });
     }
     const adoption = patch.operations.find((op) => op.op === "adopt_recommendation");
     if (adoption && adoption.revision !== state.layout.revision) return conflict();
@@ -89,7 +130,12 @@ function fakeHub(state = initial()) {
   }
 
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (new URL(String(input), location.origin).pathname !== "/api/v1/navigation/placements") return Response.json({});
+    const pathname = new URL(String(input), location.origin).pathname;
+    if (pathname === "/api/v1/navigation/placements/plan") {
+      if (offline) return Response.json({ error: "offline" }, { status: 503 });
+      return Response.json(serverPlan());
+    }
+    if (pathname !== "/api/v1/navigation/placements") return Response.json({});
     if (offline) return Response.json({ error: "offline" }, { status: 503 });
     if (init?.method !== "PATCH") return Response.json(state);
     const patch = JSON.parse(String(init.body)) as UIPlacementPatch;
@@ -133,7 +179,7 @@ async function openPage() {
   setPairedToken("test-token");
   connect();
   FakeSocket.last.onopen!();
-  FakeSocket.last.push({ type: "hello", features: [UI_PLACEMENTS_FEATURE], ui_placements_owner: OWNER });
+  FakeSocket.last.push({ type: "hello", features: [UI_PLACEMENTS_FEATURE, "ui_placements_plan_v1"], ui_placements_owner: OWNER });
   await vi.waitFor(() => expect(publicPlacementsSnapshot()).toBeDefined());
   await act(async () => root.render(<InterfaceLayoutPage />));
   await flush();

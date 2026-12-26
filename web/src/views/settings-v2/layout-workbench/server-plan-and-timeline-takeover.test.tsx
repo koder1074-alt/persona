@@ -193,9 +193,6 @@ function makeBaseSnapshot(opts?: {
 
 beforeAll(async () => {
   await Promise.all([
-    import("./OverallAdoptionDialog"),
-    import("./RegionAdoptionDialog"),
-    import("./PresetApplyDialog"),
     import("./ServerPlanDialogs"),
     import("./BackgroundScene"),
     import("./BackgroundTakeoverDialog"),
@@ -726,6 +723,138 @@ describe("server-driven plan UI, error handling, and timeline takeover (#42204 /
 
     await act(async () => root.render(<AutomationPage manager="layout-manager" onTriageModel={() => {}} />));
     await vi.waitFor(() => expect(host.querySelector('[data-settings-row="background-folded"]')).not.toBeNull());
+  });
+
+  it("hides bulk adopt banners and presets without ui_placements_plan_v1 while keeping single-item editing working", async () => {
+    const headerRegion = uIPlacementRegionID("core/conversation.header");
+    const tasksId = uIPlacementID("core/conversation.tasks");
+    const shareId = uIPlacementID("core/conversation.share");
+    const webRegular = uIPlacementScope("web:regular");
+    const globalScope = uIPlacementScope("global");
+
+    let currentSnap: PublicPlacements = {
+      ...makeBaseSnapshot({ revision: "r-no-plan-1", withPresets: true }),
+      layout: {
+        owner: OWNER,
+        revision: uIPlacementRevision("r-no-plan-1"),
+        baseline: [
+          {
+            scope: globalScope,
+            region_id: headerRegion,
+            limit: 4,
+            entries: [{ id: tasksId, visibility: "pinned", binding: { hosts: ["web"] } }],
+          },
+        ],
+        overrides: [],
+      },
+      recommendation: {
+        digest: "digest-no-plan",
+        baseline: [
+          {
+            scope: globalScope,
+            region_id: headerRegion,
+            limit: 4,
+            entries: [
+              { id: tasksId, visibility: "pinned", binding: { hosts: ["web"] } },
+              { id: shareId, visibility: "more", binding: { hosts: ["web"] } },
+            ],
+          },
+        ],
+        presets: [{ id: COMPACT_FOCUS_PRESET_ID, overrides: [] }],
+      },
+      effective: [
+        {
+          scope: webRegular,
+          region_id: headerRegion,
+          limit: 4,
+          entries: [{ id: tasksId, visibility: "pinned", binding: { hosts: ["web"] } }],
+        },
+      ],
+    };
+
+    const patches: UIPlacementPatch[] = [];
+    const planRequests: string[] = [];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), window.location.origin);
+        if (url.pathname === "/api/v1/navigation/placements/plan") {
+          planRequests.push(url.toString());
+          return Response.json({ error: "unsupported" }, { status: 404 });
+        }
+        if (url.pathname === "/api/v1/navigation/placements") {
+          if (init?.method === "PATCH") {
+            const patch = JSON.parse(String(init.body)) as UIPlacementPatch;
+            patches.push(patch);
+            currentSnap = {
+              ...currentSnap,
+              layout: {
+                ...currentSnap.layout,
+                revision: uIPlacementRevision("r-no-plan-2"),
+                overrides: [
+                  {
+                    scope: webRegular,
+                    region_id: headerRegion,
+                    entries: [{ id: tasksId, visibility: "more" }],
+                  },
+                ],
+              },
+              effective: [
+                {
+                  scope: webRegular,
+                  region_id: headerRegion,
+                  limit: 4,
+                  entries: [{ id: tasksId, visibility: "more", binding: { hosts: ["web"] } }],
+                },
+              ],
+            };
+            return Response.json({ layout: currentSnap.layout });
+          }
+          return Response.json(currentSnap);
+        }
+        return Response.json({});
+      }),
+    );
+
+    connect();
+    MockSocket.last.onopen?.();
+    MockSocket.last.push({
+      type: "hello",
+      features: [UI_PLACEMENTS_FEATURE, "ui_placements_entry_presentation_v1"],
+      ui_placements_owner: OWNER,
+    });
+    await vi.waitFor(() => expect(publicPlacementsSnapshot()?.layout.revision).toBe("r-no-plan-1"));
+    expect(publicPlacementsCapabilities().planV1).toBe(false);
+
+    await act(async () => root.render(<InterfaceLayoutPage />));
+    await flush(12);
+
+    // Without ui_placements_plan_v1: no /plan calls, no overall/region adopt banners, and no presets trigger.
+    expect(planRequests).toHaveLength(0);
+    expect(host.querySelector('[data-testid="uil-overall-adopt-banner"]')).toBeNull();
+    expect(host.querySelector('[data-testid="uil-region-adopt-banner"]')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click());
+    await flush(4);
+    expect(host.querySelector('[data-testid="uil-preset-trigger"]')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click());
+
+    // Single-item editing still works normally.
+    const moreBtn = host.querySelector<HTMLButtonElement>(
+      `[data-vis-btn="${tasksId}:more"]`,
+    );
+    expect(moreBtn).not.toBeNull();
+    await act(async () => moreBtn!.click());
+    await flush(12);
+
+    expect(patches).toHaveLength(1);
+    expect(patches[0]!.operations).toEqual([
+      {
+        op: "set_visibility",
+        target: { region_id: headerRegion, scope: webRegular, id: tasksId },
+        visibility: "more",
+      },
+    ]);
   });
 
   it("keeps dismissed recommendations hidden when revision and plan_digest change but recommendation.digest stays the same, and resurfaces on a new recommendation.digest", async () => {

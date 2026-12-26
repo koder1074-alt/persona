@@ -13,6 +13,7 @@ import {
   uIPlacementRevision,
   uIPlacementScope,
   type UIPlacementBucket,
+  type UIPlacementPlan,
 } from "../../../lib/ui-placements-wire";
 import { COMPOSER_SAVED_PROMPTS_REGION, savedPromptPlacementID } from "../../chat/composer-saved-prompt-placements";
 import { captureLayoutHistoryPayload, layoutHistoryStore } from "../interface-layout-history";
@@ -207,9 +208,26 @@ describe("layout workbench controller", () => {
   it("leaves the shown layout alone while a bulk adoption is being saved", async () => {
     let finish!: (result: client.PublicPlacementPatchResult) => void;
     vi.spyOn(client, "patchPublicUIPlacements").mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
-    const shown = controller.layout.displaySnapshot;
-    const plan = controller.adoption.plansByRegion.get(region)!;
-    act(() => { void controller.adoption.confirmAdoption(plan, new Set(plan.changes.map((change) => change.key))); });
+    const shown = controller.layout.displaySnapshot!;
+    const plan: UIPlacementPlan = {
+      owner: shown.layout.owner,
+      revision: shown.layout.revision,
+      scope: regular,
+      source: { kind: "recommendation" },
+      plan_digest: "plan-digest-bulk",
+      changes: [
+        {
+          key: `${region}:${share}:binding`,
+          region_id: region,
+          id: share,
+          leaf: "binding",
+          write_scope: regular,
+          target: { visibility: "more" },
+          state: "new",
+        },
+      ],
+    };
+    act(() => { void controller.adoption.confirmServerPlan(plan, new Set(plan.changes.map((change) => change.key))); });
     expect(controller.status.busy).toBe(true);
     // The very same snapshot: a preview would drop what the server resolved for it.
     expect(controller.layout.displaySnapshot).toBe(shown);

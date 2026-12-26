@@ -479,7 +479,7 @@ export function WorkbenchToolbar({
                     role="menuitem"
                     className="uil-locate-item uil-tools-item"
                     data-testid="uil-preset-trigger"
-                    data-preset-id={preset.plan.presetId}
+                    data-preset-id={preset.presetId}
                     disabled={!canWritePlacements || busy}
                     title={t("settings-ui-layout.preset_compact_focus_hint")}
                     onClick={() => {

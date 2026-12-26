@@ -5,32 +5,13 @@ import type { WorkbenchController } from "./useWorkbenchController";
 
 export function RegionAdoptButton({ regionId, controller }: { regionId: string; controller: WorkbenchController }) {
   const { layout, status, adoption, overallAdoption } = controller;
-  const summary = adoption.useServerPlan
-    ? (() => {
-        const region = adoption.serverRegionsById.get(regionId);
-        return region
-          ? {
-              totalCount: region.totalChanges,
-              safeCount: region.safeCount,
-              customCount: region.overrideCount + region.dormantCount,
-            }
-          : undefined;
-      })()
-    : (() => {
-        const plan = adoption.plansByRegion.get(regionId);
-        return plan
-          ? {
-              totalCount: plan.changes.length,
-              safeCount: plan.safeCount,
-              customCount: plan.overrideCount,
-            }
-          : undefined;
-      })();
-  if (!summary || summary.safeCount === 0 || !layout.publicWritable || overallAdoption.dismissed) return null;
+  const region = adoption.serverRegionsById.get(regionId);
+  if (!region || region.safeCount === 0 || !layout.publicWritable || overallAdoption.dismissed) return null;
+  const customCount = region.overrideCount + region.dormantCount;
   const label = [
-    t("settings-ui-layout.adopt_banner_title", { count: summary.totalCount }),
-    t("settings-ui-layout.adopt_banner_safe", { count: summary.safeCount }),
-    ...(summary.customCount > 0 ? [t("settings-ui-layout.adopt_banner_custom_kept", { count: summary.customCount })] : []),
+    t("settings-ui-layout.adopt_banner_title", { count: region.totalChanges }),
+    t("settings-ui-layout.adopt_banner_safe", { count: region.safeCount }),
+    ...(customCount > 0 ? [t("settings-ui-layout.adopt_banner_custom_kept", { count: customCount })] : []),
   ].join(" · ");
   return (
     <button
@@ -45,7 +26,7 @@ export function RegionAdoptButton({ regionId, controller }: { regionId: string; 
       onClick={() => adoption.expand(regionId)}
     >
       <Icon name="spark" size={12} stroke={1.9} />
-      <span>{summary.totalCount}</span>
+      <span>{region.totalChanges}</span>
     </button>
   );
 }

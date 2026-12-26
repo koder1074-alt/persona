@@ -78,31 +78,24 @@ function workbenchNotices({ layout, status, protectedUndo, overallAdoption }: Wo
       },
     });
   }
-  if (overallAdoption.canShowBanner) {
-    const { plan, serverSummary, useServerPlan } = overallAdoption;
-    const totalChanges = useServerPlan ? (serverSummary?.totalChanges ?? 0) : plan.totalChanges;
-    const regionCount = useServerPlan ? (serverSummary?.regionCount ?? 0) : plan.regions.length;
-    const safeCount = useServerPlan ? (serverSummary?.safeCount ?? 0) : plan.safeCount;
-    const customCount = useServerPlan
-      ? ((serverSummary?.overrideCount ?? 0) + (serverSummary?.dormantCount ?? 0))
-      : plan.overrideCount;
-    const digest = useServerPlan ? (serverSummary?.digest ?? "") : plan.recommendationDigest;
-    const scope = useServerPlan ? (serverSummary?.scope ?? layout.effectiveScope) : plan.scope;
+  if (overallAdoption.canShowBanner && overallAdoption.serverSummary) {
+    const { serverSummary } = overallAdoption;
+    const customCount = serverSummary.overrideCount + serverSummary.dormantCount;
     notices.push({
       id: "recommendation",
       tone: "accent",
       icon: "spark",
-      text: t("settings-ui-layout.overall_adopt_banner_title", { count: totalChanges }),
+      text: t("settings-ui-layout.overall_adopt_banner_title", { count: serverSummary.totalChanges }),
       detail: [
-        t("settings-ui-layout.overall_adopt_banner_regions", { count: regionCount }),
-        ...(safeCount > 0 ? [t("settings-ui-layout.adopt_banner_safe", { count: safeCount })] : []),
+        t("settings-ui-layout.overall_adopt_banner_regions", { count: serverSummary.regionCount }),
+        ...(serverSummary.safeCount > 0 ? [t("settings-ui-layout.adopt_banner_safe", { count: serverSummary.safeCount })] : []),
         ...(customCount > 0 ? [t("settings-ui-layout.adopt_banner_custom_kept", { count: customCount })] : []),
       ].join(" · "),
       data: {
         "data-testid": "uil-overall-adopt-banner",
-        "data-overall-adopt-digest": digest,
-        "data-overall-adopt-scope": scope,
-        "data-overall-adopt-total": totalChanges,
+        "data-overall-adopt-digest": serverSummary.digest,
+        "data-overall-adopt-scope": serverSummary.scope,
+        "data-overall-adopt-total": serverSummary.totalChanges,
       },
       action: {
         label: t("settings-ui-layout.overall_adopt_review_btn"),

@@ -9,19 +9,11 @@ import {
   allPlanChangeItems,
   buildAdoptTimelineBaselineEdit,
   buildApplyPlanEdit,
-  buildGroupedAdoptOperations,
-  buildOverallAdoptOperations,
   buildResetTimelineScopeOps,
   buildTakeOverTimelineBatch,
   COMPACT_FOCUS_PRESET_ID,
   filterPlanByRegion,
   isPlanChangeDefaultSelected,
-  planOverallLayoutAdoption,
-  planPresetApply,
-  type OverallAdoptionPlan,
-  type PresetApplyPlan,
-  type RegionAdoptionPlan,
-  type RegionAdoptionPlanOptions,
   type UIPlacementEdit,
 } from "../../../lib/ui-placements-edits";
 import {
@@ -726,73 +718,23 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     };
   }, [activeServerRecPlan, serverRegionSummaries.size, snapshot?.recommendation.digest]);
 
-  const overallAdoptionPlan = useMemo<OverallAdoptionPlan>(() => {
-    if (useServerPlan) {
-      return {
-        scope: effectiveScope,
-        revision: snapshot?.layout.revision ?? ("" as ReturnType<typeof uIPlacementScope> & never),
-        recommendationDigest: snapshot?.recommendation.digest ?? "",
-        regions: [],
-        totalChanges: 0,
-        safeCount: 0,
-        overrideCount: 0,
-      };
-    }
-    const regionIds: ReturnType<typeof uIPlacementRegionID>[] = [];
-    const optionsByRegion = new Map<string, RegionAdoptionPlanOptions>();
-    for (const resolved of resolvedRegions) {
-      if (resolved.region.owner !== "ui_placements") continue;
-      const regionId = uIPlacementRegionID(resolved.region.id);
-      regionIds.push(regionId);
-      const excludedEntryIds = new Set<string>();
-      const visibilityLockedEntryIds = new Set<string>();
-      for (const item of resolved.region.items) {
-        if (item.hostProtected || !layout.isEntryAvailable(item.id)) excludedEntryIds.add(item.id);
-        if (item.visibilityLocked) visibilityLockedEntryIds.add(item.id);
-      }
-      optionsByRegion.set(regionId, { excludedEntryIds, visibilityLockedEntryIds });
-    }
-    return planOverallLayoutAdoption(snapshot, effectiveScope, regionIds, {
-      regionOptions: (regionId) => optionsByRegion.get(regionId),
-    });
-  }, [effectiveScope, layout.isEntryAvailable, resolvedRegions, snapshot, useServerPlan]);
-
-  const adoptionPlansByRegion = useMemo(() => {
-    const map = new Map<string, RegionAdoptionPlan>();
-    if (useServerPlan) return map;
-    for (const group of overallAdoptionPlan.regions) {
-      map.set(group.regionId, group.plan);
-    }
-    return map;
-  }, [overallAdoptionPlan.regions, useServerPlan]);
-
   const activeDismissDigest = snapshot?.recommendation.digest;
-
   const overallAdoptionDismissed = useDismissedRecommendationDigest(
     snapshot?.layout.owner,
     effectiveScope,
-    activeDismissDigest,
+    useServerPlan ? activeDismissDigest : undefined,
   );
-  const overallSafeCount = useServerPlan
-    ? (serverOverallSummary?.safeCount ?? 0)
-    : overallAdoptionPlan.safeCount;
+  const overallSafeCount = useServerPlan ? (serverOverallSummary?.safeCount ?? 0) : 0;
   const canShowOverallAdoptionBanner =
-    publicWritable && overallSafeCount > 0 && !overallAdoptionDismissed;
+    useServerPlan && publicWritable && overallSafeCount > 0 && !overallAdoptionDismissed;
 
   useEffect(() => {
-    if (overallAdoptOpen && !useServerPlan && (!publicWritable || overallAdoptionPlan.safeCount === 0)) {
+    if (overallAdoptOpen && (!useServerPlan || !publicWritable)) {
       setOverallAdoptOpen(false);
       setOverallAdoptConflictNotice(null);
     }
-    if (overallAdoptOpen && useServerPlan && !publicWritable) {
-      setOverallAdoptOpen(false);
-      setOverallAdoptConflictNotice(null);
-    }
-  }, [overallAdoptOpen, overallAdoptionPlan.safeCount, publicWritable, useServerPlan]);
+  }, [overallAdoptOpen, publicWritable, useServerPlan]);
 
-  const activeAdoptionPlan = !useServerPlan && pendingAdoptionRegionId
-    ? adoptionPlansByRegion.get(pendingAdoptionRegionId) ?? null
-    : null;
   const activeServerRegionPlan = useServerPlan && pendingAdoptionRegionId
     ? serverRegionSummaries.get(pendingAdoptionRegionId)?.plan ?? null
     : null;
@@ -800,21 +742,16 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
 
   useEffect(() => {
     if (!pendingAdoptionRegionId) return;
-    if (!publicWritable) {
+    if (!useServerPlan || !publicWritable) {
       setPendingAdoptionRegionId(null);
       setRegionAdoptConflictNotice(null);
       return;
     }
-    if (!useServerPlan && (!activeAdoptionPlan || activeAdoptionPlan.safeCount === 0)) {
-      setPendingAdoptionRegionId(null);
-      setRegionAdoptConflictNotice(null);
-    }
-    if (useServerPlan && !serverRecPlanLoading && (!activeServerRegionPlan || activeServerRegionPlan.changes.length === 0)) {
+    if (!serverRecPlanLoading && (!activeServerRegionPlan || activeServerRegionPlan.changes.length === 0)) {
       setPendingAdoptionRegionId(null);
       setRegionAdoptConflictNotice(null);
     }
   }, [
-    activeAdoptionPlan,
     activeServerRegionPlan,
     pendingAdoptionRegionId,
     publicWritable,
@@ -824,11 +761,12 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
 
   const handleOpenAdoptPreview = useCallback(
     (regionId: string) => {
+      if (!useServerPlan) return;
       navigation.syncCanvasToRegion(regionId);
       setRegionAdoptConflictNotice(null);
       setPendingAdoptionRegionId(regionId);
     },
-    [navigation],
+    [navigation, useServerPlan],
   );
 
   const handleCloseAdoptPreview = useCallback(() => {
@@ -872,33 +810,13 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     [pendingAdoptionRegionId, regionsById, runPlacementPatch, snapshot],
   );
 
-  const handleConfirmGroupedAdopt = useCallback(
-    async (plan: RegionAdoptionPlan, selectedKeys: ReadonlySet<string>) => {
-      if (!snapshot) return;
-      const batch = buildGroupedAdoptOperations(plan, selectedKeys);
-      if (!batch.operations.length || batch.exceedsLimit) return;
-      const resolved = regionsById.get(plan.regionId);
-      const areaTitle = resolved ? t(resolved.region.titleKey) : plan.regionId;
-      const result = await runPlacementPatch(batch.operations, {
-        scope: plan.scope,
-        skipUndo: true,
-        skipOptimistic: true,
-        successToast: t("settings-ui-layout.adopt_done", { area: areaTitle }),
-      });
-      if (result?.status === "saved") {
-        setPendingAdoptionRegionId(null);
-      }
-    },
-    [regionsById, runPlacementPatch, snapshot],
-  );
-
   const handleOpenOverallAdoptPreview = useCallback(() => {
-    if (!publicWritable || overallSafeCount === 0) return;
+    if (!useServerPlan || !publicWritable || overallSafeCount === 0) return;
     navigation.setFloatBar(null);
     navigation.setRegionPopover(null);
     setOverallAdoptConflictNotice(null);
     setOverallAdoptOpen(true);
-  }, [navigation, overallSafeCount, publicWritable]);
+  }, [navigation, overallSafeCount, publicWritable, useServerPlan]);
 
   const handleCloseOverallAdoptPreview = useCallback(() => {
     setOverallAdoptOpen(false);
@@ -942,41 +860,6 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     [runPlacementPatch, snapshot],
   );
 
-  const handleConfirmOverallAdopt = useCallback(
-    async (plan: OverallAdoptionPlan, selectedKeys: ReadonlySet<string>) => {
-      if (!snapshot) return;
-      const batch = buildOverallAdoptOperations(plan, selectedKeys);
-      if (!batch.operations.length || batch.exceedsLimit) return;
-      const selectedCount = plan.regions.reduce(
-        (sum, group) => sum + group.changes.filter((change) => selectedKeys.has(change.key)).length,
-        0,
-      );
-      setOverallAdoptConflictNotice(null);
-      const result = await runPlacementPatch(batch.operations, {
-        scope: plan.scope,
-        skipUndo: true,
-        skipOptimistic: true,
-        successToast: t("settings-ui-layout.overall_adopt_done", { count: selectedCount }),
-      });
-      if (result?.status === "saved") {
-        setOverallAdoptOpen(false);
-        setOverallAdoptConflictNotice(null);
-      } else if (result?.status === "conflict") {
-        setOverallAdoptConflictNotice(
-          t(
-            result.reason === "outcome_unknown"
-              ? "settings-ui-layout.save_failed_reverted"
-              : "settings-ui-layout.overall_adopt_conflict_refreshed",
-          ),
-        );
-      } else if (result?.status === "read_only") {
-        setOverallAdoptOpen(false);
-        setOverallAdoptConflictNotice(null);
-      }
-    },
-    [runPlacementPatch, snapshot],
-  );
-
   const savingSingleEdit = pendingPreviews.find((preview) => preview.singleEdit)?.singleEdit;
   const protectedUndo = snapshot?.protected_undo;
   const protectedUndoAvailable =
@@ -987,25 +870,13 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       ? protectedUndo
       : undefined;
 
-  const compactFocusPlan = useMemo<PresetApplyPlan>(
-    () =>
-      useServerPlan
-        ? {
-            available:
-              serverPlanScopeSupported &&
-              Boolean(snapshot?.recommendation.presets?.some((item) => item.id === (pendingPresetId ?? COMPACT_FOCUS_PRESET_ID))),
-            presetId: pendingPresetId ?? COMPACT_FOCUS_PRESET_ID,
-            scope: effectiveScope,
-            revision: snapshot?.layout.revision ?? ("" as ReturnType<typeof uIPlacementScope> & never),
-            changes: [],
-            operations: [],
-            overrideCount: 0,
-            globalChangeCount: 0,
-          }
-        : planPresetApply(snapshot, effectiveScope, pendingPresetId ?? COMPACT_FOCUS_PRESET_ID),
-    [effectiveScope, pendingPresetId, serverPlanScopeSupported, snapshot, useServerPlan],
-  );
-  const presetAvailable = compactFocusPlan.available && !layout.readOnlyReason;
+  const activePresetId = pendingPresetId ?? COMPACT_FOCUS_PRESET_ID;
+  // Without `ui_placements_plan_v1` (or on shared non-host scopes), hide presets cleanly while preserving single-item edits.
+  const presetAvailable =
+    useServerPlan &&
+    serverPlanScopeSupported &&
+    !layout.readOnlyReason &&
+    Boolean(snapshot?.recommendation.presets?.some((item) => item.id === activePresetId));
 
   useEffect(() => {
     if (pendingPresetId && !presetAvailable) {
@@ -1047,37 +918,6 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
         if (result.reason !== "payload_too_large") {
           setServerPresetRefreshSeq((seq) => seq + 1);
         }
-      } else if (result?.status === "read_only") {
-        setPendingPresetId(null);
-        setPresetConflictNotice(null);
-      }
-    },
-    [runPlacementPatch, snapshot],
-  );
-
-  const handleConfirmPresetApply = useCallback(
-    async (plan: PresetApplyPlan) => {
-      if (!snapshot || !plan.available || !plan.operations.length) return;
-      setPresetConflictNotice(null);
-      const result = await runPlacementPatch(plan.operations, {
-        scope: plan.scope,
-        presetId: plan.presetId,
-        skipUndo: true,
-        skipOptimistic: true,
-        successToast: t("settings-ui-layout.preset_compact_focus_done"),
-      });
-      if (result?.status === "saved") {
-        setPendingPresetId(null);
-        setPresetConflictNotice(null);
-      } else if (result?.status === "conflict") {
-        // Keep the dialog open so the user reviews the refreshed diff from the reread snapshot before confirming again.
-        setPresetConflictNotice(
-          t(
-            result.reason === "outcome_unknown"
-              ? "settings-ui-layout.save_failed_reverted"
-              : "settings-ui-layout.preset_conflict_refreshed",
-          ),
-        );
       } else if (result?.status === "read_only") {
         setPendingPresetId(null);
         setPresetConflictNotice(null);
@@ -1381,48 +1221,39 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       execute: persistence.executeProtectedUndo,
     },
     adoption: {
-      useServerPlan,
-      plansByRegion: adoptionPlansByRegion,
       serverRegionsById: serverRegionSummaries,
-      activePlan: publicWritable && activeAdoptionPlan && activeAdoptionPlan.safeCount > 0 ? activeAdoptionPlan : null,
       activeServerPlan: publicWritable && activeServerRegionPlan && activeServerRegionPlan.changes.length > 0 ? activeServerRegionPlan : null,
       activeResolved: activeAdoptionResolved,
       conflictNotice: regionAdoptConflictNotice,
       expand: handleOpenAdoptPreview,
       closePreview: handleCloseAdoptPreview,
-      confirmAdoption: handleConfirmGroupedAdopt,
       confirmServerPlan: handleConfirmServerRegionPlan,
     },
     overallAdoption: {
-      useServerPlan,
-      plan: overallAdoptionPlan,
       serverPlan: activeServerRecPlan,
       serverSummary: serverOverallSummary,
       loading: serverRecPlanLoading,
       loadError: serverRecPlanError,
       dismissed: overallAdoptionDismissed,
       canShowBanner: canShowOverallAdoptionBanner,
-      open: overallAdoptOpen && publicWritable && (useServerPlan || overallAdoptionPlan.safeCount > 0),
+      open: overallAdoptOpen && useServerPlan && publicWritable,
       conflictNotice: overallAdoptConflictNotice,
       expand: handleOpenOverallAdoptPreview,
       closePreview: handleCloseOverallAdoptPreview,
       dismiss: handleDismissOverallAdopt,
-      confirm: handleConfirmOverallAdopt,
       confirmServerPlan: handleConfirmServerOverallPlan,
       retryLoad: () => setServerRecPlanRefreshSeq((seq) => seq + 1),
     },
     preset: {
-      useServerPlan,
       available: presetAvailable,
+      presetId: activePresetId,
       open: pendingPresetId !== null && presetAvailable,
-      plan: compactFocusPlan,
       serverPlan: activeServerPresetPlan,
       loading: serverPresetLoading,
       loadError: serverPresetError,
       conflictNotice: presetConflictNotice,
       expand: handleOpenPresetPreview,
       closePreview: handleClosePresetPreview,
-      confirm: handleConfirmPresetApply,
       confirmServerPlan: handleConfirmServerPresetApply,
       retryLoad: () => setServerPresetRefreshSeq((seq) => seq + 1),
     },
