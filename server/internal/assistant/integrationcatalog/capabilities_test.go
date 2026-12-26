@@ -33,6 +33,12 @@ func manifestFor(t *testing.T, module string) modapi.Info {
 			Title: "Mail", Categories: []string{"data"}, Tier: modapi.TierFeatured,
 			HostTarget: &modapi.HostTarget{Kind: modapi.HostTargetService, ID: "mail"}}
 	}
+	if module == "recording" {
+		// Recording now supplies its metadata in internal/modules/all/recording.go.
+		return modapi.Info{ID: "recording", API: modapi.API, Origin: modapi.OriginBuiltin, Feature: "module.recording",
+			Default: modapi.DefaultOff, Title: "Meeting recording", Categories: []string{"apps", "voice_media"}, Tier: modapi.TierFeatured,
+			HostTarget: &modapi.HostTarget{Kind: modapi.HostTargetExtension, ID: "recording"}}
+	}
 	raw, err := os.ReadFile(filepath.Join("..", "..", "modules", module, "module.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -63,6 +69,11 @@ func assertEffective(t *testing.T, item assistantwire.CapabilityCatalogItem, sta
 	}
 }
 
+func builtinExtension(id assistantwire.IntegrationResourceID, module assistantwire.CapabilityModuleID) assistantwire.IntegrationExtensionRead {
+	return assistantwire.IntegrationExtensionRead{ID: id, Origin: assistantwire.IntegrationOriginBuiltinExtension,
+		Availability: integrationAvailable(), Provider: assistantwire.IntegrationModuleProvider{Module: module}}
+}
+
 func TestCapabilityEffectiveModuleAdmission(t *testing.T) {
 	cold := manifestFor(t, "recording")
 	hot := cold
@@ -83,8 +94,12 @@ func TestCapabilityEffectiveModuleAdmission(t *testing.T) {
 		{"rejected", NewModuleState(cold, true, false, false, true), "unavailable", "module_load_failed", "inspect_error"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			catalog := NewCapabilities("assistant", Input{}, []ModuleState{test.module}, nil, i18n.En)
-			item := capabilityDetail(t, catalog, builtinModuleKind, "recording").Item
+			var input Input
+			if test.module.loaded {
+				input.extensions = Read([]assistantwire.IntegrationExtensionRead{builtinExtension("recording", "recording")}, nil)
+			}
+			catalog := NewCapabilities("assistant", input, []ModuleState{test.module}, nil, i18n.En)
+			item := capabilityDetail(t, catalog, "extension", "recording").Item
 			assertEffective(t, item, test.state, test.code, test.action)
 			if test.module.manifest.HotReload && item.ModuleLifecycle.RestartRequired {
 				t.Fatal("a live switch requires a restart")
@@ -191,12 +206,9 @@ func TestCapabilityEffectiveRegisteredConnection(t *testing.T) {
 }
 
 func TestCapabilityCatalogProjectHosts(t *testing.T) {
-	ext := func(id assistantwire.IntegrationResourceID, module assistantwire.CapabilityModuleID) assistantwire.IntegrationExtensionRead {
-		return assistantwire.IntegrationExtensionRead{ID: id, Origin: assistantwire.IntegrationOriginBuiltinExtension,
-			Availability: integrationAvailable(), Provider: assistantwire.IntegrationModuleProvider{Module: module}}
-	}
 	input := NewInput(Read([]assistantwire.IntegrationExtensionRead{
-		ext("imessage", "imessage"), ext("iphone", "phone-extra"), ext("custom-voice", "voice"),
+		builtinExtension("imessage", "imessage"), builtinExtension("iphone", "phone-extra"),
+		builtinExtension("custom-voice", "voice"), builtinExtension("recording", "recording"),
 	}, nil), Read([]channel.View{{ID: "voice", Source: channel.SourcePlugin, Plugin: "custom-voice", State: channel.StateConnected}}, nil),
 		Read([]assistantwire.IntegrationConnectorRead{
 			{ID: "imessage", OwnerExtension: "imessage", Availability: integrationAvailable()},
@@ -216,7 +228,7 @@ func TestCapabilityCatalogProjectHosts(t *testing.T) {
 	}{
 		{"lark", "service", "feishu-bot"}, {"imessage", "extension", "imessage"}, {"mail", "service", "mail"},
 		{"github", "connector", "github"}, {"phone-extra", "extension", "iphone"}, {"voice", "extension", "custom-voice"},
-		{"recording", builtinModuleKind, "recording"},
+		{"recording", "extension", "recording"},
 	}
 	var modules []ModuleState
 	for _, host := range hosts {
@@ -446,7 +458,7 @@ func TestCapabilityCatalogDormantAndUncompiled(t *testing.T) {
 	failed := NewCapabilities("assistant", input, []ModuleState{
 		NewModuleState(manifestFor(t, "recording"), true, false, false, true),
 	}, nil, i18n.En)
-	if item := capabilityDetail(t, failed, builtinModuleKind, "recording").Item; item.ModuleLifecycle == nil ||
+	if item := capabilityDetail(t, failed, "extension", "recording").Item; item.ModuleLifecycle == nil ||
 		item.ModuleLifecycle.RestartRequired || item.ModuleLifecycle.Reason == "" || item.Availability.State != "unavailable" {
 		t.Fatalf("a failed registration was treated as a pending switch: %+v", item)
 	}
