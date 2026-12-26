@@ -210,6 +210,12 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"phone_call_start",
 		"phone_contacts_create",
 		"phone_contacts_update",
+		"phone_photos_favorite",
+		"phone_photos_album_create",
+		"phone_photos_album_add",
+		"phone_photos_album_remove",
+		"phone_photos_delete",
+		"phone_photos_review_create",
 		"phone_notify",
 		"phone_clipboard_set",
 	)
