@@ -121,7 +121,7 @@ export const AUDIO_EXTS = ["mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "op
 /** How the viewer shows a file. */
 export function viewKind(f: FileContent): ViewKind {
   if (f.is_dir) return "directory";
-  const mime = f.mime ?? "";
+  const mime = (f.mime ?? "").split(";", 1)[0].trim().toLowerCase();
   if (f.text === undefined || f.text === null) {
     if (mime.startsWith("image/")) return "image";
     if (mime.startsWith("video/") || VIDEO_EXTS.includes(extOf(f.name))) return "video";
@@ -138,7 +138,8 @@ export function viewKind(f: FileContent): ViewKind {
   if (ext === "svg") return "image"; // drawn by <img>, where its scripts never run
   if (DELIMITED_EXTS.includes(ext) || mime === "text/csv" || mime === "text/tab-separated-values") return "sheet";
   if (["md", "markdown", "mdx", "mkd"].includes(ext) || mime === "text/markdown") return ext ? "markdown" : "code";
-  if (["json", "jsonc", "json5", "geojson", "webmanifest"].includes(ext) || (mime.includes("json") && !["jsonl", "ndjson"].includes(ext))) return "json";
+  const isNdjson = ["jsonl", "ndjson"].includes(ext) || mime === "application/x-ndjson" || mime === "application/ndjson" || mime === "application/jsonl";
+  if (["json", "jsonc", "json5", "geojson", "webmanifest"].includes(ext) || (!isNdjson && (mime === "application/json" || mime === "text/json" || mime.endsWith("+json")))) return "json";
   return "code";
 }
 

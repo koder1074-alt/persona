@@ -55,10 +55,16 @@ export function droppedEntry(data: Pick<DataTransfer, "getData"> | null | undefi
  * absolute path. A folder ends in a slash.
  */
 export function entryPath(entry: DraggedEntry, cwd: string): string {
-  const abs = entry.path.replace(/\/+$/, "") || "/";
+  const win = /^[A-Za-z]:[\\/]|^\\\\/.test(entry.path);
+  const sep = win && entry.path.includes("\\") ? "\\" : "/";
+  const abs = win
+    ? entry.path.replace(/[\\/]+$/, "").replace(/^([A-Za-z]:)$/, `$1${sep}`)
+    : entry.path.replace(/\/+$/, "") || "/";
   const inside = cwd ? below(cwd, abs) : null;
   const path = inside === null ? abs : inside.length ? inside.join("/") : ".";
-  return entry.dir && !path.endsWith("/") ? path + "/" : path;
+  if (!entry.dir) return path;
+  if (inside === null && win) return path.endsWith("\\") || path.endsWith("/") ? path : path + sep;
+  return path.endsWith("/") ? path : path + "/";
 }
 
 /** What a drop on a terminal does: types the mention, or says why not. */

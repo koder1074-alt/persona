@@ -41,6 +41,15 @@ describe("paths", () => {
     expect(below("/u/code/weather", "/u/code/weather/Sources/App")).toEqual(["Sources", "App"]);
     expect(below("/u/code/weather", "/u/code/weather/")).toEqual([]);
     expect(below("/u/code/weather", "/u/code/weatherman")).toBeNull();
+    expect(below("/home/me", "/home/me/odd\\name")).toEqual(["odd\\name"]);
+    expect(below("C:\\Users\\me\\repo", "C:\\Users\\me\\repo\\Sources\\App")).toEqual(["Sources", "App"]);
+    expect(below("c:/Users/me/repo/", "C:\\Users\\me\\repo\\Sources\\App")).toEqual(["Sources", "App"]);
+    expect(below("C:\\", "C:\\Sources\\App")).toEqual(["Sources", "App"]);
+    expect(below("C:\\", "c:/")).toEqual([]);
+    expect(below("C:\\Users\\me\\repo", "C:\\Users\\me\\repo2\\App")).toBeNull();
+    expect(below("C:\\Users\\me\\repo", "D:\\Users\\me\\repo\\App")).toBeNull();
+    expect(below("\\\\server\\share\\repo", "\\\\SERVER\\SHARE\\repo\\src\\a.ts")).toEqual(["src", "a.ts"]);
+    expect(below("\\\\server\\share", "\\\\server\\share2\\a.ts")).toBeNull();
   });
 
   it("resolves what a Markdown file refers to against its folder", () => {
@@ -319,6 +328,12 @@ describe("viewer", () => {
     expect(viewKind(file("a.csv", { text: "a,b", mime: "text/csv" }))).toBe("sheet");
     expect(viewKind(file("a.tsv", { text: "a\tb" }))).toBe("sheet");
     expect(viewKind(file("export", { text: "a,b", mime: "text/csv" }))).toBe("sheet");
+    expect(viewKind(file("export", { text: "a,b", mime: "text/csv; charset=utf-8" }))).toBe("sheet");
+    expect(viewKind(file("export", { text: "a\tb", mime: "TEXT/TAB-SEPARATED-VALUES; charset=utf-8" }))).toBe("sheet");
+    expect(viewKind(file("notes.txt", { text: "# hi", mime: "text/markdown; charset=utf-8" }))).toBe("markdown");
+    expect(viewKind(file("report", { data: "AA==", mime: "application/pdf; name=report.pdf" }))).toBe("pdf");
+    expect(viewKind(file("events", { text: "{}\n{}", mime: "application/x-ndjson; charset=utf-8" }))).toBe("code");
+    expect(viewKind(file("payload", { text: "{}", mime: "application/json; charset=utf-8" }))).toBe("json");
     expect(viewKind(file("Book.xlsx", { stream: true, mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }))).toBe("workbook");
     expect(viewKind(file("old.xls", { data: "AA==" }))).toBe("workbook");
     expect(viewKind(file("clip.mp4", { stream: true, mime: "video/mp4" }))).toBe("video");

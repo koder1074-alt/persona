@@ -59,6 +59,15 @@ describe("entryPath", () => {
     expect(entryPath(dir("/"), "/home/me")).toBe("/");
     expect(entryPath(file("/etc/hosts"), "/")).toBe("etc/hosts");
   });
+
+  it("handles Windows drive and UNC paths inside and outside cwd", () => {
+    expect(entryPath(file("C:\\Users\\me\\proj\\src\\a.ts"), "C:\\Users\\me\\proj")).toBe("src/a.ts");
+    expect(entryPath(dir("C:\\Users\\me\\proj\\src\\"), "c:/Users/me/proj/")).toBe("src/");
+    expect(entryPath(dir("C:\\Users\\me\\proj\\"), "C:\\Users\\me\\proj")).toBe("./");
+    expect(entryPath(dir("C:\\Users\\me\\other\\"), "C:\\Users\\me\\proj")).toBe("C:\\Users\\me\\other\\");
+    expect(entryPath(dir("C:\\"), "C:\\Users\\me\\proj")).toBe("C:\\");
+    expect(entryPath(file("\\\\server\\share\\proj\\a.ts"), "\\\\SERVER\\SHARE\\proj")).toBe("a.ts");
+  });
 });
 
 describe("terminalEntryDrop", () => {
