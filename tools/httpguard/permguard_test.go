@@ -1584,6 +1584,133 @@ func f(c bool) {
 	})
 }
 
+func TestPermGuardClosurePrecision(t *testing.T) {
+	t.Run("uncalled nested closure must not pollute outer closure snapshot", func(t *testing.T) {
+		src := `package p
+import "os"
+func f() {
+	g := func() {
+		mode := 0o600
+		h := func() { mode = 0o666 }
+		_ = os.WriteFile("safe.txt", nil, mode)
+		h()
+	}
+	g()
+}
+`
+		if findings := permGuardScanSource(t, src); len(findings) != 0 {
+			t.Fatalf("an uncalled nested closure write must not leak its value into the outer closure, got %v", findings)
+		}
+	})
+
+	t.Run("uncalled closure must not pollute function scope snapshot", func(t *testing.T) {
+		src := `package p
+import "os"
+func f() {
+	mode := 0o600
+	h := func() { mode = 0o666 }
+	_ = os.WriteFile("safe.txt", nil, mode)
+	h()
+}
+`
+		if findings := permGuardScanSource(t, src); len(findings) != 0 {
+			t.Fatalf("an uncalled closure write must not leak its value outward, got %v", findings)
+		}
+	})
+
+	t.Run("nested closure updates outer closure parameter without crossing frame", func(t *testing.T) {
+		src := `package p
+import "os"
+func f() {
+	mode := 0o666
+	g := func(mode os.FileMode) {
+		h := func() { mode = 0o600 }
+		h()
+		_ = os.WriteFile("a.txt", nil, mode)
+	}
+	g(0o666)
+	_ = os.WriteFile("b.txt", nil, mode)
+}
+`
+		findings := permGuardScanSource(t, src)
+		counts := permGuardCountKinds(findings)
+		if counts[PermGuardKindWorldWritable] != 1 {
+			t.Fatalf("only the untouched function-scope mode on b.txt should report, got %v", findings)
+		}
+		if !strings.Contains(findings[0].Detail, "b.txt") {
+			t.Fatalf("the report must be for b.txt, not the outer closure copy: %v", findings)
+		}
+	})
+
+	t.Run("same-block short declaration reassignment is a future write", func(t *testing.T) {
+		src := `package p
+import "os"
+func f() {
+	mode := 0o666
+	defer func() {
+		_ = os.WriteFile("a.txt", nil, mode)
+	}()
+	mode, x := 0o600, 1
+	_ = x
+}
+`
+		if findings := permGuardScanSource(t, src); len(findings) != 0 {
+			t.Fatalf("closure must be unknown after a same-block `:=` reassignment, got %v", findings)
+		}
+	})
+
+	t.Run("same-block short declaration reassignment updates later call", func(t *testing.T) {
+		src := `package p
+import "os"
+func f() {
+	mode := 0o666
+	mode, x := 0o600, 1
+	_ = x
+	_ = os.WriteFile("a.txt", nil, mode)
+}
+`
+		if findings := permGuardScanSource(t, src); len(findings) != 0 {
+			t.Fatalf("mode should resolve to its reassigned 0600 value, got %v", findings)
+		}
+	})
+
+	t.Run("write before read-only closure keeps known value", func(t *testing.T) {
+		src := `package p
+import "os"
+func f() {
+	mode := 0o666
+	mode = 0o666
+	func() { _ = os.WriteFile("a.txt", nil, mode) }()
+}
+`
+		findings := permGuardScanSource(t, src)
+		counts := permGuardCountKinds(findings)
+		if counts[PermGuardKindWorldWritable] != 1 {
+			t.Fatalf("a write before the closure is already reflected and must not be washed away, got %v", findings)
+		}
+	})
+
+	t.Run("same-named shadow write in nested block does not affect outer capture", func(t *testing.T) {
+		src := `package p
+import "os"
+func f() {
+	mode := 0o666
+	func() { _ = os.WriteFile("a.txt", nil, mode) }()
+	{
+		mode, x := 0o600, 1
+		_ = x
+	}
+	_ = os.WriteFile("b.txt", nil, mode)
+}
+`
+		findings := permGuardScanSource(t, src)
+		counts := permGuardCountKinds(findings)
+		if counts[PermGuardKindWorldWritable] != 2 {
+			t.Fatalf("the outer binding keeps 0666 and both outer calls report, got %v", findings)
+		}
+	})
+}
+
 func TestPermGuardBaselineRatchet(t *testing.T) {
 	baseline := map[string]int{
 		"extensions/a/client.go": 1,

@@ -355,7 +355,7 @@ func permGuardScanParsedFile(fset *token.FileSet, relPath string, file *ast.File
 			continue
 		}
 		env := permGuardNewEnv(nil)
-		env.mutated = permGuardCollectMutatedNames(fn)
+		env.writes = permGuardCollectWrites(fn)
 		permGuardBindFieldList(fn.Recv, env)
 		permGuardBindFieldList(fn.Type.Params, env)
 		permGuardBindFieldList(fn.Type.Results, env)
@@ -376,7 +376,7 @@ func permGuardBindFieldList(fl *ast.FieldList, env *permGuardEnv) {
 	for _, field := range fl.List {
 		for _, name := range field.Names {
 			if name.Name != "_" {
-				env.declare(name.Name, permGuardBinding{})
+				env.declare(name.Name, permGuardBinding{}, name.Obj)
 			}
 		}
 	}
@@ -399,10 +399,22 @@ type permGuardBinding struct {
 	// branch (for example `if mode := ...`) cannot invalidate an outer
 	// binding of the same name.
 	root *permGuardBinding
-	// synthetic marks a closure shadow created conservatively for a name that
-	// may be reassigned somewhere in the enclosing function, rather than a
-	// real closure-local declaration.
+	// obj is the parser object identity of the declaration. It links a
+	// binding to assignment targets and lets the analysis tell a same-scope
+	// short declaration that reassigns an existing variable (`mode, x := ...`)
+	// from a genuine same-named shadow in a nested block.
+	obj *ast.Object
+	// synthetic marks a closure-local placeholder conservatively created for
+	// a captured binding that may be written after the closure literal.
 	synthetic bool
+	// source/sourceFrame identify the real captured binding and its owning
+	// lexical frame behind a synthetic placeholder.
+	source      *permGuardBinding
+	sourceFrame *permGuardEnv
+	// copied marks a binding copied into a control-flow clone frame. A short
+	// declaration in that frame must create a fresh shadow rather than be
+	// treated as a same-scope reassignment of the copy.
+	copied bool
 }
 
 // invalidateValue drops the current value while preserving identity/flags.
@@ -418,13 +430,17 @@ type permGuardEnv struct {
 	parent  *permGuardEnv
 	vars    map[string]*permGuardBinding
 	touched map[*permGuardBinding]bool
-	// closure marks frames belonging to a function literal. Writes that
-	// resolve to a captured binding invalidate the outer binding immediately.
+	// closure marks frames belonging to a function literal.
 	closure bool
-	// mutated is the function-wide set of names rewritten by non-define
-	// assignments, increment/decrement or assignment-form range loops. A
-	// closure reading one of these may observe the value after a delayed call.
-	mutated map[string]bool
+	// closureRoot identifies the function literal scope owning a frame.
+	// Frames of nested literals have a different root, so a write that
+	// crosses this identity is a capture write and is invalidated conservatively.
+	closureRoot *permGuardEnv
+	// writes maps each declared object to its latest write position anywhere
+	// in the enclosing function. A closure captures only objects whose latest
+	// write is after the literal, so a value assigned before the closure is
+	// not washed away.
+	writes map[*ast.Object]token.Pos
 }
 
 func permGuardNewEnv(parent *permGuardEnv) *permGuardEnv {
@@ -432,24 +448,26 @@ func permGuardNewEnv(parent *permGuardEnv) *permGuardEnv {
 }
 
 // child returns a nested lexical frame (a bare block or branch body). It
-// inherits the enclosing construct's touched set, closure flag and mutated set.
+// inherits the enclosing construct's touched set, closure flag and writes.
 func (e *permGuardEnv) child() *permGuardEnv {
 	return &permGuardEnv{
-		parent:  e,
-		vars:    map[string]*permGuardBinding{},
-		touched: e.touched,
-		closure: e.closure,
-		mutated: e.mutated,
+		parent:      e,
+		vars:        map[string]*permGuardBinding{},
+		touched:     e.touched,
+		closure:     e.closure,
+		closureRoot: e.closureRoot,
+		writes:      e.writes,
 	}
 }
 
 // declare introduces a name in the current frame, shadowing any outer name.
-func (e *permGuardEnv) declare(name string, b permGuardBinding) {
+func (e *permGuardEnv) declare(name string, b permGuardBinding, obj *ast.Object) {
 	if name == "" || name == "_" {
 		return
 	}
 	bp := &b
 	bp.root = bp
+	bp.obj = obj
 	e.vars[name] = bp
 }
 
@@ -475,10 +493,9 @@ func (e *permGuardEnv) lookupRoot(root *permGuardBinding) (*permGuardBinding, bo
 }
 
 // assign updates the nearest existing binding in place so its identity stays
-// stable, records its root in the owning construct's touched set, and
-// immediately invalidates the outer binding when the write targets a
-// variable captured by a function literal. It returns false when the name is
-// not declared in the chain.
+// stable, records its root in the owning construct's touched set, and applies
+// closure-capture semantics. It returns false when the name is not declared
+// in the chain.
 func (e *permGuardEnv) assign(name string, b permGuardBinding) bool {
 	if name == "" || name == "_" {
 		return false
@@ -495,44 +512,59 @@ func (e *permGuardEnv) assign(name string, b permGuardBinding) bool {
 		return false
 	}
 
-	// Inside a function literal, a write to a captured outer variable must
-	// invalidate the binding in the real outer chain (which may be a branch
-	// copy) so later statements in that scope stop trusting the old value.
-	// A genuine closure-local declaration (parameter, result, `:=` or var)
-	// shadows the outer name and is not an outer capture write.
-	captureWrite := e.closure && (old.synthetic || !f.closure)
-	if captureWrite {
-		for cur := e; cur != nil; cur = cur.parent {
-			if cur.closure {
-				continue
-			}
-			if outer, ok := cur.vars[name]; ok {
-				outer.invalidateValue()
-				if cur.touched != nil {
-					cur.touched[outer.root] = true
-				}
-				break
-			}
+	// A synthetic placeholder stands in for a captured binding that may be
+	// written after the closure literal. A nested closure must not write its
+	// own concrete value back into the outer scope: the closure may run later
+	// or not at all, so invalidate the real captured binding (function frame or
+	// enclosing closure frame alike) and keep the new value only in this
+	// closure's own placeholder for flow-sensitive reads inside its body.
+	if e.closure && old.synthetic && old.source != nil {
+		src := old.source
+		sf := old.sourceFrame
+		src.invalidateValue()
+		if sf != nil && sf.touched != nil {
+			sf.touched[src.root] = true
 		}
+		permGuardCopyBindingValue(old, b)
+		if f.touched != nil {
+			f.touched[old.root] = true
+		}
+		return true
 	}
 
-	old.val = b.val
-	old.valKnown = b.valKnown
-	old.hasCreate = b.hasCreate
-	old.atoms = b.atoms
+	// A write whose owning frame belongs to a different closure literal (or
+	// to the enclosing function/branch frame) is a capture write: invalidate
+	// that live copy. Only a local of the same closure literal is updated in
+	// place without crossing the closure boundary.
+	if e.closure && !permGuardSameClosure(f, e) {
+		old.invalidateValue()
+		if f.touched != nil {
+			f.touched[old.root] = true
+		}
+		return true
+	}
+
+	permGuardCopyBindingValue(old, b)
 	if f.touched != nil {
 		f.touched[old.root] = true
 	}
 	return true
 }
 
-// closureRoot returns the outermost function-literal frame on this chain.
-func (e *permGuardEnv) closureRoot() *permGuardEnv {
-	root := e
-	for cur := e; cur != nil && cur.closure; cur = cur.parent {
-		root = cur
+// permGuardSameClosure reports whether the frame owning a binding belongs to
+// the same function literal as the current environment.
+func permGuardSameClosure(frame, env *permGuardEnv) bool {
+	if frame == nil || env == nil || !env.closure {
+		return false
 	}
-	return root
+	return frame.closureRoot != nil && frame.closureRoot == env.closureRoot
+}
+
+func permGuardCopyBindingValue(dst *permGuardBinding, b permGuardBinding) {
+	dst.val = b.val
+	dst.valKnown = b.valKnown
+	dst.hasCreate = b.hasCreate
+	dst.atoms = b.atoms
 }
 
 // cloneWith deep-copies the whole environment chain and assigns the same
@@ -543,13 +575,15 @@ func (e *permGuardEnv) cloneWith(touched map[*permGuardBinding]bool) *permGuardE
 		e = permGuardNewEnv(nil)
 	}
 	c := &permGuardEnv{
-		vars:    map[string]*permGuardBinding{},
-		touched: touched,
-		closure: e.closure,
-		mutated: e.mutated,
+		vars:        map[string]*permGuardBinding{},
+		touched:     touched,
+		closure:     e.closure,
+		closureRoot: e.closureRoot,
+		writes:      e.writes,
 	}
 	for name, b := range e.vars {
 		cp := *b
+		cp.copied = true
 		c.vars[name] = &cp
 	}
 	if e.parent != nil {
@@ -559,12 +593,12 @@ func (e *permGuardEnv) cloneWith(touched map[*permGuardBinding]bool) *permGuardE
 }
 
 // closureEnv creates the scope of a nested function literal. It keeps the
-// direct outer environment in its parent chain (so writes invalidate the
-// live outer/branch copy) and conservatively shadows every outer name that
-// may be rewritten somewhere in the enclosing function: a delayed closure can
-// observe the value after such a write. Names never reassigned are not
-// shadowed and keep their current outer value.
-func (e *permGuardEnv) closureEnv() *permGuardEnv {
+// direct outer environment in its parent chain and installs a synthetic
+// unknown shadow only for a captured binding whose object is written at a
+// source position after this literal. A value assigned before the closure is
+// already reflected in the current snapshot and is kept; a same-named shadow
+// with a different object is unrelated and is not touched.
+func (e *permGuardEnv) closureEnv(litPos token.Pos) *permGuardEnv {
 	if e == nil {
 		e = permGuardNewEnv(nil)
 	}
@@ -573,15 +607,30 @@ func (e *permGuardEnv) closureEnv() *permGuardEnv {
 		vars:    map[string]*permGuardBinding{},
 		touched: e.touched,
 		closure: true,
-		mutated: e.mutated,
+		writes:  e.writes,
 	}
-	for name := range e.mutated {
-		if _, _, ok := e.lookup(name); !ok {
-			continue
+	c.closureRoot = c
+	seen := map[string]bool{}
+	for cur := e; cur != nil; cur = cur.parent {
+		for name, b := range cur.vars {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			if b.obj == nil {
+				continue
+			}
+			if pos, ok := e.writes[b.obj]; ok && pos > litPos {
+				sh := &permGuardBinding{
+					obj:         b.obj,
+					synthetic:   true,
+					source:      b,
+					sourceFrame: cur,
+				}
+				sh.root = sh
+				c.vars[name] = sh
+			}
 		}
-		bp := &permGuardBinding{synthetic: true}
-		bp.root = bp
-		c.vars[name] = bp
 	}
 	return c
 }
@@ -676,7 +725,7 @@ func (a *permGuardAnalyzer) scanStmt(stmt ast.Stmt, env *permGuardEnv) {
 				}
 			}
 			for i, name := range vs.Names {
-				env.declare(name.Name, snaps[i])
+				env.declare(name.Name, snaps[i], name.Obj)
 			}
 		}
 
@@ -718,9 +767,17 @@ func (a *permGuardAnalyzer) scanStmt(stmt ast.Stmt, env *permGuardEnv) {
 				continue
 			}
 			if s.Tok == token.DEFINE {
-				env.declare(id.Name, snaps[i])
+				// A short declaration that names an existing variable in the
+				// same block reassigns it (`mode, x := ...`). A name that only
+				// exists as a branch-clone copy (or absent from this frame) is
+				// a genuine shadow declaration.
+				if existing, ok := env.vars[id.Name]; ok && !existing.copied {
+					env.assign(id.Name, snaps[i])
+				} else {
+					env.declare(id.Name, snaps[i], id.Obj)
+				}
 			} else if !env.assign(id.Name, snaps[i]) {
-				env.declare(id.Name, snaps[i])
+				env.declare(id.Name, snaps[i], id.Obj)
 			}
 		}
 
@@ -811,11 +868,11 @@ func (a *permGuardAnalyzer) scanRange(s *ast.RangeStmt, env *permGuardEnv) {
 			// `for mode = range ...` writes an existing outer binding; mark it
 			// unknown and let the loop merge invalidate it after the loop.
 			if !br.assign(id.Name, permGuardBinding{}) {
-				br.declare(id.Name, permGuardBinding{})
+				br.declare(id.Name, permGuardBinding{}, id.Obj)
 			}
 		} else {
 			// `for mode := range ...` introduces an opaque iteration value.
-			br.declare(id.Name, permGuardBinding{})
+			br.declare(id.Name, permGuardBinding{}, id.Obj)
 		}
 	}
 	a.scanBlock(s.Body, br)
@@ -912,7 +969,7 @@ func (a *permGuardAnalyzer) checkExpr(expr ast.Expr, env *permGuardEnv) {
 }
 
 func (a *permGuardAnalyzer) scanFuncLit(lit *ast.FuncLit, env *permGuardEnv) {
-	closure := env.closureEnv()
+	closure := env.closureEnv(lit.Pos())
 	permGuardBindFieldList(lit.Type.Params, closure)
 	permGuardBindFieldList(lit.Type.Results, closure)
 	if lit.Body != nil {
@@ -922,35 +979,39 @@ func (a *permGuardAnalyzer) scanFuncLit(lit *ast.FuncLit, env *permGuardEnv) {
 	}
 }
 
-// permGuardCollectMutatedNames returns every identifier rewritten by a
-// non-define assignment, an increment/decrement statement or an assignment-form
-// range loop anywhere in the function body. Conservative name matching covers
-// closures that run later and may observe the final value.
-func permGuardCollectMutatedNames(fn *ast.FuncDecl) map[string]bool {
-	out := map[string]bool{}
+// permGuardCollectWrites maps each local object to the latest source position
+// at which it is assigned anywhere in the function. Object identity keeps a
+// same-scope short declaration that reassigns an existing variable
+// (`mode, x := ...`, sharing the existing object) distinct from a same-named
+// shadow in a nested block (a new object). The latest position lets closure
+// analysis unknownize a capture only when a write can occur after the literal.
+func permGuardCollectWrites(fn *ast.FuncDecl) map[*ast.Object]token.Pos {
+	out := map[*ast.Object]token.Pos{}
 	if fn == nil || fn.Body == nil {
 		return out
 	}
 	add := func(expr ast.Expr) {
-		if id, ok := expr.(*ast.Ident); ok && id.Name != "_" {
-			out[id.Name] = true
+		id, ok := expr.(*ast.Ident)
+		if !ok || id.Obj == nil {
+			return
+		}
+		if pos := id.Pos(); pos > out[id.Obj] {
+			out[id.Obj] = pos
 		}
 	}
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		switch s := n.(type) {
 		case *ast.AssignStmt:
-			if s.Tok != token.DEFINE {
-				for _, lhs := range s.Lhs {
-					add(lhs)
-				}
+			// Includes `:=`: a same-scope short declaration reuses the object
+			// of an existing variable, while a new shadow gets a new object.
+			for _, lhs := range s.Lhs {
+				add(lhs)
 			}
 		case *ast.IncDecStmt:
 			add(s.X)
 		case *ast.RangeStmt:
-			if s.Tok == token.ASSIGN {
-				add(s.Key)
-				add(s.Value)
-			}
+			add(s.Key)
+			add(s.Value)
 		}
 		return true
 	})
