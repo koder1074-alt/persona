@@ -36,6 +36,8 @@ function scopeManagerOf(scopeKey: string): string {
 }
 
 export interface TaskListCacheEntry {
+  /** Requested projection; a cursor and its validator cannot cross this boundary. */
+  includeOwnerRows?: boolean;
   tasks: TaskSummary[];
   counts: TaskListCounts;
   nextCursor?: string;
@@ -88,9 +90,11 @@ export function getCachedTaskList(
   manager?: string,
   filter?: TaskListFilter | TaskListApiFilter,
   search?: string,
+  includeOwnerRows?: boolean,
 ): TaskListCacheEntry | undefined {
   if (filter !== undefined) {
-    return listCache.get(listScopeKey(manager, filter, search));
+    const entry = listCache.get(listScopeKey(manager, filter, search));
+    return includeOwnerRows === undefined || Boolean(entry?.includeOwnerRows) === includeOwnerRows ? entry : undefined;
   }
   const exact = listCache.get(listScopeKey(manager));
   if (exact) return exact;
@@ -104,11 +108,12 @@ export function getCachedTaskList(
 }
 
 /** Returns the most recently fetched task counts across any cached tab for a manager scope. */
-export function getCachedTaskCounts(manager?: string): TaskListCounts | undefined {
+export function getCachedTaskCounts(manager?: string, includeOwnerRows?: boolean): TaskListCounts | undefined {
   const targetManager = manager?.trim() || "";
   let latest: TaskListCacheEntry | undefined;
   for (const [scopeKey, entry] of listCache) {
     if (scopeManagerOf(scopeKey) !== targetManager) continue;
+    if (includeOwnerRows !== undefined && Boolean(entry.includeOwnerRows) !== includeOwnerRows) continue;
     if (!latest || entry.fetchedAt > latest.fetchedAt) latest = entry;
   }
   return latest?.counts;
@@ -125,7 +130,7 @@ export function setCachedTaskList(
   let next = entry;
   if (mode === "append") {
     const prev = listCache.get(key);
-    if (prev) {
+    if (prev && Boolean(prev.includeOwnerRows) === Boolean(entry.includeOwnerRows)) {
       const seen = new Set(prev.tasks.map((item) => taskCompositeKey(item.manager, item.id)));
       const merged = [...prev.tasks];
       for (const row of entry.tasks) {

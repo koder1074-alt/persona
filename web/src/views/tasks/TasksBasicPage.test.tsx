@@ -490,6 +490,7 @@ describe("TasksBasicPage", () => {
     act(() => doneTab.click());
     await flush();
     expect(requestedUrls.some((u) => u.includes("filter=closed"))).toBe(true);
+    expect(requestedUrls.filter((url) => url.startsWith("/api/v1/tasks?")).every((url) => url.includes("include=owner_rows"))).toBe(true);
     expect(getCachedTaskList(target ?? undefined, "done")?.tasks.map((x) => x.id)).toEqual(["todo_2"]);
     expect(getCachedTaskList(target ?? undefined, "active")?.tasks.map((x) => x.id)).toEqual(["todo_1", "todo_3"]);
     expect(host.textContent).toContain("Completed migration");
@@ -631,7 +632,9 @@ describe("TasksBasicPage", () => {
         const url = String(input);
         if (url === "/api/v1/managers") return json(roster);
         if (!url.startsWith("/api/v1/tasks")) return json({});
-        const q = new URL(url, "http://hub").searchParams.get("q") ?? "";
+        const params = new URL(url, "http://hub").searchParams;
+        if (params.get("include") !== "owner_rows") return json({ tasks: [] });
+        const q = params.get("q") ?? "";
         queries.push(q);
         if (q && refuse) return json({ code: "task_search_unavailable", error: "can't search" }, 409);
         if (q === "release") {
@@ -969,6 +972,7 @@ describe("TasksBasicPage", () => {
       "fetch",
       vi.fn((input: string) => {
         const params = new URL(String(input), "http://localhost").searchParams;
+        if (params.get("include") !== "owner_rows") return json({ tasks: [] });
         if (params.get("filter") !== "needs_you") return json({ tasks: [review], counts });
         const cursor = params.get("cursor");
         requestedCursors.push(cursor);
@@ -1006,6 +1010,33 @@ describe("TasksBasicPage", () => {
     expect(needsTab.querySelector(".text-attention")?.textContent).toBe(String(counts.needs_you));
     expect(host.querySelector('[data-testid="tasks-load-more-sentinel"]')).toBeNull();
     expect(requestedCursors).toEqual([null, "page2"]);
+  });
+
+  it("includes standalone questions on a cold visit without reusing their rows or ETag for a read-only view", async () => {
+    const calls: [string | null, string | null][] = [];
+    vi.stubGlobal("fetch", vi.fn((input: string, init?: RequestInit) => {
+      const url = new URL(String(input), "http://hub");
+      if (url.pathname !== "/api/v1/tasks") return json({});
+      const include = url.searchParams.get("include");
+      calls.push([include, new Headers(init?.headers).get("If-None-Match")]);
+      if (!include) return json({ tasks: [], counts: { open: 0, closed: 0, needs_you: 0 } });
+      return json({
+        tasks: [{ id: "todo_ask_date", manager: "assistant", title: "Choose a date", phase: "needs_you",
+          needs: { kind: "decision" }, freshness: "recheck", updated_at: "2026-12-01T11:00:00Z" }],
+        counts: { open: 1, closed: 0, needs_you: 1 },
+      }, 200, { ETag: '"owner"', "X-Persona-Tasks-Owner-Rows": "1" });
+    }));
+    act(() => root.render(<TasksBasicPage />));
+    await flush();
+    expect(host.querySelector('[data-task-row="todo_ask_date"]')?.textContent).toContain(t("tasks-core.recheck"));
+    expect(getCachedTaskList(undefined, "active")?.counts.needs_you).toBe(1);
+
+    getState().readOnlySession = true;
+    act(() => root.render(<TasksBasicPage key="read-only" />));
+    expect(host.textContent).not.toContain("Choose a date");
+    await flush();
+    expect(calls).toEqual([["owner_rows", null], [null, null]]);
+    expect(getCachedTaskList(undefined, "active")?.counts.needs_you).toBe(0);
   });
 
   it.each([undefined, 0, 2])("keeps the Requests total separate from the attention hint with a scoped count of %s", async (n) => {

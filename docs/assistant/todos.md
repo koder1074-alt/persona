@@ -388,6 +388,11 @@ To-dos module is not loaded on the manager, they have no other home, so the list
 and question to-dos: nothing the owner or the assistant makes is filed where the owner cannot look (#26743). With the
 module loaded, its page is their home and the list leaves them out.
 
+The Web owner's Tasks page asks for `include=owner_rows` to also show standalone concerns and questions. It sends
+the same projection on every tab, search and cursor page, so the filter totals cover the same records as the list.
+Read-only views and task pickers use the default projection. Managers that ignore the opt-in still return their
+ordinary task list.
+
 The list, detail, and revision use each task's own phase and wait. A wait on other tasks (`kind` `dependency`) carries
 `blocked_by`, the open tasks it waits for as `{id, title}`, oldest link first, so clients say "Blocked by <title>" and
 link it rather than naming a gate or an id; a prerequisite the reader cannot see, or one deleted, is left out. A to-do's
