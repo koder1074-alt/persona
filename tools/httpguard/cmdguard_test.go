@@ -401,6 +401,32 @@ func f(command string) {
 			want: 1,
 		},
 		{
+			name: "env Cmd literal with Path and argv0",
+			src: `package p
+
+import "os/exec"
+
+func f(command string) {
+	cmd := &exec.Cmd{Path: "/usr/bin/env", Args: []string{"env", "sh", "-c", command}}
+	_ = cmd
+}
+`,
+			want: 1,
+		},
+		{
+			name: "env Cmd literal with only Args and assignment",
+			src: `package p
+
+import "os/exec"
+
+func f(command string) {
+	cmd := &exec.Cmd{Args: []string{"env", "SHELL=/bin/bash", "cmd", "/c", command}}
+	_ = cmd
+}
+`,
+			want: 1,
+		},
+		{
 			name: "package-level var initializer",
 			src: `package p
 
@@ -568,6 +594,30 @@ import "os/exec"
 
 func f(userValue string) {
 	cmd := &exec.Cmd{Path: "/bin/sh", Args: []string{"sh", "-c", "printf %s \"$1\"", "_", userValue}}
+	_ = cmd
+}
+`,
+		},
+		{
+			name: "env Cmd literal with static script",
+			src: `package p
+
+import "os/exec"
+
+func f() {
+	cmd := &exec.Cmd{Path: "/usr/bin/env", Args: []string{"env", "sh", "-c", "echo ok"}}
+	_ = cmd
+}
+`,
+		},
+		{
+			name: "env Cmd literal for ssh is not a shell invocation",
+			src: `package p
+
+import "os/exec"
+
+func f(spec string) {
+	cmd := &exec.Cmd{Args: []string{"env", "SHELL=/bin/bash", "ssh", "-c", spec, "host", "cmd"}}
 	_ = cmd
 }
 `,

@@ -652,9 +652,15 @@ func (a *cmdGuardAnalyzer) checkCmdLiteral(lit *ast.CompositeLit) {
 	if name == "" {
 		return
 	}
-	// Args already includes argv[0]; scanning from the first element is safe
-	// because only a command flag can select the script.
-	a.inspectShellArgs(name, argExprs, lit.Pos())
+	// Cmd.Args includes argv[0] (the command name), whereas inspectShellArgs
+	// expects the arguments after the executable, matching exec.Command's
+	// variadic args. Strip argv[0] so an "env" argv[0] is not mistaken for the
+	// first real command token (which would resolve to no shell family).
+	shellArgs := argExprs
+	if len(argExprs) > 0 {
+		shellArgs = argExprs[1:]
+	}
+	a.inspectShellArgs(name, shellArgs, lit.Pos())
 }
 
 func (a *cmdGuardAnalyzer) isCmdType(expr ast.Expr) bool {
