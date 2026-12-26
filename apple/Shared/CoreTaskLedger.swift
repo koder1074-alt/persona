@@ -36,6 +36,7 @@ nonisolated extension TodoItem {
     /// notes, views and other detail fields) stays from the row loaded before.
     func mergingCoreSummary(_ summary: TodoItem, routes: TaskRouteFeatures = .coreV2) -> TodoItem {
         var out = self
+        let waitingAdvanced = Self.coreWaitingStateAdvanced(previous: self, summary: summary)
         out.title = summary.title
         out.createdAt = summary.createdAt ?? out.createdAt
         out.updatedAt = summary.updatedAt ?? out.updatedAt
@@ -57,12 +58,46 @@ nonisolated extension TodoItem {
         out.failedStartSuperseded = summary.failedStartSuperseded
         // `ask_pending` is omitempty: on an authoritative Core summary its absence means no open decision.
         out.askPending = summary.askPending ?? false
+        if waitingAdvanced {
+            // The previous round's options and review state belong to the old waiting state. The detail fetch for the
+            // new fingerprint restores the authoritative row; keep only the supervisor identity so the task stays routed
+            // to its supervising conversation in the meantime (#42750).
+            out.ask = nil
+            if let oldSupervision = out.supervision {
+                out.supervision = TaskSupervision(supervisor: oldSupervision.supervisor)
+            }
+        }
         if out.askPending != true { out.ask = nil }
         out.itemType = .task
         out.reconcileCoreSomeday(previous: self, phase: summary.corePhase)
         out.coreWriteReceipt = false
         out.applyTaskRouteFeatures(routes)
         return out
+    }
+
+    /// The waiting-state fingerprint a narrow Core summary carries. `needs.since` changes with each decision round even
+    /// when `updated_at` is frozen.
+    private struct CoreWaitingSignature: Equatable {
+        var phase: String?
+        var askPending: Bool
+        var needs: CoreTaskNeeds?
+        var asksOwner: Bool { phase == "needs_you" || askPending }
+    }
+
+    private static func coreWaitingSignature(_ item: TodoItem) -> CoreWaitingSignature {
+        CoreWaitingSignature(phase: item.corePhase, askPending: item.askPending ?? false, needs: item.coreNeeds)
+    }
+
+    /// Whether a summary moves an already Core-managed row between waiting states (a supervisor raises `needs_you`,
+    /// leaves it, or a later round changes `needs.since`). The first Core summary over a legacy cache row keeps its rich
+    /// fields, as the upgrade merge has always done.
+    private static func coreWaitingStateAdvanced(previous: TodoItem, summary: TodoItem) -> Bool {
+        guard previous.corePhase != nil else { return false }
+        let old = coreWaitingSignature(previous)
+        let incoming = CoreWaitingSignature(phase: summary.corePhase ?? previous.corePhase,
+                                             askPending: summary.askPending ?? false,
+                                             needs: summary.coreNeeds ?? previous.coreNeeds)
+        return incoming != old && (incoming.asksOwner || old.asksOwner)
     }
 
     /// Fold a committed Core Task write receipt (`TaskWritten`, narrow scalars only) onto this row, preserving the rich

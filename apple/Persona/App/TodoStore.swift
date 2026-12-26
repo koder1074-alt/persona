@@ -6,7 +6,16 @@ import UIKit
 private nonisolated struct CoreDetailTarget: Sendable {
     var item: TodoItem
     var client: APIClient
-    var version: Date
+    var version: CoreDetailVersion
+}
+
+/// The version a Core detail row was fetched at. `updatedAt` can stay frozen while a supervisor raises a decision, so
+/// the waiting-state scalars that move with that transition are part of the key (#42750).
+private nonisolated struct CoreDetailVersion: Hashable, Sendable {
+    var updatedAt: Date?
+    var phase: String?
+    var askPending: Bool
+    var needs: CoreTaskNeeds?
 }
 
 private nonisolated struct CoreDetailOutcome: Sendable {
@@ -134,9 +143,9 @@ final class TodoStore {
     private(set) var legacyRefetchVersion = 0
     @ObservationIgnored private var missingFirstSeen: [String: Date] = [:]
     @ObservationIgnored private var missingEnsures: [String: Task<Void, Never>] = [:]
-    /// Core Task ids whose detail row was fetched for which `updatedAt` (`coreDetailVersions`): a list refresh merges
-    /// the new summary onto the rich row and skips the detail read while the task's `updatedAt` stays put.
-    @ObservationIgnored private var coreDetailVersions: [String: Date] = [:]
+    /// Core Task ids whose detail row was fetched for the waiting-state version (`coreDetailVersion`): a list refresh
+    /// merges the new summary onto the rich row and skips the detail read while `updatedAt` and the waiting state stay put.
+    @ObservationIgnored private var coreDetailVersions: [String: CoreDetailVersion] = [:]
     /// The current run cards used in the last Core view derivation. They are not persisted: AppModel restores and updates them.
     @ObservationIgnored private var runtimeInteractions: [Interaction] = []
     /// The revision a pushed read was told before it read the list, and how many reads had begun then: a read begun
@@ -986,7 +995,7 @@ final class TodoStore {
                         }
                         guard let detail = outcome.item,
                               let idx = updated.firstIndex(where: { $0.id == target.item.id }),
-                              (updated[idx].updatedAt ?? .distantPast) == target.version else { continue }
+                              Self.coreDetailVersion(updated[idx]) == target.version else { continue }
                         let merged = updated[idx].mergingCoreDetail(detail, routes: target.client.taskRouteFeatures)
                         updated[idx] = merged
                         let previousView = updatedViews[merged.id] ?? previousViews[merged.id]
@@ -1135,10 +1144,18 @@ final class TodoStore {
 
     private nonisolated static let coreDetailConcurrency = 4
 
+    /// The detail-cache version: the row's update time plus its waiting-state fingerprint. A supervision review or a
+    /// later decision round advances `phase`/`ask_pending`/`needs.since` without bumping `updated_at`, and the detail
+    /// must be fetched again for that transition (#42750). Unchanged waiting state keeps the deduplication.
+    private nonisolated static func coreDetailVersion(_ item: TodoItem) -> CoreDetailVersion {
+        CoreDetailVersion(updatedAt: item.updatedAt, phase: item.corePhase,
+                          askPending: item.askPending ?? false, needs: item.coreNeeds)
+    }
+
     private func coreDetailTargets(_ rows: [TodoItem], api: APIClient) -> [CoreDetailTarget] {
         rows.compactMap { item in
             guard Self.needsCoreDetail(item) else { return nil }
-            let version = item.updatedAt ?? .distantPast
+            let version = Self.coreDetailVersion(item)
             guard coreDetailVersions[item.id] != version else { return nil }
             let client = api.manager(managers.naming(item.manager))
             return CoreDetailTarget(item: item, client: client, version: version)
