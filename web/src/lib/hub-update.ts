@@ -148,7 +148,7 @@ export function mergeRedactedHubUpdate(previous: HubUpdateStatus | undefined, up
     hide_update_notice: update.hide_update_notice ?? previous.hide_update_notice,
     upgrade: mergedUpgrade,
     confirm_client_compat: update.confirm_client_compat ?? (sameClientWarning ? previous.confirm_client_compat : undefined),
-    latest: sameCandidate ? { ...latest, notes: previousLatest.notes } : latest,
+    latest: sameCandidate ? { ...latest, notes: previousLatest.notes, builtin_extensions: previousLatest.builtin_extensions } : latest,
     update_url: sameSource ? previous.update_url : undefined,
     update_url_from: sameSource ? previous.update_url_from : undefined,
     development: development && previousDevelopment ? {

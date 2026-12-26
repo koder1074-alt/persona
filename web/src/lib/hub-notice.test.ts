@@ -348,6 +348,16 @@ describe("hub notice", () => {
     expect(changedCount.upgrade?.affected_clients).toBeUndefined();
   });
 
+  it("keeps what the release carries through redacted pushes for the same candidate only", () => {
+    const newer = { version: "v2", build: 2, newer: true, bad: false };
+    const read = hub({ latest: { ...newer, notes: "Notes", builtin_extensions: ["briefing"] } });
+    expect(mergeRedactedHubUpdate(read, hub({ latest: newer })).latest).toMatchObject({ notes: "Notes", builtin_extensions: ["briefing"] });
+    // A release that carries none stays that, and one that did not say still does not.
+    expect(mergeRedactedHubUpdate(hub({ latest: { ...newer, builtin_extensions: [] } }), hub({ latest: newer })).latest?.builtin_extensions).toEqual([]);
+    expect(mergeRedactedHubUpdate(hub({ latest: newer }), hub({ latest: newer })).latest?.builtin_extensions).toBeUndefined();
+    expect(mergeRedactedHubUpdate(read, hub({ latest: { ...newer, version: "v3", build: 3 } })).latest?.builtin_extensions).toBeUndefined();
+  });
+
   it("orders affected clients online-first and separates collapsed long-offline devices, while decoding N-1 risks tolerantly", () => {
     const EPOCH = hubUpgradeEpoch("1".repeat(32));
     const ATTEMPT = hubUpgradeAttemptID("3".repeat(32));

@@ -36,5 +36,6 @@
   "startup_unknown": "新版本在健康检查时间内未能确认启动，结果未知。",
   "review_market_unavailable": "暂时读不到扩展市场。这个功能照常使用，请稍后重试",
   "review_not_offered": "官方市场里还没有它。这个功能照常使用",
-  "review_cannot_replace": "市场里的版本暂时还不能接替它。这个功能照常使用"
+  "review_cannot_replace": "市场里的版本暂时还不能接替它。这个功能照常使用",
+  "review_brings_others": "安装它还会涉及其他扩展，请到扩展市场中它的页面安装。这个功能照常使用"
 }

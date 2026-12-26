@@ -35,7 +35,7 @@ type pausedBuiltin struct {
 
 // handoffReview is p's line of the owner's list. It is false when p is switched off, or when its confirmation would
 // not settle handoff (its market_handoff).
-func (h *Manager) handoffReview(l i18n.Lang, p *extension.Extension, handoff string) (handoffReviewLine, bool) {
+func (h *Manager) handoffReview(ctx context.Context, l i18n.Lang, p *extension.Extension, handoff string) (handoffReviewLine, bool) {
 	if !p.Record.Enabled || handoff != handoffNotSaved && handoff != upgradeNeedsConsent {
 		return handoffReviewLine{}, false
 	}
@@ -60,6 +60,8 @@ func (h *Manager) handoffReview(l i18n.Lang, p *extension.Extension, handoff str
 		line.Detail = item.Problem
 	case !item.Upgradable:
 		line.Detail = i18n.T(l, "hub-extension_autoupgrade.review_cannot_replace")
+	case !h.planBundle(ctx, e.Parsed, s.rec.ID).alone(): // the confirmation installs one package at a time
+		line.Detail = i18n.T(l, "hub-extension_autoupgrade.review_brings_others")
 	default:
 		line.Ready, line.Version, line.Digest, line.Permissions = true, item.Version, extension.Digest(e.Parsed), item.Permissions
 		line.AddedPermissions = extension.AddedWith(l, p.Full, e.Parsed, h.extensions.reg.SavedConfig(p))

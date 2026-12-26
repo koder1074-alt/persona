@@ -36,5 +36,6 @@
   "startup_unknown": "The new version did not confirm it started within the health window; its outcome is unknown.",
   "review_market_unavailable": "The extension marketplace can’t be read right now. This feature keeps working; try again later",
   "review_not_offered": "The official marketplace doesn’t have it yet. This feature keeps working",
-  "review_cannot_replace": "The marketplace version can’t take its place yet. This feature keeps working"
+  "review_cannot_replace": "The marketplace version can’t take its place yet. This feature keeps working",
+  "review_brings_others": "Installing it also involves other extensions, so install it from its page in the extension marketplace. This feature keeps working"
 }

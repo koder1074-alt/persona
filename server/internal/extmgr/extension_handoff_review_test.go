@@ -169,6 +169,78 @@ func TestHandoffReviewNeedsPermission(t *testing.T) {
 	}
 }
 
+// A package that brings other extensions, or needs one no marketplace has, cannot be confirmed in the list, which
+// installs one package at a time: the line is ready exactly when the preview the owner would confirm brings nothing else.
+func TestHandoffReviewBringsOthers(t *testing.T) {
+	const dependency = "review-dependency"
+	needing := func(t *testing.T) string {
+		dir := fixtureMarketDir(t, "9.9.9")
+		path := filepath.Join(dir, extension.ManifestFile)
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["depends"] = []any{map[string]any{"id": dependency, "version": ">=1.0.0"}}
+		if raw, err = json.Marshal(m); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	// check compares the line with the preview of the same package, as the confirmation reads it.
+	check := func(t *testing.T, h *Manager, phone, mid string, ready bool) {
+		t.Helper()
+		review := reviewShown(t, h, phone, "").HandoffReview
+		if len(review) != 1 {
+			t.Fatalf("review = %+v", review)
+		}
+		code, preview := call(t, h.routes(), "POST", "/api/v1/extensions/-/catalog/preview", phone, fmt.Sprintf(`{"market":%q,"extension":%q}`, mid, standardID))
+		bundle, _ := preview["bundle"].([]any)
+		unresolved, _ := preview["unresolved"].([]any)
+		if code != 200 || (len(bundle)+len(unresolved) == 0) != ready {
+			t.Fatalf("preview %d: bundle %v, unresolved %v", code, bundle, unresolved)
+		}
+		want := i18n.T(i18n.ZhHans, "hub-extension_autoupgrade.review_brings_others")
+		if ready {
+			want = ""
+		}
+		if line := review[0]; line.Ready != ready || line.Detail != want || (line.Digest != "") != ready {
+			t.Fatalf("line = %+v, want ready %t", line, ready)
+		}
+	}
+	t.Run("no marketplace has it", func(t *testing.T) {
+		h, phone, store := unsavedBuiltinHub(t, true)
+		check(t, h, phone, stageOfficialVoice(t, h, phone, needing(t)), false)
+		requireNoRow(t, store)
+	})
+	t.Run("it would be installed too, then is there", func(t *testing.T) {
+		h, phone, store := unsavedBuiltinHub(t, true)
+		mid := stageOfficialVoice(t, h, phone, needing(t), declarativePackage(t, fmt.Sprintf(`{"manifest_version":1,"id":%q,"name":"Dependency","version":"1.0.0",
+			"contributes":{"providers":[{"id":"review-provider","name":"Example","base_url":"https://provider.example.com"}]}}`, dependency)))
+		check(t, h, phone, mid, false)
+		requireNoRow(t, store)
+		mux := h.routes()
+		code, preview := call(t, mux, "POST", "/api/v1/extensions/-/catalog/preview", phone, fmt.Sprintf(`{"market":%q,"extension":%q}`, mid, dependency))
+		if code != 200 {
+			t.Fatalf("dependency preview: %d %v", code, preview)
+		}
+		code, out := call(t, mux, "POST", "/api/v1/extensions/-/install", phone, fmt.Sprintf(`{"preview_id":%q,"permissions_digest":%q}`, preview["preview_id"], preview["permissions_digest"]))
+		if code != 200 {
+			t.Fatalf("dependency install: %d %v", code, out)
+		}
+		if op, _ := out["operation_id"].(string); op != "" {
+			waitOp(t, h, op, opSucceeded, opFailed)
+		}
+		check(t, h, phone, mid, true)
+	})
+}
+
 // Without a marketplace the list says to try again later; the feature is left as it is.
 func TestHandoffReviewMarketUnavailable(t *testing.T) {
 	h, phone, store := unsavedBuiltinHub(t, true)

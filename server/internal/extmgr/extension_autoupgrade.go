@@ -916,7 +916,7 @@ func (u *extensionUpgrades) view(ctx context.Context) (upgradesView, error) {
 		}
 		if handoff := u.h.marketHandoff(p, up, ok); handoff != "" {
 			v.MarketHandoffs[p.Record.ID] = handoff
-			if line, waits := u.h.handoffReview(l, p, handoff); waits {
+			if line, waits := u.h.handoffReview(ctx, l, p, handoff); waits {
 				v.HandoffReview = append(v.HandoffReview, line)
 			}
 		}
