@@ -64,6 +64,7 @@ func TakeBack(ctx context.Context, written []OwnerInput, id string, control func
 	}
 	var answer struct {
 		Withdrawn bool `json:"withdrawn"`
+		Untracked bool `json:"untracked"` // the bridge has no journal, so it takes nothing back
 	}
 	if in.midTurn {
 		raw, err := control(ctx, map[string]any{"subtype": WithdrawRequest, "message_uuid": in.token})
@@ -71,6 +72,9 @@ func TakeBack(ctx context.Context, written []OwnerInput, id string, control func
 			return proto.QueueEdit{}, err
 		}
 		_ = json.Unmarshal(raw, &answer)
+	}
+	if answer.Untracked {
+		return proto.QueueEdit{}, refuse("queue_edit_unsupported", "this Claude Code runs without its input journal: its messages go in, in order")
 	}
 	if !answer.Withdrawn {
 		return proto.QueueEdit{}, refuse("queue_taken", "Claude Code has that message already")

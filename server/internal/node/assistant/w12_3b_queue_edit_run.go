@@ -25,10 +25,10 @@ func CodexEditQueue(ctx context.Context, call CodexQueueCallFunc, d CodexEditQue
 	if err != nil {
 		return proto.QueueEdit{}, queueRefusal("codex_read_only", "Persona could not read Codex's queue: "+err.Error(), nil)
 	}
-	if len(entries) == 0 {
+	texts, images, drop, again, planOK := PlanCodexQueueEdit(entries, keep)
+	if len(texts) == 0 {
 		return proto.QueueEdit{}, queueRefusal("nothing_queued", "nothing is queued for the conversation any more", nil)
 	}
-	texts, images, drop, again, planOK := PlanCodexQueueEdit(entries, keep)
 	answer := proto.QueueEdit{Queue: texts, Images: images}
 	if !planOK || QueueChanged(expected, texts) {
 		return answer, QueueChangedRefusal()

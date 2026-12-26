@@ -60,7 +60,10 @@ func (q *expectedQueue) W122NotifySessions()                         {}
 func (q *expectedQueue) W122Refusal(code, message string) error {
 	return queueRefusal(code, message, nil)
 }
-func (q *expectedQueue) W122WriteAgain(context.Context, any, W122QueueItem) error { return nil }
+func (q *expectedQueue) W122WriteAgain(_ context.Context, _ any, item W122QueueItem) error {
+	q.queue = append(q.queue, item)
+	return nil
+}
 func (q *expectedQueue) W122CodexEdit(_ context.Context, _ any, _ []int, expected []string) (proto.QueueEdit, error) {
 	q.codex = expected
 	return proto.QueueEdit{}, nil

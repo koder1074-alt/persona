@@ -37,7 +37,7 @@ func (b *tuiBridge) run(ctx context.Context, lines <-chan []byte, stdout io.Writ
 	if ctx.Err() != nil {
 		return 0
 	}
-	b.waiting = tuisubmit.NewWaiting(b.inputJournal, b.spec.InputJournal, b.out.EmitWaiting)
+	b.waiting = tuisubmit.NewWaiting(b.inputJournal, b.out.EmitWaiting)
 	ready := make(chan error, 1)
 	go func() {
 		err := b.launch()
@@ -137,7 +137,7 @@ func (b *tuiBridge) control(ctx context.Context, l []byte, started bool) bool {
 		token, _ := c.Request["message_uuid"].(string)
 		outcomes, withdrawn, err := b.waiting.Withdraw(token)
 		b.emitInputOutcomes(outcomes)
-		b.out.AnswerWith(c.RequestID, map[string]any{"withdrawn": withdrawn}, err)
+		b.out.AnswerWith(c.RequestID, b.waiting.Answer(withdrawn), err)
 		return true
 	case "initialize":
 		if started {

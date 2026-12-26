@@ -86,12 +86,16 @@ func (e Entry) TextOnly() bool {
 	return true
 }
 
+// Listed reports whether the session list shows a queue entry with this text. One without words, such as a picture
+// alone, is left out there, so the positions a client edits by do not count it.
+func Listed(text string) bool { return text != "" }
+
 // ExtractSnapshot returns non-empty display texts and Persona client message ids from queue entries.
 func ExtractSnapshot(entries []Entry) (texts, clientIDs []string) {
 	texts = make([]string, 0, len(entries))
 	clientIDs = make([]string, 0, len(entries))
 	for _, e := range entries {
-		if tx := e.Text(); tx != "" {
+		if tx := e.Text(); Listed(tx) {
 			texts = append(texts, tx)
 		}
 		if cid := e.ClientMsgID(); cid != "" {

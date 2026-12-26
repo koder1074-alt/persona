@@ -12,20 +12,20 @@ import (
 )
 
 // Waiting is the owner's messages of this process that no one started typing. Withdraw and take share one lock, so a
-// message is withdrawn or typed, never both. Lines without a delivery ID, and replays, are not in it.
+// message is withdrawn or typed, never both. Lines without a delivery ID, and replays, are not in it. Without a journal
+// it stays empty: nothing could report a cancellation then, and the hub would keep the message unconfirmed.
 type Waiting struct {
 	mu        sync.Mutex
-	path      string
 	journal   *InputJournal
 	inputs    []tuiPendingInput
 	withdrawn map[string]bool
 	changed   func(tokens []string, withdrawn string)
 }
 
-// NewWaiting keeps what Withdraw settles in journal, or in the accepted files at path without one. changed hears the
-// waiting messages' ids, oldest first, after each change and in order, with the one a change withdrew.
-func NewWaiting(journal *InputJournal, path string, changed func(tokens []string, withdrawn string)) *Waiting {
-	return &Waiting{path: path, journal: journal, withdrawn: map[string]bool{}, changed: changed}
+// NewWaiting keeps what Withdraw settles in journal, nil in a process that could not open it. changed hears the waiting
+// messages' ids, oldest first, after each change and in order, with the one a change withdrew.
+func NewWaiting(journal *InputJournal, changed func(tokens []string, withdrawn string)) *Waiting {
+	return &Waiting{journal: journal, withdrawn: map[string]bool{}, changed: changed}
 }
 
 func (w *Waiting) tellLocked(withdrawn string) {
@@ -49,7 +49,7 @@ func (w *Waiting) removeLocked(token string) (in tuiPendingInput, ok bool) {
 // Add notes a line the node just wrote.
 func (w *Waiting) Add(line []byte) {
 	in, ok := ownedInput(line)
-	if !ok {
+	if !ok || w.journal == nil {
 		return
 	}
 	w.mu.Lock()
@@ -67,14 +67,19 @@ func (w *Waiting) Withdraw(token string) ([]devicewire.ModelInputReport, bool, e
 	if i < 0 {
 		return nil, false, nil
 	}
-	outcomes, err := withdrawInput(w.journal, w.path, w.inputs[i])
-	if err != nil {
-		return nil, false, err // it still goes in
+	outcomes, ok, err := w.journal.withdraw(w.inputs[i])
+	if err != nil || !ok {
+		return nil, false, err // it still goes in, or went in already
 	}
 	w.removeLocked(token)
 	w.withdrawn[token] = true
 	w.tellLocked(token)
 	return outcomes, true, nil
+}
+
+// Answer is what the bridge says to a withdrawal: whether it was done, and whether any can be.
+func (w *Waiting) Answer(withdrawn bool) map[string]any {
+	return map[string]any{"withdrawn": withdrawn, "untracked": w.journal == nil}
 }
 
 // take begins the typing of line. False: it was withdrawn.
@@ -131,27 +136,30 @@ func removeAccepted(path string, in tuiPendingInput) error {
 	return secretkey.SyncDir(acceptedDir(path))
 }
 
-// withdrawInput cancels an input no one typed. Its accepted file goes first: while that may be left to replay, nothing
-// is withdrawn.
-func withdrawInput(j *InputJournal, path string, in tuiPendingInput) ([]devicewire.ModelInputReport, error) {
-	line := in.Line
-	if err := removeAccepted(path, in); err != nil {
-		return nil, errors.Join(err, AcceptInput(path, line)) // it still waits, so it stays accepted
-	}
-	if j == nil {
-		return nil, nil
-	}
+// withdraw cancels an input no one typed. False: it was typed, or an attempt before it was read. Its accepted file goes first:
+// while that may be left to replay, nothing is withdrawn.
+func (j *InputJournal) withdraw(in tuiPendingInput) ([]devicewire.ModelInputReport, bool, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	in.Waiting, in.Status, in.Line = true, tuiInputCancelled, nil
+	line := in.Line
+	in.Waiting = true
 	next := slices.Clone(j.inputs)
-	if i := slices.IndexFunc(next, func(p tuiPendingInput) bool { return p.ID == in.ID }); i < 0 {
-		next = append(next, in)
-	} else {
+	i := slices.IndexFunc(next, func(p tuiPendingInput) bool { return p.ID == in.ID })
+	switch {
+	case i < 0:
+		next, i = append(next, in), len(next)
+	case next[i].Token == in.Token && (!next[i].Waiting || next[i].Status == tuiInputRead):
+		return nil, false, nil
+	default: // a copy that recovery gave up on, before the line came to this process, is corrected
 		next[i] = in.after(next[i])
 	}
-	if err := j.save(next); err != nil {
-		return nil, errors.Join(err, AcceptInput(path, line))
+	next[i].Status, next[i].Line = tuiInputCancelled, nil
+	if err := removeAccepted(j.path, in); err != nil {
+		return nil, false, errors.Join(err, AcceptInput(j.path, line)) // it still waits, so it stays accepted
 	}
-	return inputReports([]tuiPendingInput{in}), nil
+	outcomes := inputReports(next[i : i+1])
+	if err := j.save(next); err != nil {
+		return nil, false, errors.Join(err, AcceptInput(j.path, line))
+	}
+	return outcomes, true, nil
 }

@@ -36,10 +36,11 @@ type WithdrawBridge struct {
 	Control func(line []byte) bool
 	Old     bool
 
-	node  WithdrawNode
-	lines map[string][]byte
-	mu    sync.Mutex
-	out   bytes.Buffer
+	node    WithdrawNode
+	journal *tuisubmit.InputJournal
+	lines   map[string][]byte
+	mu      sync.Mutex
+	out     bytes.Buffer
 }
 
 func (b *WithdrawBridge) Close() error { return nil }
@@ -78,7 +79,7 @@ func (b *WithdrawBridge) Type(ctx context.Context, id string) {
 	inputs := make(chan []byte, 1)
 	inputs <- b.lines[id]
 	close(inputs)
-	tuisubmit.NewSubmitter(nil, b.Journal, tuisubmit.InputPane{}).
+	tuisubmit.NewSubmitter(b.journal, b.Journal, tuisubmit.InputPane{}).
 		Typing("", func(context.Context, string) error { return nil }, func() string { return "" }).Withdrawing(b.Waiting).
 		Telling(io.Discard, func([]devicewire.ModelInputReport) {}, func(error, int) {}).Loop(ctx, nil, inputs)
 	b.deliver()
@@ -102,13 +103,19 @@ func CheckWithdraw(t *testing.T, open func(t *testing.T, b *WithdrawBridge) With
 	const words = "the same words" // only the delivery ID says which message goes
 	photo := proto.Image{Mime: "image/png", Data: "iVBORw0KGgo="}
 	refused := map[string]string{ // the client's words, not the node's
-		"queue_taken":   "Agent 已经收到这条消息，无法再撤回。",                  // i18n-ignore
-		"queue_changed": "排队消息在此期间已有变化，因此没有进行任何更改。请查看最新的排队消息后再试。", // i18n-ignore
+		"queue_edit_unsupported": "这个 Agent 排队的消息不能在这里修改，它们会按顺序发出。",        // i18n-ignore
+		"queue_taken":            "Agent 已经收到这条消息，无法再撤回。",                  // i18n-ignore
+		"queue_changed":          "排队消息在此期间已有变化，因此没有进行任何更改。请查看最新的排队消息后再试。", // i18n-ignore
 	}
 	start := func(t *testing.T, old, midTurn bool, ids ...string) (*WithdrawBridge, func(...string), func(id, code string) proto.QueueEdit) {
 		b := &WithdrawBridge{Journal: t.TempDir() + "/inputs.json", Old: old, lines: map[string][]byte{}}
 		b.Out = tuisubmit.NewStream(&b.out)
-		b.Waiting = tuisubmit.NewWaiting(nil, b.Journal, b.Out.EmitWaiting)
+		journal, err := tuisubmit.OpenInputJournal(b.Journal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = journal.Close() })
+		b.journal, b.Waiting = journal, tuisubmit.NewWaiting(journal, b.Out.EmitWaiting)
 		b.node = open(t, b)
 		for _, id := range ids {
 			images := []proto.Image{photo}
@@ -173,6 +180,15 @@ func CheckWithdraw(t *testing.T, open func(t *testing.T, b *WithdrawBridge) With
 		_, waiting, withdraw := start(t, false, false, "starter")
 		waiting()
 		withdraw("starter", "queue_taken")
+	})
+	t.Run("a bridge without its journal", func(t *testing.T) { // nothing would report the cancellation to the hub
+		b, waiting, withdraw := start(t, false, true)
+		b.Waiting = tuisubmit.NewWaiting(nil, b.Out.EmitWaiting)
+		if err := b.node.Write("first", words, true); err != nil {
+			t.Fatal(err)
+		}
+		waiting()
+		withdraw("first", "queue_edit_unsupported")
 	})
 	t.Run("an older bridge or client", func(t *testing.T) {
 		b, waiting, _ := start(t, true, true, "first")
