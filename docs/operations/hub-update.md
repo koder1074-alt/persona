@@ -1540,6 +1540,10 @@ share one deadline. The candidate checks the remaining budget after acquiring th
 journal lock before entering `may_commit`. It resolves the range from the live ledger and its own release declaration.
 A journal entry without `to_generation` permits only the single hop from `from_generation` to the next generation.
 If the range differs or any active track would be unwritable, the supervisor can still roll back the programs.
+A step can declare a read-only precheck and a minimum commit budget. The precheck runs on the stopped database before
+the backup and again after it, before `may_commit`. It sees the database before any selected step has run. The budgets
+of all selected steps are added up, with a floor of 30 seconds, and compared with the time left before the backup and
+again under the journal lock. A failed precheck or too little time leaves the database unchanged and rollback available.
 
 One `may_commit` covers the whole recovery set. Each step takes its own PostgreSQL transaction and migration lock,
 checks its prerequisites and writes its receipt in that transaction. The final step on each changed track also runs

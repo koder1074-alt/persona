@@ -45,15 +45,20 @@ type candidateReceipt struct {
 	Unit       string `json:"unit"`
 }
 
-// RecordStartup adds history only for a real chain or an exact Health claim, which
-// the candidate recognizes by its receipts even at the live generation. Check the part-aware
-// layout here, where it is visible without giving the candidate database access.
+// RecordStartup adds history for a real chain and for every Manager database that has receipts, which the candidate
+// needs even at the live generation. Check the part-aware layout and the Manager's to-do tables here, where they are
+// visible without giving the candidate database access.
 func (s *HubSnapshot) RecordStartup(track db.MigrationTrack, target int64, ledger db.MigrationLedger) error {
+	manager := track == db.ManagerMigrationTrack()
+	if manager {
+		if err := ledger.RequireKnownManagerLayout(db.MigrationSteps(track)); err != nil {
+			return err
+		}
+	}
 	facts := ledger.CompatibilitySnapshot(track)
 	s.RequireDatabaseStartup(track, target, facts)
 	receipts := ledger.Receipts(track)
-	healthClaimed := track == db.ManagerMigrationTrack() && db.HealthAuthorityClaimedReceipts(receipts)
-	if target-facts.Generation <= 1 && !healthClaimed || facts.Fresh {
+	if target-facts.Generation <= 1 && (!manager || len(receipts) == 0) || facts.Fresh {
 		return nil
 	}
 	entry := db.ControlledMigration{Track: track, FromGeneration: facts.Generation}

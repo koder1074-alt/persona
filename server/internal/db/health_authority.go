@@ -772,7 +772,7 @@ func healthAuthorityClaimed(ledger MigrationLedger) bool {
 		switch {
 		case receipt.UnitID == HealthAuthorityRollbackReceipt && receipt.Generation == HealthAuthorityDataGeneration:
 			found = true
-		case receipt.UnitID == "manager-cutover" && receipt.Generation == 2:
+		case receipt.UnitID == managerCutoverReceipt && receipt.Generation == 2:
 			// A permitted predecessor; it does not by itself enable generation 3.
 		default:
 			return false

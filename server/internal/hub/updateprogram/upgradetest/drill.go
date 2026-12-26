@@ -179,6 +179,18 @@ func Restore(t *testing.T, base, root, target, destination string, m drillManife
 	}
 }
 
+// OpenManager opens the drill's Manager database. The candidate's step is registered only in the drill, so db.Open, which
+// knows the published catalog, refuses its receipt. The candidate checks its window and attaches instead.
+func OpenManager(ctx context.Context, url string, policy db.CompatibilityPolicy, candidate bool) (*db.DB, error) {
+	if !candidate {
+		return db.Open(ctx, url, db.ManagerSet, db.WithMigrationCompatibility(policy))
+	}
+	if err := db.RequireMigrationCompatibility(ctx, url, policy); err != nil {
+		return nil, err
+	}
+	return db.Attach(ctx, url, db.ManagerSet)
+}
+
 func CheckOldRows(t *testing.T, managerURL string) {
 	t.Helper()
 	d, err := db.Open(t.Context(), managerURL, db.ManagerSet)
