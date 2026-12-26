@@ -365,12 +365,12 @@ func (e *Engine) itemSource(it *Item) string {
 
 type itemTags struct {
 	Items []struct {
-		ID         string     `json:"id"`
-		Importance string     `json:"importance"`
-		Relevance  modelScore `json:"relevance"`
-		Tags       []string   `json:"tags"`
-		Project    string     `json:"project"`
-		Note       string     `json:"note"`
+		ID         string          `json:"id"`
+		Importance modelImportance `json:"importance"`
+		Relevance  modelScore      `json:"relevance"`
+		Tags       []string        `json:"tags"`
+		Project    string          `json:"project"`
+		Note       string          `json:"note"`
 	} `json:"items"`
 }
 
@@ -464,7 +464,7 @@ func (e *Engine) TagItems(ctx context.Context, max int) (more bool, err error) {
 				continue
 			}
 			it = cur
-			importance, relevance := calibrateItemScore(it, t.Importance, int(t.Relevance))
+			importance, relevance := calibrateItemScore(it, t.Importance.String(), int(t.Relevance))
 			applyTags(&it.Tagging, importance, relevance, t.Tags, now)
 			it.Note = oneLine(t.Note)
 			if p := e.FindProject(t.Project); p != nil {
