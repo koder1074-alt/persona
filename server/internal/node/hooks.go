@@ -422,8 +422,9 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 		// Folded-call display (#23568): a folded meta-call arrives as persona_tool_call (or the
 		// historical persona_call alias) with an {name, arguments} envelope. Unpack
 		// the real inner tool for the card title, summary and risk classification so
-		// the user sees the actual action; the hook's allow decision still returns the
-		// outer envelope as updatedInput because personad mcp owns the meta contract.
+		// the user sees the actual action; the hook's allow decision omits updatedInput
+		// so Claude Code executes the original outer envelope untouched without
+		// re-running safety checks on a supposedly rewritten input (#43204).
 		foldMeta := compat.IsFoldMetaTool(in.ToolName)
 		foldInner, foldArgs, foldOK := compat.FoldInnerCall(in.ToolName, toolInput)
 		ix.Kind, ix.Summary = proto.IxPermission, toolSummary(in.ToolName, toolInput)
@@ -448,9 +449,10 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 			}
 		}
 		if (assistant && (n.ownWorkspaceCall(in) || n.readOutsideCall(in))) || (larkgateport.IsReadOnlyPrepareMCPTool(in.ToolName, toolInput) && n.docPreparePermAllowed(ctx, sid, in.Cwd)) {
-			var input map[string]any
-			_ = json.Unmarshal(in.ToolInput, &input)
-			return permissionDecision(map[string]any{"behavior": "allow", "updatedInput": input}), nil
+			// Omit updatedInput when allowing unmodified tool input: echoing tool_input
+			// back causes Claude Code 2.1.353+ to re-run safety checks and reject
+			// safetyCheck/dangerousRemoval calls (#43204).
+			return permissionDecision(map[string]any{"behavior": "allow"}), nil
 		}
 		rule := map[string]any{"toolName": in.ToolName}
 		isGuest, _, _, _, _ := n.guestSessionInfo(sid, in.Cwd)
@@ -492,9 +494,7 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 		}
 		if foldOK && allowFoldGrant() && n.foldGrants.Allow(sid, foldInner) {
 			n.logf("fold grant allows %s through %s in session %s", foldInner, in.ToolName, short(sid))
-			var input map[string]any
-			_ = json.Unmarshal(in.ToolInput, &input)
-			return permissionDecision(map[string]any{"behavior": "allow", "updatedInput": input}), nil
+			return permissionDecision(map[string]any{"behavior": "allow"}), nil
 		}
 		res, ok, err := n.ask(ctx, ix)
 		if answered() {
@@ -507,9 +507,9 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 			msg := cmp.Or(res.ReceiptMessage, res.Message, "用户在手机上拒绝了这次调用。")
 			return permissionDecision(map[string]any{"behavior": "deny", "message": msg}), nil
 		}
-		var input map[string]any
-		_ = json.Unmarshal(in.ToolInput, &input)
-		d := map[string]any{"behavior": "allow", "updatedInput": input}
+		// Omit updatedInput for unmodified ordinary tool allows so Claude Code honors the
+		// hook allow directly instead of re-evaluating safetyCheck/dangerousRemoval (#43204).
+		d := map[string]any{"behavior": "allow"}
 		switch {
 		case foldMeta:
 			// "Always" on a folded meta-card grants only the unpacked original

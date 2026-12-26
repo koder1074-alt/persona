@@ -100,8 +100,8 @@ func TestFoldPermissionCardShowsOriginalTool(t *testing.T) {
 	out := runFoldHook(t, n, foldHookInput(t, foldHookAgentSession,
 		"mcp__persona__"+compat.FoldCallTool, foldEnvelope(t, "todo_list", map[string]any{}), "a1"))
 	d := hookDecisionBody(t, out)
-	if d["behavior"] != "allow" {
-		t.Fatalf("behavior = %v", d["behavior"])
+	if d["behavior"] != "allow" || d["updatedInput"] != nil {
+		t.Fatalf("ordinary fold allow = %v, want allow without updatedInput", d)
 	}
 	if strings.Contains(decisionJSON(t, out), "addRules") {
 		t.Fatalf("one-shot allow must not add rules: %s", decisionJSON(t, out))
@@ -165,11 +165,9 @@ func TestFoldAlwaysGrantsInnerNameWithoutMetaRules(t *testing.T) {
 	if len(fh.interactions()) != 1 {
 		t.Fatal("the granted same-inner call must not create another card")
 	}
-	// The returned updatedInput must still be the outer meta envelope for CC.
-	d2 := hookDecisionBody(t, out2)
-	input, _ := d2["updatedInput"].(map[string]any)
-	if input["name"] != "mail_send" {
-		t.Fatalf("updatedInput must keep the outer envelope, got %v", input)
+	// Unmodified fold allow omits updatedInput so Claude Code runs the original envelope (#43204).
+	if d2 := hookDecisionBody(t, out2); d2["updatedInput"] != nil {
+		t.Fatalf("fold grant allow must omit redundant updatedInput, got %v", d2)
 	}
 
 	// Third call: a different inner name -> still a card; Always grants it too,
