@@ -150,9 +150,9 @@ export function isFastSettleCommand(e: Pick<OutboxEntry, "text" | "images">): bo
     && /^\/\w+$/.test(parsed.text.trim());
 }
 
-function isDeliveredWhileWorking(mid: string, sid: string, id: string): boolean {
+function isDeliveredWhileWorking(mid: string, sid: string, id: string, leftQueue = false): boolean {
   if (messageDeliveredWhileWorking(mid, sid, id)) return true;
-  if (!messageDelivered(mid, sid, id)) return false;
+  if (!leftQueue && !messageDelivered(mid, sid, id)) return false;
   const row = getState().sessions?.[mid]?.find((s) => s.session_id === sid);
   return Boolean(row && activityOf(row) === "working");
 }
@@ -446,12 +446,14 @@ export function doubtInChat(mid: string, sid: string, id: string) {
 
 /** Promotes an accepted ChatView pending bubble that went past SENT_GRACE_MS without a transcript echo into an
  *  unconfirmed outbox entry (Check / Copy / Resend / Delete) instead of hard-deleting it. `verdict`: what its receipt
- *  already said (use-cancelled-sends.ts). */
+ *  already said (use-cancelled-sends.ts). `leftQueue`: the Agent's queue had it, so the hub has it, also when this page
+ *  no longer hears its answer. */
 export function degradePendingToUnconfirmed(
   mid: string,
   sid: string,
   sent: Pick<OutboxEntry, "id" | "text" | "images" | "at" | "acceptedAt" | "launcher" | "model" | "editGroupId" | "reuseImagesFromItemId" | "afterRewind">,
   verdict?: Partial<OutboxEntry>,
+  leftQueue?: boolean,
 ) {
   const key = outboxKey(mid, sid);
   const existing = list(key);
@@ -472,7 +474,7 @@ export function degradePendingToUnconfirmed(
     lostImages: sent.images.length ? undefined : stored?.lostImages,
     state: "sent",
   };
-  const degraded = { ...degradeUnconfirmed(merged, isDeliveredWhileWorking(mid, sid, sent.id)), ...verdict };
+  const degraded = { ...degradeUnconfirmed(merged, isDeliveredWhileWorking(mid, sid, sent.id, leftQueue)), ...verdict };
   write(key, [...existing.filter((e) => e.id !== sent.id), degraded]);
 }
 

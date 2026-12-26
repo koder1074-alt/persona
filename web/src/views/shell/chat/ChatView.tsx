@@ -1619,8 +1619,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     ...segs.flatMap((seg) => seg.user && !seg.user.injected ? [seg.user] : []),
     ...taggedSeen(live.items),
   ], [segs, live.items]);
-  // Only the hub's tie finds one that waits to go again, or whose answer this page no longer hears.
-  const sentOf = (p: Pending): Sent => ({ ...pendingSent(p), idOnly: Boolean(p.waits || (p.posting && !p.queueAccepted && !messageOpen(mid, sid, p.id))) });
+  // Only the hub's tie finds one that waits to go again, or whose answer this page no longer hears. Not one that the
+  // Agent's queue had (handoff): it went in, so its words are enough.
+  const unheard = (p: Pending) => p.posting && !p.queueAccepted && !messageOpen(mid, sid, p.id);
+  const sentOf = (p: Pending): Sent => ({ ...pendingSent(p), idOnly: Boolean(p.waits || (unheard(p) && !p.handoff)) });
   const composerSent = () => pending.map(sentOf);
   useEffect(() => {
     // what a reload interrupted, once the hub's first page can tell what went in (a cached page cannot),
@@ -1659,7 +1661,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const drop = new Set([...shown].map((p) => p.id));
     const key = outboxKey(mid, sid);
     for (const p of shown) {
-      if (p.posting && !p.queueAccepted && untied.has(p.id)) keepInChat(mid, sid, pendingRecord(p), untied.get(p.id));
+      if (p.posting && !p.queueAccepted && untied.has(p.id) && !(p.handoff && unheard(p))) keepInChat(mid, sid, pendingRecord(p), untied.get(p.id));
       else {
         discardOutbox(mid, sid, p.id); // a copy another view of this chat brought back
         forgetOutgoing(key, p.id);
@@ -1700,7 +1702,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             editGroupId: p.meta?.editGroupId,
             reuseImagesFromItemId: p.meta?.reuseImagesFromItemId,
             afterRewind: p.meta?.afterRewind,
-          });
+          }, undefined, p.handoff);
         }
       }
       setPending((ps) => ps.filter((p) => !drop.has(p.id)));
@@ -2937,9 +2939,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       });
       // Another assistant was chosen meanwhile, so nobody here hears how the send ended: it is unsure, and its receipt is
       // asked. After a change of account the message is the other one's, and only its bubble goes.
-      const notHeard = () => {
+      // The chat's own row says whether the Agent's queue had it, also when this send did not hear of that. Then the queue
+      // shows it, whatever the answer says, and its receipt is asked once it left. Gone from there, a line answered it.
+      const notHeard = (queued = flight.queued()) => {
         if (!flight.unheard() || flight.settled()) return;
-        if (flight.request.tokenOwner === credentialOwner()) keepFailed(mid, sid, pendingRecord(p), new ApiError(502, "", { delivered: "unknown" }));
+        const mine = flight.request.tokenOwner === credentialOwner(), seen = pendingRef.current.find((x) => x.id === id);
+        if (!seen && !outboxEntry(mid, sid, id)) return;
+        // As for an answer that is heard: the server has it, so Delete and Edit must ask the server.
+        if (mine && (queued || seen?.queueAccepted || seen?.handoff)) return setPending((ps) => ps.map((x) => (x.id === id
+          ? { ...x, posting: false, queued: !x.handoff || x.queued, acceptedAt: x.acceptedAt ?? Date.now() } : x)));
+        if (mine) keepFailed(mid, sid, pendingRecord(p), new ApiError(502, "", { delivered: "unknown" }));
         setPending((ps) => ps.filter((x) => x.id !== id));
       };
       if (queueing) cancelBeforePost.current.set(id, () => {
@@ -2993,7 +3002,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           });
         });
         if (!flight.current()) {
-          if (!reply?.queued) notHeard(); // else the queue shows it, and a Delete pressed there waits for it
+          notHeard(reply?.queued || flight.queued());
           return true;
         }
         assertDelivered(reply); // a bare operation receipt is no delivery: in doubt, with Check (#10194)
