@@ -534,5 +534,278 @@ func TestReadonlyAcceptanceWithoutVerifiedReportChannel(t *testing.T) {
 		if !refused.IsError || !strings.Contains(toolResultText(refused), "findings_required") {
 			t.Fatalf("expected leader task_review on unmarked read-only child to fail closed with findings_required, got: %+v", refused)
 		}
+
+		// Leader can also record controlled supervisor-verified findings when its stopped read-only worker had no report channel.
+		supRes := callAgentTool(t, fx.s, "box", "lead_sess", "task_review", json.RawMessage(
+			`{"todo_id":"todo_ro_unmarked","verdict":"findings","findings_review":{"report_channel_unavailable_reason":"Worker sandbox blocked report_to_supervisor CLI at runtime","findings":[]}}`))
+		if supRes.IsError {
+			t.Fatalf("leader supervisor findings supplement failed: %s", toolResultText(supRes))
+		}
+		okAfterSup := callAgentTool(t, fx.s, "box", "lead_sess", "task_review", json.RawMessage(
+			`{"todo_id":"todo_ro_unmarked","verdict":"accepted","note":"Accepted after supervisor-verified clean findings","checks":[{"criterion":"Audit summary reported","met":true,"evidence":"Audit complete"}]}`))
+		if okAfterSup.IsError {
+			t.Fatalf("leader task_review after supplement failed: %s", toolResultText(okAfterSup))
+		}
+		if row, err := store.GetTodo(t.Context(), "todo_ro_unmarked"); err != nil || row.DoneAt == nil {
+			t.Fatalf("expected closed leader child after supplement, row=%+v err=%v", row, err)
+		}
+	})
+
+	t.Run("released_no_report_channel_worker_accepts_when_active_workers_zero", func(t *testing.T) {
+		s, hub, store := newNoReportChannelEnv(t,
+			[]proto.Launcher{{Name: "codex", Agent: "codex", Source: proto.EngineT3Code}},
+			"/usr/local/bin/personad",
+			proto.EngineT3Code,
+		)
+		todoID, sid := dispatchReadonlyTask(t, s, hub, "Audit released worker", "codex", nil)
+		finishWorkerSession(hub, sid, cleanReport)
+
+		// Release the confirmed no-report-channel worker so active non-review workers == 0 (#39513).
+		releasedAt := time.Now().UTC().Add(6 * time.Second).Truncate(time.Second)
+		store.mu.Lock()
+		for i := range store.agents {
+			if store.agents[i].TodoID == todoID && store.agents[i].SessionID == sid {
+				store.agents[i].ReleasedAt = &releasedAt
+			}
+		}
+		store.mu.Unlock()
+
+		reloaded := newService(assistant.Options{
+			Hub:     hub,
+			Devices: &noReportChannelDevices{legacyFindingsDevices: &legacyFindingsDevices{Devices: devices.New(devices.Options{}), hub: hub.readonlyFollowupHub}, hub: hub},
+			Store:   func() assistant.Store { return store },
+			Logf:    func(string, ...any) {},
+		})
+		if out, err := runToolJSON(t, reloaded, "conv1", "task_review", map[string]any{
+			"todo_id": todoID,
+			"verdict": "accepted",
+			"outcome": "done",
+			"note":    "Audit verified after worker exited and was released.",
+			"checks":  []map[string]any{{"criterion": "Audit summary reported", "met": true, "evidence": cleanReport}},
+		}); err != nil {
+			t.Fatalf("task_review(accepted) after confirmed no-channel worker release failed: %v (%s)", err, out)
+		}
+		if row, err := store.GetTodo(t.Context(), todoID); err != nil || row.DoneAt == nil {
+			t.Fatalf("expected closed to-do after released worker acceptance, row=%+v err=%v", row, err)
+		}
+	})
+
+	t.Run("released_mixed_or_dismissed_workers_stay_fail_closed", func(t *testing.T) {
+		s, hub, store := newNoReportChannelEnv(t,
+			[]proto.Launcher{{Name: "codex", Agent: "codex", Source: proto.EngineT3Code}},
+			"/usr/local/bin/personad",
+			proto.EngineT3Code,
+		)
+		todoMixed, sidMixed := dispatchReadonlyTask(t, s, hub, "Audit mixed released", "codex", nil)
+		finishWorkerSession(hub, sidMixed, cleanReport)
+
+		todoDismissed, sidDismissed := dispatchReadonlyTask(t, s, hub, "Audit dismissed worker", "codex", nil)
+		finishWorkerSession(hub, sidDismissed, cleanReport)
+
+		releasedAt := time.Now().UTC().Add(6 * time.Second).Truncate(time.Second)
+		store.mu.Lock()
+		for i := range store.agents {
+			switch {
+			case store.agents[i].TodoID == todoMixed && store.agents[i].SessionID == sidMixed:
+				store.agents[i].ReleasedAt = &releasedAt
+			case store.agents[i].TodoID == todoDismissed && store.agents[i].SessionID == sidDismissed:
+				store.agents[i].DismissedAt = &releasedAt
+			}
+		}
+		// Add an unmarked released worker to todoMixed.
+		store.agents = append(store.agents, db.TodoAgentRow{
+			TodoID: todoMixed, MachineID: "box", SessionID: "claude-released-unmarked",
+			Agent: "claude", Source: "manual", LinkedAt: releasedAt.Add(-time.Minute), ReleasedAt: &releasedAt,
+		})
+		store.mu.Unlock()
+
+		reloaded := newService(assistant.Options{
+			Hub:     hub,
+			Devices: &noReportChannelDevices{legacyFindingsDevices: &legacyFindingsDevices{Devices: devices.New(devices.Options{}), hub: hub.readonlyFollowupHub}, hub: hub},
+			Store:   func() assistant.Store { return store },
+			Logf:    func(string, ...any) {},
+		})
+		for _, id := range []string{todoMixed, todoDismissed} {
+			out, err := runToolJSON(t, reloaded, "conv1", "task_review", map[string]any{
+				"todo_id": id,
+				"verdict": "accepted",
+				"outcome": "done",
+				"note":    "Attempt accept",
+				"checks":  []map[string]any{{"criterion": "Audit summary reported", "met": true, "evidence": cleanReport}},
+			})
+			if err == nil || !strings.Contains(err.Error(), "findings_required") {
+				t.Fatalf("todo %s: expected fail-closed findings_required, got err=%v out=%s", id, err, out)
+			}
+		}
+	})
+
+	t.Run("outcome_cannot_exempts_unreported_readonly_task_but_preserves_reported_findings", func(t *testing.T) {
+		s, hub, store := newNoReportChannelEnv(t,
+			[]proto.Launcher{{Name: "claude", Agent: "claude", Source: "zshrc"}},
+			"/usr/local/bin/personad",
+			"",
+		)
+		// 1. Unreported read-only task: outcome=done fails with findings_required, outcome=cannot succeeds.
+		todoBlocked, sidBlocked := dispatchReadonlyTask(t, s, hub, "Blocked readonly audit", "claude", nil)
+		finishWorkerSession(hub, sidBlocked, "Target environment credentials are unavailable; audit cannot complete.")
+
+		if out, err := runToolJSON(t, s, "conv1", "task_review", map[string]any{
+			"todo_id": todoBlocked,
+			"verdict": "accepted",
+			"outcome": "done",
+			"note":    "Attempt done without findings",
+			"checks":  []map[string]any{{"criterion": "Audit summary reported", "met": true, "evidence": "none"}},
+		}); err == nil || !strings.Contains(err.Error(), "findings_required") {
+			t.Fatalf("outcome=done expected findings_required, got err=%v out=%s", err, out)
+		}
+
+		if out, err := runToolJSON(t, s, "conv1", "task_review", map[string]any{
+			"todo_id": todoBlocked,
+			"verdict": "accepted",
+			"outcome": "cannot",
+			"reason":  "Target environment is inaccessible from this host.",
+			"note":    "Could not complete audit due to missing environment access.",
+		}); err != nil {
+			t.Fatalf("outcome=cannot on unreported read-only task failed: %v (%s)", err, out)
+		}
+		if row, err := store.GetTodo(t.Context(), todoBlocked); err != nil || row.DoneAt == nil {
+			t.Fatalf("expected closed to-do after outcome=cannot, row=%+v err=%v", row, err)
+		}
+
+		// 2. Read-only task with ALREADY REPORTED findings: outcome=cannot MUST still enforce findings review.
+		todoReported, sidReported := dispatchReadonlyTask(t, s, hub, "Blocked audit with finding", "claude", nil)
+		finishWorkerSession(hub, sidReported, "Found an open issue before hitting blocker.")
+		rep := callAgentTool(t, s, "box", sidReported, "report_to_supervisor", json.RawMessage(
+			`{"kind":"done","text":"Partial audit found a critical bug before hitting access wall.","findings":[{"id":"f1","summary":"Auth bypass on admin route","next":"Restrict admin route to authenticated owners","source":"server/admin.go:12"}]}`))
+		if rep.IsError {
+			t.Fatalf("report_to_supervisor failed: %+v", rep)
+		}
+		if out, err := runToolJSON(t, s, "conv1", "task_review", map[string]any{
+			"todo_id": todoReported,
+			"verdict": "accepted",
+			"outcome": "cannot",
+			"reason":  "Remaining endpoints inaccessible.",
+			"note":    "Attempt cannot without disposing reported finding",
+		}); err == nil {
+			t.Fatalf("expected outcome=cannot to remain blocked when reported findings are unreviewed, got out=%s", out)
+		}
+	})
+
+	t.Run("supervisor_findings_supplement_unblocks_runtime_blocked_readonly_worker", func(t *testing.T) {
+		s, hub, store := newNoReportChannelEnv(t,
+			[]proto.Launcher{{Name: "codex", Agent: "codex", Source: "zshrc"}},
+			"/usr/local/bin/personad",
+			"",
+		)
+		todoID, sid := dispatchReadonlyTask(t, s, hub, "Codex runtime-blocked sandbox audit", "codex", nil)
+
+		// While the worker is still actively executing, supervisor supplement must be refused.
+		hub.resumeFakeHub.mu.Lock()
+		for i := range hub.resumeFakeHub.sessions["box"] {
+			if hub.resumeFakeHub.sessions["box"][i].SessionID == sid {
+				hub.resumeFakeHub.sessions["box"][i].Status = proto.StatusWorking
+				hub.resumeFakeHub.sessions["box"][i].State = proto.StateWorking
+			}
+		}
+		hub.resumeFakeHub.mu.Unlock()
+		if out, err := runToolJSON(t, s, "conv1", "task_review", map[string]any{
+			"todo_id": todoID,
+			"verdict": "findings",
+			"findings_review": map[string]any{
+				"report_channel_unavailable_reason": "Worker sandbox blocked CLI report channel",
+				"findings":                          []any{},
+			},
+		}); err == nil || !strings.Contains(err.Error(), "still executing") {
+			t.Fatalf("expected supplement refusal while worker is still executing, got err=%v out=%s", err, out)
+		}
+
+		// Once the worker stops/finishes, bare acceptance still fails closed with findings_required
+		// and advertises the supervisor supplement path.
+		finishWorkerSession(hub, sid, cleanReport)
+		if out, err := runToolJSON(t, s, "conv1", "task_review", map[string]any{
+			"todo_id": todoID,
+			"verdict": "accepted",
+			"outcome": "done",
+			"note":    "Attempt bare accept",
+			"checks":  []map[string]any{{"criterion": "Audit summary reported", "met": true, "evidence": cleanReport}},
+		}); err == nil || !strings.Contains(err.Error(), "findings_required") || !strings.Contains(err.Error(), "report_channel_unavailable_reason") {
+			t.Fatalf("expected findings_required with supplement guidance, got err=%v out=%s", err, out)
+		}
+
+		// Explicit supervisor supplement records auditable clean findings v1 (accepting version: 1 per pinned schema) and unblocks acceptance.
+		if out, err := runToolJSON(t, s, "conv1", "task_review", map[string]any{
+			"todo_id": todoID,
+			"verdict": "findings",
+			"findings_review": map[string]any{
+				"version":                           1,
+				"report_channel_unavailable_reason": "Codex read-only sandbox blocked persona_reports CLI at runtime",
+				"findings":                          []any{},
+			},
+		}); err != nil || !strings.Contains(out, "version 1") {
+			t.Fatalf("supervisor clean findings supplement failed: err=%v out=%s", err, out)
+		}
+
+		// Re-supplementing over an existing report must be refused.
+		if out, err := runToolJSON(t, s, "conv1", "task_review", map[string]any{
+			"todo_id": todoID,
+			"verdict": "findings",
+			"findings_review": map[string]any{
+				"report_channel_unavailable_reason": "Duplicate attempt",
+				"findings":                          []any{},
+			},
+		}); err == nil || !strings.Contains(err.Error(), "already has a findings report") {
+			t.Fatalf("expected refusal when overwriting existing findings report, got err=%v out=%s", err, out)
+		}
+
+		// Acceptance now succeeds cleanly.
+		if out, err := runToolJSON(t, s, "conv1", "task_review", map[string]any{
+			"todo_id": todoID,
+			"verdict": "accepted",
+			"outcome": "done",
+			"note":    "Verified clean audit after supervisor findings confirmation.",
+			"checks":  []map[string]any{{"criterion": "Audit summary reported", "met": true, "evidence": cleanReport}},
+		}); err != nil {
+			t.Fatalf("task_review(accepted) after supervisor supplement failed: %v (%s)", err, out)
+		}
+		if row, err := store.GetTodo(t.Context(), todoID); err != nil || row.DoneAt == nil {
+			t.Fatalf("expected closed to-do after supplement acceptance, row=%+v err=%v", row, err)
+		}
+	})
+
+	t.Run("supervisor_nonempty_findings_supplement_still_enforces_disposition_gate", func(t *testing.T) {
+		s, hub, _ := newNoReportChannelEnv(t,
+			[]proto.Launcher{{Name: "codex", Agent: "codex", Source: "zshrc"}},
+			"/usr/local/bin/personad",
+			"",
+		)
+		todoID, sid := dispatchReadonlyTask(t, s, hub, "Codex runtime-blocked audit with finding", "codex", nil)
+		finishWorkerSession(hub, sid, "Found 1 issue: missing timeout on HTTP client.")
+
+		if out, err := runToolJSON(t, s, "conv1", "task_review", map[string]any{
+			"todo_id": todoID,
+			"verdict": "findings",
+			"findings_review": map[string]any{
+				"report_channel_unavailable_reason": "Worker sandbox blocked CLI report channel",
+				"findings": []map[string]any{{
+					"id":      "f1",
+					"summary": "Missing timeout on outbound HTTP client",
+					"next":    "Add a 30s timeout to the outbound HTTP client",
+					"source":  "server/client.go:42",
+				}},
+			},
+		}); err != nil || !strings.Contains(out, "Recorded 1 supervisor-verified finding") {
+			t.Fatalf("supervisor non-empty findings supplement failed: err=%v out=%s", err, out)
+		}
+
+		// Acceptance MUST stay blocked until the recorded finding is explicitly reviewed and disposed.
+		if out, err := runToolJSON(t, s, "conv1", "task_review", map[string]any{
+			"todo_id": todoID,
+			"verdict": "accepted",
+			"outcome": "done",
+			"note":    "Attempt accept before disposing supplemented finding",
+			"checks":  []map[string]any{{"criterion": "Audit summary reported", "met": true, "evidence": "Found 1 issue"}},
+		}); err == nil {
+			t.Fatalf("expected acceptance to stay blocked until supplemented finding is disposed, got out=%s", out)
+		}
 	})
 }

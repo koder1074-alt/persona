@@ -62,7 +62,7 @@ func (s *Service) snapshotOpenTodos(ctx context.Context, web string) ([]prompts.
 	})
 	out := make([]prompts.SnapshotOpenTodo, 0, len(list))
 	for _, t := range list {
-		out = append(out, livesnapshot.SnapshotOpenTodoRow(t.ID, t.Title, todoLink(web, t.ID), todoOwner(t), t.DoneAt != nil))
+		out = append(out, livesnapshot.SnapshotOpenTodoRow(t.ID, t.Title, todoLink(web, t.ID), todoOwner(t), t.failedStart() && !t.hasPriorAgentRound()))
 	}
 	return out, len(out)
 }
@@ -428,7 +428,7 @@ func reported(task *prompts.SnapshotTask, p *TaskProgress, lead proto.Session, l
 }
 
 func taskState(t Todo, agents []proto.Session) string {
-	return livesnapshot.TaskStatus(t.failedStart(), t.DoneAt != nil, t.Cancelled(), t.Supervision.state(t), reviewTimedOut, agents, time.Now())
+	return livesnapshot.TaskStatus(t.failedStart() && !t.hasPriorAgentRound(), t.closedForGood(), t.Cancelled(), t.Supervision.state(t), reviewTimedOut, agents, time.Now())
 }
 
 // snapshotDoneRule reuses the clients' triage decision table for owner decisions and the two open-at-rest Done

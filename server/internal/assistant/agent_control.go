@@ -926,7 +926,7 @@ func (s *Service) openTodoOfAgent(mid, sid string) (Todo, bool) {
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
 	t := s.todos.todos[s.todos.activeBySession[[2]string{mid, sid}]]
-	if t == nil || t.DoneAt != nil {
+	if t == nil || t.DoneAt != nil && !t.followUpStartFailed() {
 		return Todo{}, false
 	}
 	return copyTodoLocked(t), true
