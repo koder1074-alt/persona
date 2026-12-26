@@ -596,9 +596,7 @@ func TestCodexFailedStopFollowsExactKeeperProcess(t *testing.T) {
 }
 
 func TestAdoptedTasksPersistAfterStateReload(t *testing.T) {
-	previousWait := hooks.ReplayRetryAfter
-	hooks.ReplayRetryAfter = []time.Duration{time.Millisecond}
-	t.Cleanup(func() { hooks.ReplayRetryAfter = previousWait })
+	t.Cleanup(hooks.OverrideReplayRetryAfterForTest(time.Millisecond))
 	for _, name := range []string{"observed list replaces hub ledger", "failed list preserves hub ledger", "Claude list replaces hub ledger", "silent Claude preserves hub ledger"} {
 		t.Run(name, func(t *testing.T) {
 			old, next := codexTestNode(t), codexTestNode(t)
