@@ -1222,3 +1222,44 @@ func TestHandleCloseSettlesActiveTurnAndForgetsAliasedThread(t *testing.T) {
 		t.Fatal("handleClose did not resolve and forget aliased thread when sessionState was absent")
 	}
 }
+
+// The app-server accepts an interrupt that names no turn, and a session the plugin does not track may run in another
+// terminal. Neither shows that a turn ended, so the answer must leave settled out.
+func TestHandleInterruptWithoutKnownTurnClaimsNoSettlement(t *testing.T) {
+	home := t.TempDir()
+	d, err := New(Config{
+		Home: home,
+		NewAppServer: func(ctx context.Context, events appserver.EventHandler, approval appserver.ApprovalHandler) (*apprun.Server, error) {
+			return startTestFakeApp(t, ctx, home, events, approval)
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	const external = "34343434-3434-4343-8343-343434343434"
+	writeHandlerRollout(t, home, external, []string{metaLine(external), msgLine("user", "started in another terminal")}, time.Time{})
+	sessions, err := d.store.Scan()
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	d.tailDisk(ctx, sessions)
+	if st := d.resolveState(external); st == nil || st.turnID != "" {
+		t.Fatalf("discovered session state = %+v, want one without a turn", st)
+	}
+
+	for name, sid := range map[string]string{"no turn id": external, "no state": "untracked-session"} {
+		t.Run(name, func(t *testing.T) {
+			res, err := d.handleInterrupt(ctx, runtimesdk.MethodSessionInterrupt, mustJSON(map[string]any{"session_id": sid}))
+			if err != nil {
+				t.Fatalf("handleInterrupt: %v", err)
+			}
+			if got := string(mustJSON(res)); got != `{"ok":true}` {
+				t.Fatalf("answer = %s, want ok alone", got)
+			}
+		})
+	}
+}

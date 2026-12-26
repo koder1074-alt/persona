@@ -377,8 +377,8 @@ func (d *Driver) handleInterrupt(ctx context.Context, _ string, raw json.RawMess
 	}
 	st := d.resolveState(p.SessionID)
 	if st == nil {
-		// No tracked turn: nothing running, settled immediately.
-		return map[string]any{"ok": true, "settled": true}, nil
+		// Untracked here, but another terminal may be running it: claim nothing about the turn.
+		return map[string]any{"ok": true}, nil
 	}
 	d.mu.Lock()
 	threadID, turnID := st.AppThread, st.turnID
@@ -393,6 +393,10 @@ func (d *Driver) handleInterrupt(ctx context.Context, _ string, raw json.RawMess
 	}
 	if err := app.Client().InterruptTurn(ctx, threadID, turnID); err != nil {
 		return nil, runtimesdk.NewRPCError(runtimesdk.ErrCodeInternal, err.Error(), nil)
+	}
+	if turnID == "" {
+		// Without a turn id there is no turn/completed to wait for: asked to stop, not confirmed.
+		return map[string]any{"ok": true}, nil
 	}
 
 	// Do not claim settled until the corresponding turn/completed arrives.
