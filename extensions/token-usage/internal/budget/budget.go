@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/token-usage/internal/store"
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 const (
@@ -504,24 +505,7 @@ func (f *File) saveLocked(st *State) error {
 	if err := os.MkdirAll(f.dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(f.dir, fileName+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(out); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, f.path())
+	return pluginkit.WriteFileAtomic(f.path(), out, 0o600)
 }
 
 func (f *File) path() string { return filepath.Join(f.dir, fileName) }

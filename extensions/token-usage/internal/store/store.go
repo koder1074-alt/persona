@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 const (
@@ -345,33 +347,11 @@ func (s *Store) read() (raw []byte, ok bool, err error) {
 
 // writeAtomic writes data to a temporary file beside path, syncs it and renames it over path. The file is created
 // with mode 0600.
-func writeAtomic(path string, data []byte) (err error) {
-	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+func writeAtomic(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-	if _, err = tmp.Write(data); err != nil {
-		return err
-	}
-	if err = tmp.Sync(); err != nil {
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	if err = os.Rename(tmp.Name(), path); err != nil {
-		return err
-	}
-	return nil
+	return pluginkit.WriteFileAtomic(path, data, 0o600)
 }
 
 // LockDir serializes usage and budget writers across processes. The lock file stays in place
