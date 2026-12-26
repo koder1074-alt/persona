@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { markdownProseText, markdownCodeSelection, ConversationMarkdownCache, chatImagePath, markdownLinkProvider, markdownImagePaths, markdownMediaRuns, chatFilePath, markdownFilePath, structuredBubble, markdownInlineText, markdownTableWidths, markdownVisibleText, parseMarkdown, resolveReplyMarkdownLinks, agentReplyBodySize, markdownProseRuns, recapGlyphSize } from '../entry/src/main/ets/core/Markdown.ts';
-import { chatCodeRuns } from '../entry/src/main/ets/core/ChatCode.ts';
+import { chatCodeLanguageLabel, chatCodeRuns } from '../entry/src/main/ets/core/ChatCode.ts';
 import { readFileSync } from 'node:fs';
 
 test('Agent reply prose follows the reading metric at each Dynamic Type category and between categories', () => {
@@ -153,6 +153,24 @@ test('native fence styling preserves every character and keeps comment markers i
   const js = chatCodeRuns('const url = "https://site/#item"; // end', 'ts');
   assert.equal(js.find(r => r.ink === 'string').text, '"https://site/#item"');
   assert.equal(js.find(r => r.ink === 'comment').text, '// end');
+
+  // Fence info-string metadata/whitespace and svg label parity with chatCodeRuns.
+  assert.equal(chatCodeLanguageLabel(' ts title="app.ts" '), 'TypeScript');
+  assert.equal(chatCodeLanguageLabel('python linenos'), 'Python');
+  assert.equal(chatCodeLanguageLabel('svg'), 'SVG');
+  assert.equal(chatCodeLanguageLabel('  custom-lang opt=1  '), 'custom-lang');
+  assert.equal(chatCodeLanguageLabel('   '), '');
+
+  // Unified diff file headers (--- / +++ ) are keyword headers while +++x / ---x code lines stay added/removed.
+  const diffRuns = chatCodeRuns('--- a/app.ts\n+++ b/app.ts\n@@ -1 +1 @@\n---count\n+++count\n', 'diff');
+  assert.deepEqual(
+    diffRuns.map(r => [r.ink, r.text]),
+    [
+      ['keyword', '--- a/app.ts\n+++ b/app.ts\n@@ -1 +1 @@\n'],
+      ['removed', '---count\n'],
+      ['added', '+++count\n'],
+    ],
+  );
 });
 
 test('all table rows keep the header columns, inline literals, explicit breaks and alignment', () => {
