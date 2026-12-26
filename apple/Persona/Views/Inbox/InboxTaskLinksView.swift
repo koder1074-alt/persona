@@ -703,7 +703,7 @@ private struct InboxLinkedWorkDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     #if os(iOS)
-    @State private var session = TasksKernelSession()
+    @State private var session = TasksKernelSession(keeps: false)
     @State private var activating = true
     #endif
 

@@ -65,7 +65,10 @@ final class TasksKernelSession {
     @ObservationIgnored private var unconfirmed: (any Error)? = nil
     /// The side on screen, whose list is read first.
     @ObservationIgnored private var side = TasksKernelSurface.core
-    @ObservationIgnored let kept: PersonalTodosKept
+    /// Nil for a page that keeps no copy of its own.
+    @ObservationIgnored let kept: PersonalTodosKept?
+    /// This session's page there (`PersonalTodosKept.open`).
+    @ObservationIgnored private var visit: Int? = nil
     @ObservationIgnored private var transport: TaskTransport? = nil
     @ObservationIgnored private var coreClient: CoreTasksClient? = nil
     @ObservationIgnored private var personalClient: PersonalTodosClient? = nil
@@ -77,8 +80,8 @@ final class TasksKernelSession {
     /// The longest a page waits for the phone's own copy before it says that the assistant cannot be asked.
     @ObservationIgnored private let waitsForDisk: Duration
 
-    init(kept: PersonalTodosKept? = nil, waitsForDisk: Duration = .milliseconds(500)) {
-        self.kept = kept ?? .shared
+    init(kept: PersonalTodosKept? = nil, keeps: Bool = true, waitsForDisk: Duration = .milliseconds(500)) {
+        self.kept = keeps ? kept ?? .shared : nil
         self.waitsForDisk = waitsForDisk
     }
 
@@ -100,7 +103,7 @@ final class TasksKernelSession {
     /// cannot be asked: the list comes then all the same, and says why it is not newer.
     private func keptStore(for scope: TasksKernelScopeKey) -> PersonalTodosStore? {
         if let opened, opened.scope == scope { return opened.store }
-        guard let page = kept.page(for: scope) else { return nil }
+        guard let page = kept?.page(for: scope) else { return nil }
         let store = PersonalTodosStore(manager: page.manager, kept: page.page, readAt: page.readAt)
         if scopeKey == scope, discoveryLoaded, let unconfirmed { store.disconnect(unconfirmed) }
         store.onAsk = { [weak self] in await self?.askAgain(for: scope) }
@@ -147,7 +150,7 @@ final class TasksKernelSession {
             discovery = nil
             resolvedManager = nil
             self.scopeKey = scopeKey
-            kept.opened(scopeKey)
+            visit = kept?.open(scopeKey)
             activeScope = scopeKey.scope
             discoveryLoaded = false
             state = .capabilityUnknown
@@ -214,7 +217,7 @@ final class TasksKernelSession {
 
         // Nothing to show but why it cannot be asked: the copy may still be on its way from the disk.
         if nextPersonalAccess != .available, nextPersonalAccess != .unavailable, personalStore == nil, keptStore(for: scopeKey) == nil {
-            await kept.warmed(within: waitsForDisk)
+            await kept?.warmed(within: waitsForDisk)
             guard current() else { return }
         }
 
@@ -229,19 +232,20 @@ final class TasksKernelSession {
         unconfirmed = rosterError ?? NotConfirmed(offline: nextPersonalAccess == .offline)
         discoveryLoaded = true
 
+        // Whose list it is, once that is known: another assistant's goes, also while this one is away.
+        let ticket = effectiveManager.flatMap { manager in
+            if personalStore?.manager != manager { personalStore = nil }
+            return visit.flatMap { kept?.confirm(manager, for: $0) }
+        }
+
         // Personal To-dos store lifecycle (isolated from Core Tasks).
         if nextPersonalAccess == .available, let manager = effectiveManager {
-            kept.isOn(scopeKey)
-            if personalStore?.manager != manager {
-                personalStore?.onRead = nil // another assistant's by now: its answer is not kept as this one's
-                personalStore = nil
-            }
             if personalClient == nil || personalStore == nil {
                 let client = PersonalTodosClient(transport: transport, manager: manager)
                 personalClient = client
                 let store = personalStore ?? PersonalTodosStore(client: client)
                 store.onAsk = { [weak self] in await self?.askAgain(for: scopeKey) }
-                store.onRead = { [kept] in kept.keep($0, manager: manager, for: scopeKey) }
+                store.onRead = { [kept] in if let ticket { kept?.keep($0, with: ticket) } }
                 store.connect(client)
                 personalStore = store
             }
@@ -250,8 +254,7 @@ final class TasksKernelSession {
             personalCalendar = .idle
             if nextPersonalAccess == .unavailable || personalStore?.list.value == nil {
                 // Off, or nothing to show.
-                if nextPersonalAccess == .unavailable { kept.forget(scopeKey) }
-                personalStore?.onRead = nil // an answer still out is not kept, also when the module is on again by then
+                if nextPersonalAccess == .unavailable, let visit { kept?.isOff(for: visit) }
                 personalStore = nil
             } else {
                 // Not confirmed (the assistant is away, the roster could not be read): the list stays, and says so.

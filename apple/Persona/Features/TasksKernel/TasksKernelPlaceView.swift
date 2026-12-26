@@ -90,7 +90,7 @@ struct TasksKernelPlacePage: View {
         .onChange(of: requested.surface) { _, side in Task { await session.shows(side) } } // also while neither can be drawn
         .onTabVisibility(
             appear: {
-                session.kept.warm()
+                session.kept?.warm()
                 if visited, !session.discoveryLoaded { visitToken &+= 1 } // the first visit's task starts by itself
                 visited = true
             },
@@ -185,6 +185,7 @@ struct TasksKernelPlacePage: View {
                 PersonalTodoDetailView(itemID: route.itemID, store: personalStore, session: session, mayWrite: { [scope = snapshot?.scopeKey] in
                     scope.map { session.canWritePersonal(in: $0) } ?? false
                 })
+                .id(ObjectIdentifier(personalStore)) // another store has to read it again: the server's other address, another account
             }
         }
         // Push any requested to-do detail once discovery settles and its owning surface is ready.
