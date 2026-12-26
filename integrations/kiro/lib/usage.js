@@ -28,33 +28,59 @@ function fitLabel(name, suffix) {
   return clipped ? `${clipped} ${suffix}` : undefined
 }
 
-// A date-only value ("2027-01-01") names midnight UTC.
+function formatCredits(value) {
+  return Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(12)))
+}
+
+// A date-only value ("2027-01-01") names midnight UTC; full RFC 3339 timestamps preserve their instant.
 function resetDay(value) {
   if (typeof value !== 'string') return undefined
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim())
+  const trimmed = value.trim()
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:[Zz]|([+-])(\d{2}):(\d{2})))?$/.exec(trimmed)
   if (!match) return undefined
   const year = Number(match[1])
   const month = Number(match[2])
   const day = Number(match[3])
-  const ms = Date.UTC(year, month - 1, day)
-  const parsed = new Date(ms)
+  const dayMs = Date.UTC(year, month - 1, day)
+  const parsed = new Date(dayMs)
   // Reject dates that Date.UTC normalized into another day or month.
   if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
     return undefined
   }
-  return ms
+  if (match[4] === undefined) return dayMs
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6])
+  if (hour > 23 || minute > 59 || second > 59) return undefined
+  if (match[7] !== undefined && (Number(match[8]) > 23 || Number(match[9]) > 59)) return undefined
+  const ms = Date.parse(trimmed.toUpperCase())
+  return Number.isFinite(ms) ? ms : undefined
 }
 
 function monthly(entry, cycleReset) {
   if (!entry || entry.hasLimit !== true || !finite(entry.limit) || entry.limit <= 0) return undefined
-  const label = fitLabel('Monthly', String(entry.limit))
+  const label = fitLabel('Monthly', formatCredits(entry.limit))
   const resetAt = resetDay(cycleReset)
   if (!label || resetAt === undefined) return undefined
   let used = entry.percentage
-  if (!finite(used)) used = finite(entry.used) ? (entry.used / entry.limit) * 100 : NaN
+  if (!finite(used)) {
+    used = finite(entry.used)
+      ? (entry.used <= 0 ? 0 : entry.used >= entry.limit ? 100 : (entry.used / entry.limit) * 100)
+      : NaN
+  }
   if (!finite(used)) return undefined
   const reset = new Date(resetAt)
-  const previous = Date.UTC(reset.getUTCFullYear(), reset.getUTCMonth() - 1, reset.getUTCDate())
+  if (reset.getUTCFullYear() < 100) return undefined
+  const prevLastDay = new Date(Date.UTC(reset.getUTCFullYear(), reset.getUTCMonth(), 0)).getUTCDate()
+  const previous = Date.UTC(
+    reset.getUTCFullYear(),
+    reset.getUTCMonth() - 1,
+    Math.min(reset.getUTCDate(), prevLastDay),
+    reset.getUTCHours(),
+    reset.getUTCMinutes(),
+    reset.getUTCSeconds(),
+    reset.getUTCMilliseconds(),
+  )
   const minutes = Math.round((resetAt - previous) / 60_000)
   if (!Number.isSafeInteger(minutes) || minutes <= 0) return undefined
   return { label, window_minutes: minutes, used_percent: clamp(used), resets_at: reset.toISOString() }
@@ -82,8 +108,11 @@ function allowances(data, now) {
       const used = Math.min(entry.total, Math.max(0, entry.used))
       const group = groups.get(days)
       if (group) {
-        group.used += used
-        group.total += entry.total
+        const nextTotal = group.total + entry.total
+        const nextUsed = group.used + used
+        if (!finite(nextTotal) || !finite(nextUsed)) continue
+        group.used = nextUsed
+        group.total = nextTotal
         group.count++
       } else {
         groups.set(days, { name: entry.name.trim(), minutes, reset, used, total: entry.total, count: 1 })
@@ -92,11 +121,13 @@ function allowances(data, now) {
   }
   const windows = []
   for (const group of groups.values()) {
-    const label = fitLabel(group.count > 1 ? 'Bonus' : group.name, String(group.total))
+    const label = fitLabel(group.count > 1 ? 'Bonus' : group.name, formatCredits(group.total))
     if (!label) continue
+    const usedPercent = group.used >= group.total ? 100 : (group.used / group.total) * 100
+    if (!finite(usedPercent)) continue
     windows.push({
       label, window_minutes: group.minutes,
-      used_percent: clamp((group.used / group.total) * 100), resets_at: group.reset.toISOString(),
+      used_percent: clamp(usedPercent), resets_at: group.reset.toISOString(),
     })
   }
   return windows
