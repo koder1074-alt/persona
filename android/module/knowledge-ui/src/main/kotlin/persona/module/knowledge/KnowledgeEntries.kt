@@ -244,6 +244,10 @@ private fun KnowledgeListHost(
                 larkModel.markGrantOpened()
                 currentOpenLink(url)
             },
+            onOpenManualConsole = { url -> currentOpenLink(url) },
+            onContinueManualGrant = {
+                larkModel.continueManualGrant { url -> currentOpenLink(url) }
+            },
             onSubmitJoin = larkModel::submitJoin,
             onRetryJoin = larkModel::retryJoin,
             onCancelWaiting = larkModel::cancelWaiting,
@@ -275,6 +279,10 @@ private fun KnowledgeListHost(
             onLoadMore = meetingsModel::loadMore,
             onAllowGrant = { provider -> meetingsModel.requestGrant(provider) { url -> currentOpenLink(url) } },
             onOpenGrantLink = { provider -> meetingsModel.openGrantLink(provider) { url -> currentOpenLink(url) } },
+            onOpenManualConsole = { url -> currentOpenLink(url) },
+            onContinueManualGrant = { provider ->
+                meetingsModel.continueManualGrant(provider) { url -> currentOpenLink(url) }
+            },
             onJoinEvent = meetingsModel::joinEvent,
             onBookEvent = meetingsModel::bookEvent,
             onPasteInput = meetingsModel::updatePasteInput,

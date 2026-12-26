@@ -97,6 +97,8 @@ internal data class MeetingsUiState(
     val actionError: String? = null,
     /** Providers whose calendar-grant start failed; the row shows a retry. */
     val grantErrors: Set<String> = emptySet(),
+    /** Provider -> manual callback guidance for a 503 grant refusal (#39762), kept until ready/pending/expiry. */
+    val manualGrants: Map<String, ManualCalendarGrant> = emptyMap(),
 ) {
     val hasActiveJoin: Boolean
         get() = join != null && join.phase != MeetingsJoinPhase.Failed

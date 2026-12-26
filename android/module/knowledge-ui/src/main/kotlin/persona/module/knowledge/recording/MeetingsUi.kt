@@ -42,6 +42,8 @@ internal data class MeetingsCallbacks(
     val onLoadMore: () -> Unit = {},
     val onAllowGrant: (MeetingProviderID) -> Unit = {},
     val onOpenGrantLink: (MeetingProviderID) -> Unit = {},
+    val onOpenManualConsole: (String) -> Unit = {},
+    val onContinueManualGrant: (MeetingProviderID) -> Unit = {},
     val onJoinEvent: (MeetingOccurrence) -> Unit = {},
     val onBookEvent: (MeetingOccurrence, MeetingBookingRepeat) -> Unit = { _, _ -> },
     val onPasteInput: (String) -> Unit = {},

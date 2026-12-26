@@ -200,6 +200,8 @@ internal class MeetingsViewModel(
     private fun applyUpcoming(response: MeetingsUpcoming) {
         val providers = response.providers.mapNotNull(::normalizeProvider)
         val events = response.events.filter(::usableEvent)
+        val providerIds = providers.mapTo(HashSet()) { it.provider.raw }
+        val now = nowMillis()
         _state.update {
             it.copy(
                 upcoming = MeetingsUpcomingState.Ready(
@@ -209,8 +211,32 @@ internal class MeetingsViewModel(
                     pages = 1,
                     more = false,
                 ),
-                grantErrors = it.grantErrors - providers.map { p -> p.provider.raw }.toSet(),
+                grantErrors = it.grantErrors - providerIds,
+                manualGrants = pruneManualGrants(
+                    it.manualGrants,
+                    providers.associateBy { p -> p.provider.raw },
+                    now,
+                ),
             )
+        }
+    }
+
+    /**
+     * Keeps manual guidance only while the provider is still asking for a grant and no grant link has actually been
+     * opened; Ready, a pending normal grant, a vanished provider or an expired link drops it (Issue #39762 P1).
+     */
+    private fun pruneManualGrants(
+        grants: Map<String, ManualCalendarGrant>,
+        providersById: Map<String, MeetingProviderStatus>,
+        now: Long,
+    ): Map<String, ManualCalendarGrant> {
+        if (grants.isEmpty()) return grants
+        return grants.filter { (providerRaw, grant) ->
+            val status = providersById[providerRaw]
+            status != null &&
+                status.calendar == MeetingCalendarAccess.NeedsGrant &&
+                status.grantPending != true &&
+                !grant.isExpired(now)
         }
     }
 
@@ -317,9 +343,11 @@ internal class MeetingsViewModel(
                 if (!scopeCurrent(scope, scopeGen)) return@launch
                 val link = safeExternalWebUrl(answer.link)
                 if (link == null) {
+                    clearManualAuthorize(provider)
                     _state.update { it.copy(grantErrors = it.grantErrors + provider.raw) }
                     return@launch
                 }
+                _state.update { it.copy(manualGrants = it.manualGrants - provider.raw) }
                 patchProvider(provider) { it.copy(grantPending = true, grantLink = link) }
                 onOpenLink(link)
                 startGrantPolling(provider)
@@ -330,11 +358,44 @@ internal class MeetingsViewModel(
                 val parsed = parseMeetingsError(error)
                 when {
                     parsed?.code?.hidesMeetingsEntry() == true -> hideEntry()
-                    parsed?.code == MeetingsErrorCode.CalendarGrantUnavailable ->
-                        patchProvider(provider) {
-                            it.copy(calendar = MeetingCalendarAccess.Unavailable, grantPending = false, grantLink = null)
+                    parsed?.code == MeetingsErrorCode.CalendarGrantUnavailable -> {
+                        val manual = parsed?.let { manualCalendarGrant(it, nowMillis()) }
+                        if (manual != null) {
+                            _state.update { current ->
+                                val ready = current.upcoming as? MeetingsUpcomingState.Ready
+                                current.copy(
+                                    upcoming = ready?.copy(
+                                        providers = ready.providers.map { status ->
+                                            if (status.provider == provider) {
+                                                status.copy(
+                                                    calendar = MeetingCalendarAccess.NeedsGrant,
+                                                    grantPending = false,
+                                                    grantLink = null,
+                                                )
+                                            } else status
+                                        },
+                                    ) ?: current.upcoming,
+                                    manualGrants = current.manualGrants + (provider.raw to manual),
+                                    grantErrors = current.grantErrors - provider.raw,
+                                )
+                            }
+                        } else {
+                            patchProvider(provider) {
+                                it.copy(
+                                    calendar = MeetingCalendarAccess.Unavailable,
+                                    grantPending = false,
+                                    grantLink = null,
+                                )
+                            }
+                            _state.update { current ->
+                                current.copy(manualGrants = current.manualGrants - provider.raw)
+                            }
                         }
-                    else -> _state.update { it.copy(grantErrors = it.grantErrors + provider.raw) }
+                    }
+                    else -> {
+                        clearManualAuthorize(provider)
+                        _state.update { it.copy(grantErrors = it.grantErrors + provider.raw) }
+                    }
                 }
             } finally {
                 _state.update { it.copy(busy = it.busy - key) }
@@ -348,6 +409,32 @@ internal class MeetingsViewModel(
         val link = ready.providers.firstOrNull { it.provider == provider }?.grantLink ?: return
         onOpenLink(link)
         startGrantPolling(provider)
+    }
+
+    /**
+     * Opens the retained one-time `authorize_url` and starts quiet polling. When no usable link is retained (missing,
+     * consumed or expired) the UI routes the primary action to [requestGrant] instead.
+     */
+    fun continueManualGrant(provider: MeetingProviderID, onOpenLink: (String) -> Unit) {
+        val grant = _state.value.manualGrants[provider.raw] ?: return
+        if (grant.isExpired(nowMillis())) {
+            _state.update { current -> current.copy(manualGrants = current.manualGrants - provider.raw) }
+            return
+        }
+        val url = grant.authorizeUrl ?: return
+        onOpenLink(url)
+        startGrantPolling(provider)
+    }
+
+    /** Drops the retained one-time link after a failed exchange so the primary action re-requests a fresh one (P2). */
+    private fun clearManualAuthorize(provider: MeetingProviderID) {
+        _state.update { current ->
+            val grant = current.manualGrants[provider.raw] ?: return@update current
+            current.copy(
+                manualGrants = current.manualGrants +
+                    (provider.raw to grant.copy(authorizeUrl = null)),
+            )
+        }
     }
 
     private fun startGrantPolling(provider: MeetingProviderID) {

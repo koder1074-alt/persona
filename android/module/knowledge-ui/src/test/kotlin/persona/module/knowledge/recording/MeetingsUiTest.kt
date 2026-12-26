@@ -190,6 +190,79 @@ class MeetingsUiTest {
         assertEquals("feishu", granted)
     }
 
+    private fun manualGrantState(grant: ManualCalendarGrant): MeetingsUiState {
+        val provider = MeetingProviderStatus(MeetingProviderID("feishu"), MeetingCalendarAccess.NeedsGrant)
+        return upcomingState(providers = listOf(provider), events = emptyList())
+            .copy(manualGrants = mapOf("feishu" to grant))
+    }
+
+    private fun manualGrant(
+        redirect: String? = "https://hub.example/lark-oauth",
+        console: String? = "https://console.example",
+        authorize: String? = "https://auth.example?state=one-time",
+    ) = ManualCalendarGrant(
+        redirectUri = redirect,
+        consoleUrl = console,
+        authorizeUrl = authorize,
+        expiresAtMillis = 1_000_000_000_000L,
+    )
+
+    @Test
+    @Config(sdk = [35], qualifiers = "en-w360dp-h780dp-xhdpi")
+    fun manualGrantCardShowsVerbatimCallbackCopyConsoleAndContinue() {
+        val openedConsole = mutableListOf<String>()
+        var continued: String? = null
+        val callbacks = MeetingsCallbacks(
+            onOpenManualConsole = { openedConsole += it },
+            onContinueManualGrant = { continued = it.raw },
+        )
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                MeetingsProviderRow(
+                    status = MeetingProviderStatus(
+                        MeetingProviderID("feishu"),
+                        MeetingCalendarAccess.NeedsGrant,
+                    ),
+                    state = manualGrantState(manualGrant()),
+                    callbacks = callbacks,
+                )
+            }
+        }
+        rule.onNodeWithTag("meetings-grant-manual-feishu-redirect")
+            .assertIsDisplayed()
+        rule.onNodeWithText("https://hub.example/lark-oauth").assertIsDisplayed()
+        rule.onNodeWithTag("meetings-grant-manual-feishu-copy").assertIsDisplayed()
+        rule.onNodeWithTag("meetings-grant-manual-feishu-console")
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals(listOf("https://console.example"), openedConsole)
+        rule.onNodeWithTag("meetings-grant-manual-feishu-continue")
+            .assertIsDisplayed()
+            .performClick()
+        assertEquals("feishu", continued)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "en-w360dp-h780dp-xhdpi")
+    fun manualGrantWithoutRedirectHidesAddressAndUsesGenericWording() {
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                MeetingsProviderRow(
+                    status = MeetingProviderStatus(
+                        MeetingProviderID("feishu"),
+                        MeetingCalendarAccess.NeedsGrant,
+                    ),
+                    state = manualGrantState(manualGrant(redirect = null)),
+                    callbacks = MeetingsCallbacks(),
+                )
+            }
+        }
+        rule.onNodeWithTag("meetings-grant-manual-feishu-redirect").assertDoesNotExist()
+        rule.onNodeWithTag("meetings-grant-manual-feishu-copy").assertDoesNotExist()
+        rule.onNodeWithText("developer console to finish", substring = true).assertIsDisplayed()
+        rule.onNodeWithTag("meetings-grant-manual-feishu-continue").assertIsDisplayed()
+    }
+
     @Test
     @Config(sdk = [35], qualifiers = "en-w360dp-h780dp-xhdpi")
     fun failedPasscodeCardOffersFieldAndRetryOnlyWhenHubSaysPasscode() {

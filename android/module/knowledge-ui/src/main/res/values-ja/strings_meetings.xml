@@ -40,6 +40,16 @@
     <string name="knowledge_ui_meetings_grant_open_again">もう一度開く</string>
     <string name="knowledge_ui_meetings_grant_pending_title">%1$s での許可を待っています</string>
     <string name="knowledge_ui_meetings_grant_failed">認可ページを開けませんでした。もう一度お試しください。</string>
+    <string name="knowledge_ui_grant_manual_title">先に %1$s アプリ設定にコールバック URL を追加してください</string>
+    <string name="knowledge_ui_grant_manual_title_generic">%1$s の認可設定を完了してください</string>
+    <string name="knowledge_ui_grant_manual_detail">Persona は戻り先アドレスを自動追加できません。%1$s アプリ設定のリダイレクト URL に下のアドレスを追加してから続けてください。</string>
+    <string name="knowledge_ui_grant_manual_detail_generic">Persona は戻り先アドレスを自動追加できません。%1$s の開発者コンソールを開いて認可設定を完了してください。</string>
+    <string name="knowledge_ui_grant_manual_copy">コールバック URL をコピー</string>
+    <string name="knowledge_ui_grant_manual_copied">コピーしました</string>
+    <string name="knowledge_ui_grant_manual_console">開発者コンソールを開く</string>
+    <string name="knowledge_ui_grant_manual_continue">追加済み・%1$s を開く</string>
+    <string name="knowledge_ui_grant_manual_get_link">新しいリンクを取得</string>
+    <string name="knowledge_ui_grant_manual_failed">認可を完了できませんでした。もう一度お試しください。</string>
     <string name="knowledge_ui_meetings_calendar_unavailable">Persona は %1$s のカレンダーを読めません。代わりに下に会議のリンクを貼り付けてください。</string>
     <string name="knowledge_ui_meetings_paste_label">リンクで参加・予約</string>
     <string name="knowledge_ui_meetings_paste_placeholder">会議のリンクまたは番号</string>

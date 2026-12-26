@@ -135,8 +135,26 @@ internal fun MeetingsProviderRow(
             modifier = Modifier.testTag("meetings-calendar-unavailable-${status.provider.raw}"),
         )
         MeetingCalendarAccess.NeedsGrant -> {
-            val grantKey = "grant:${status.provider.raw}"
-            Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+            val manual = state.manualGrants[status.provider.raw]
+            if (manual != null && status.grantPending != true) {
+                ManualCalendarGrantCard(
+                    grant = manual,
+                    providerName = providerName,
+                    busy = state.isBusy("grant:${status.provider.raw}"),
+                    failed = status.provider.raw in state.grantErrors,
+                    onOpenConsole = callbacks.onOpenManualConsole,
+                    onContinue = {
+                        if (manual.hasAuthorize) {
+                            callbacks.onContinueManualGrant(status.provider)
+                        } else {
+                            callbacks.onAllowGrant(status.provider)
+                        }
+                    },
+                    testTagPrefix = "meetings-grant-manual-${status.provider.raw}",
+                )
+            } else {
+                val grantKey = "grant:${status.provider.raw}"
+                Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                 Text(
                     if (status.grantPending == true) {
                         stringResource(R.string.knowledge_ui_meetings_grant_pending_title, providerName)
@@ -177,6 +195,7 @@ internal fun MeetingsProviderRow(
                         style = PersonaTheme.type.micro,
                         color = PersonaTheme.palette.ink3,
                     )
+                }
                 }
             }
         }

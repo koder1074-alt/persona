@@ -40,6 +40,16 @@
     <string name="knowledge_ui_meetings_grant_open_again">再次打开</string>
     <string name="knowledge_ui_meetings_grant_pending_title">等你在%1$s里允许</string>
     <string name="knowledge_ui_meetings_grant_failed">没能打开授权页面，请重试。</string>
+    <string name="knowledge_ui_grant_manual_title">请先在%1$s应用后台添加回调地址</string>
+    <string name="knowledge_ui_grant_manual_title_generic">完成%1$s授权设置</string>
+    <string name="knowledge_ui_grant_manual_detail">Persona 无法自动添加回调地址。请在%1$s应用设置的「重定向 URL」中添加下面的地址，再继续。</string>
+    <string name="knowledge_ui_grant_manual_detail_generic">Persona 无法自动添加回调地址。请打开%1$s开发者后台完成授权设置，再继续。</string>
+    <string name="knowledge_ui_grant_manual_copy">复制回调地址</string>
+    <string name="knowledge_ui_grant_manual_copied">已复制</string>
+    <string name="knowledge_ui_grant_manual_console">打开开发者后台</string>
+    <string name="knowledge_ui_grant_manual_continue">已添加，打开%1$s授权</string>
+    <string name="knowledge_ui_grant_manual_get_link">重新获取链接</string>
+    <string name="knowledge_ui_grant_manual_failed">授权未完成，请重试。</string>
     <string name="knowledge_ui_meetings_calendar_unavailable">Persona 读不到你的%1$s日历，请在下方粘贴会议链接。</string>
     <string name="knowledge_ui_meetings_paste_label">用链接加入或预约</string>
     <string name="knowledge_ui_meetings_paste_placeholder">会议链接或会议号</string>

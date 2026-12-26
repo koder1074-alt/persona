@@ -285,6 +285,218 @@ class MeetingsViewModelTest {
         }
     }
 
+    private fun manualBody(
+        redirect: String? = "https://hub.example/lark-oauth",
+        console: String? = "https://console.example",
+        authorize: String? = "https://auth.example?state=one-time",
+    ): String {
+        val parts = mutableListOf(
+            "\"error\":\"Add the callback URL\"",
+            "\"code\":\"calendar_grant_unavailable\"",
+            "\"manual\":true",
+        )
+        redirect?.let { parts += "\"redirect_uri\":\"$it\"" }
+        console?.let { parts += "\"console_url\":\"$it\"" }
+        authorize?.let { parts += "\"authorize_url\":\"$it\"" }
+        return "{" + parts.joinToString(",") + "}"
+    }
+
+    private fun needsGrantUpcoming(): MeetingsUpcoming = MeetingsUpcoming(
+        providers = listOf(MeetingProviderStatus(MeetingProviderID("feishu"), MeetingCalendarAccess.NeedsGrant)),
+        events = emptyList(),
+        until = Instant.now().plusSeconds(14L * 86400).toString(),
+    )
+
+    @Test fun calendarGrantManualRefusalStoresStructuredGuidance() = runTest(dispatcher) {
+        val repo = FakeMeetingsRepository().apply {
+            upcomingAnswers += needsGrantUpcoming()
+            grantAnswer = {
+                throw MeetingsFakeHubException(
+                    503,
+                    "calendar_grant_unavailable",
+                    manualBody(),
+                )
+            }
+        }
+        val vm = MeetingsViewModel(MeetingsFakeConnection(repo))
+        try {
+            vm.setFeatureEnabled(true); vm.setMeetingsVisible(true); runCurrent()
+            vm.requestGrant(MeetingProviderID("feishu")) { }
+            runCurrent()
+            val grant = vm.state.value.manualGrants["feishu"]
+            assertNotNull(grant)
+            assertEquals("https://hub.example/lark-oauth", grant!!.redirectUri)
+            assertEquals("https://console.example", grant.consoleUrl)
+            assertEquals("https://auth.example?state=one-time", grant.authorizeUrl)
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
+    @Test fun manualGuidanceWithoutRedirectHidesCallbackAddress() = runTest(dispatcher) {
+        val repo = FakeMeetingsRepository().apply {
+            upcomingAnswers += needsGrantUpcoming()
+            grantAnswer = {
+                throw MeetingsFakeHubException(503, "calendar_grant_unavailable", manualBody(redirect = null))
+            }
+        }
+        val vm = MeetingsViewModel(MeetingsFakeConnection(repo))
+        try {
+            vm.setFeatureEnabled(true); vm.setMeetingsVisible(true); runCurrent()
+            vm.requestGrant(MeetingProviderID("feishu")) { }
+            runCurrent()
+            val grant = vm.state.value.manualGrants["feishu"]
+            assertNotNull(grant)
+            assertNull(grant!!.redirectUri)
+            assertFalse(grant.hasCallbackAddress)
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
+    @Test fun oldHubUnavailableWithoutManualStillMarksProviderUnavailable() = runTest(dispatcher) {
+        val repo = FakeMeetingsRepository().apply {
+            upcomingAnswers += needsGrantUpcoming()
+            grantAnswer = {
+                throw MeetingsFakeHubException(
+                    503,
+                    "calendar_grant_unavailable",
+                    """{"error":"not offered","code":"calendar_grant_unavailable"}""",
+                )
+            }
+        }
+        val vm = MeetingsViewModel(MeetingsFakeConnection(repo))
+        try {
+            vm.setFeatureEnabled(true); vm.setMeetingsVisible(true); runCurrent()
+            vm.requestGrant(MeetingProviderID("feishu")) { }
+            runCurrent()
+            assertTrue(vm.state.value.manualGrants.isEmpty())
+            val status = (vm.state.value.upcoming as MeetingsUpcomingState.Ready).providers.single()
+            assertEquals(MeetingCalendarAccess.Unavailable, status.calendar)
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
+    @Test fun quietUpcomingKeepsManualUntilReadyOrGrantPending() = runTest(dispatcher) {
+        val repo = FakeMeetingsRepository().apply {
+            upcomingAnswers += needsGrantUpcoming()
+            grantAnswer = { throw MeetingsFakeHubException(503, "calendar_grant_unavailable", manualBody()) }
+        }
+        val vm = MeetingsViewModel(MeetingsFakeConnection(repo))
+        try {
+            vm.setFeatureEnabled(true); vm.setMeetingsVisible(true); runCurrent()
+            vm.requestGrant(MeetingProviderID("feishu")) { }
+            runCurrent()
+            val original = vm.state.value.manualGrants.getValue("feishu")
+
+            repo.upcomingAnswers += needsGrantUpcoming()
+            vm.loadUpcoming(quiet = true); runCurrent()
+            assertEquals(original.authorizeUrl, vm.state.value.manualGrants["feishu"]?.authorizeUrl)
+
+            // Grant actually opened (grant_pending) -> manual card goes away.
+            repo.upcomingAnswers += MeetingsUpcoming(
+                providers = listOf(
+                    MeetingProviderStatus(
+                        MeetingProviderID("feishu"),
+                        MeetingCalendarAccess.NeedsGrant,
+                        grantPending = true,
+                        grantLink = "https://accounts.example.com/device",
+                    ),
+                ),
+                events = emptyList(),
+                until = Instant.now().plusSeconds(14L * 86400).toString(),
+            )
+            vm.loadUpcoming(quiet = true); runCurrent()
+            assertTrue(vm.state.value.manualGrants.isEmpty())
+
+            // Re-open manual guidance, then Ready completes and clears it.
+            repo.upcomingAnswers += needsGrantUpcoming()
+            vm.loadUpcoming(quiet = true); runCurrent()
+            vm.requestGrant(MeetingProviderID("feishu")) { }
+            runCurrent()
+            assertTrue(vm.state.value.manualGrants.containsKey("feishu"))
+            repo.upcomingAnswers += MeetingsUpcoming(
+                providers = listOf(MeetingProviderStatus(MeetingProviderID("feishu"), MeetingCalendarAccess.Ready)),
+                events = emptyList(),
+                until = Instant.now().plusSeconds(14L * 86400).toString(),
+            )
+            vm.loadUpcoming(quiet = true); runCurrent()
+            assertTrue(vm.state.value.manualGrants.isEmpty())
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
+    @Test fun failedManualRequestClearsAuthorizeUrlAndKeepsCardForNewLink() = runTest(dispatcher) {
+        val repo = FakeMeetingsRepository().apply {
+            upcomingAnswers += needsGrantUpcoming()
+            grantAnswer = {
+                if (grantCalls == 1) {
+                    throw MeetingsFakeHubException(503, "calendar_grant_unavailable", manualBody())
+                }
+                throw IOException("exchange failed")
+            }
+        }
+        val vm = MeetingsViewModel(MeetingsFakeConnection(repo))
+        try {
+            vm.setFeatureEnabled(true); vm.setMeetingsVisible(true); runCurrent()
+            vm.requestGrant(MeetingProviderID("feishu")) { }
+            runCurrent()
+            assertNotNull(vm.state.value.manualGrants["feishu"]?.authorizeUrl)
+
+            vm.requestGrant(MeetingProviderID("feishu")) { }
+            runCurrent()
+            val grant = vm.state.value.manualGrants["feishu"]
+            assertNotNull(grant)
+            assertNull(grant!!.authorizeUrl)
+            assertTrue("feishu" in vm.state.value.grantErrors)
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
+    @Test fun expiredManualGuidanceIsPrunedOnUpcomingRefresh() = runTest(dispatcher) {
+        var now = 1_000L
+        val repo = FakeMeetingsRepository().apply {
+            upcomingAnswers += needsGrantUpcoming()
+            grantAnswer = { throw MeetingsFakeHubException(503, "calendar_grant_unavailable", manualBody()) }
+        }
+        val vm = MeetingsViewModel(MeetingsFakeConnection(repo), nowMillis = { now })
+        try {
+            vm.setFeatureEnabled(true); vm.setMeetingsVisible(true); runCurrent()
+            vm.requestGrant(MeetingProviderID("feishu")) { }
+            runCurrent()
+            assertTrue(vm.state.value.manualGrants.containsKey("feishu"))
+
+            now += MANUAL_GRANT_TTL_MILLIS + 1
+            repo.upcomingAnswers += needsGrantUpcoming()
+            vm.loadUpcoming(quiet = true); runCurrent()
+            assertTrue(vm.state.value.manualGrants.isEmpty())
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
+    @Test fun continueManualGrantOpensAuthorizeAndPolls() = runTest(dispatcher) {
+        val repo = FakeMeetingsRepository().apply {
+            upcomingAnswers += needsGrantUpcoming()
+            grantAnswer = { throw MeetingsFakeHubException(503, "calendar_grant_unavailable", manualBody()) }
+        }
+        val opened = mutableListOf<String>()
+        val vm = MeetingsViewModel(MeetingsFakeConnection(repo))
+        try {
+            vm.setFeatureEnabled(true); vm.setMeetingsVisible(true); runCurrent()
+            vm.requestGrant(MeetingProviderID("feishu")) { }
+            runCurrent()
+            vm.continueManualGrant(MeetingProviderID("feishu")) { opened += it }
+            runCurrent()
+            assertEquals(listOf("https://auth.example?state=one-time"), opened)
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
     @Test fun bookSkipAndCancelSendRepeatAndRefresh() = runTest(dispatcher) {
         val repo = FakeMeetingsRepository().apply {
             bookingsAnswer = MeetingBookings(

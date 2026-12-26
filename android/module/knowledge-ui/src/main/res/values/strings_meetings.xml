@@ -40,6 +40,16 @@
     <string name="knowledge_ui_meetings_grant_open_again">Open again</string>
     <string name="knowledge_ui_meetings_grant_pending_title">Waiting for you to allow it in %1$s</string>
     <string name="knowledge_ui_meetings_grant_failed">Couldn’t open the authorization page. Try again.</string>
+    <string name="knowledge_ui_grant_manual_title">Add the callback address in %1$s first</string>
+    <string name="knowledge_ui_grant_manual_title_generic">Finish %1$s authorization setup</string>
+    <string name="knowledge_ui_grant_manual_detail">Persona can’t add the return address automatically. Add the address below under Redirect URLs in the %1$s app settings, then continue.</string>
+    <string name="knowledge_ui_grant_manual_detail_generic">Persona can’t add the return address automatically. Open the %1$s developer console to finish the authorization setup, then continue.</string>
+    <string name="knowledge_ui_grant_manual_copy">Copy callback address</string>
+    <string name="knowledge_ui_grant_manual_copied">Copied</string>
+    <string name="knowledge_ui_grant_manual_console">Open developer console</string>
+    <string name="knowledge_ui_grant_manual_continue">Added, open %1$s to authorize</string>
+    <string name="knowledge_ui_grant_manual_get_link">Get a new link</string>
+    <string name="knowledge_ui_grant_manual_failed">Couldn’t finish authorization. Try again.</string>
     <string name="knowledge_ui_meetings_calendar_unavailable">Persona can’t read your %1$s calendar. Paste a meeting link below instead.</string>
     <string name="knowledge_ui_meetings_paste_label">Join or book by link</string>
     <string name="knowledge_ui_meetings_paste_placeholder">Meeting link or number</string>
