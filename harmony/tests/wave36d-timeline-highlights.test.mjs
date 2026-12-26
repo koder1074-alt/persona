@@ -418,6 +418,7 @@ test('7. Switch-off invariant, 4-Morph & design-system compliance, and 4-locale 
   const sheetSrc = readText('harmony/entry/src/main/ets/components/ImportantTurnsSheet.ets');
   const labsPageSrc = readText('harmony/entry/src/main/ets/components/LabsSettingsPage.ets');
   const clientModelSrc = readText('harmony/entry/src/main/ets/models/ClientModel.ets');
+  const labsControllerSrc = readText('harmony/entry/src/main/ets/models/ClientAssistantLabsController.ets');
 
   // Switch-off invariant: zero highlights=1 / user_inputs=1 when timelineHighlights !== true, uniform scrub preserved, menu hidden
   assert.match(hlStoreSrc, /if \(this\.disposed \|\| !isActive\(\) \|\| !model\.connected \|\| !model\.isChat\(\) \|\| model\.timelineHighlights !== true\) \{\s*this\.reset\(\);\s*return;\s*\}/);
@@ -428,7 +429,8 @@ test('7. Switch-off invariant, 4-Morph & design-system compliance, and 4-locale 
 
   // Assistant Labs wiring & optimistic locking
   assert.match(clientModelSrc, /@Trace timelineHighlights:\s*boolean\s*=\s*false/);
-  assert.match(clientModelSrc, /buildTimelineHighlightsTogglePayload\(value,\s*expected\)/);
+  assert.match(clientModelSrc, /return this\.assistantLabs\.setTimelineHighlights\(value\);/);
+  assert.match(labsControllerSrc, /buildTimelineHighlightsTogglePayload\(value,\s*expected\)/);
   assert.match(readText('harmony/entry/src/main/ets/models/ClientConnectionController.ets'), /else if \(type === 'timeline_highlights'\)/);
   assert.match(labsPageSrc, /\.id\('settings\.labs\.timeline_highlights'\)/);
   assert.match(labsPageSrc, /\.id\('settings\.labs\.timeline_highlights\.unsupported'\)/);
@@ -482,6 +484,7 @@ test('8. Review #23127 regressions: reactive HighlightTickRow, complete ForEach 
   const hlStoreSrc = readText('harmony/entry/src/main/ets/models/TimelineHighlightsStore.ets');
   const convSrc = readText('harmony/entry/src/main/ets/components/Conversation.ets');
   const clientModelSrc = readText('harmony/entry/src/main/ets/models/ClientModel.ets');
+  const labsControllerSrc = readText('harmony/entry/src/main/ets/models/ClientAssistantLabsController.ets');
 
   // 1. Dynamic picked-tick updates via reactive @ComponentV2 HighlightTickRow
   assert.match(scrubSrc, /@ComponentV2\s+struct HighlightTickRow\s*\{[\s\S]*?@Require @Param pickedIndex:\s*number;/);
@@ -506,8 +509,8 @@ test('8. Review #23127 regressions: reactive HighlightTickRow, complete ForEach 
   assert.match(convSrc, /isActive:\s*\(\)\s*=>\s*this\.active,\s*isMounted:\s*\(\)\s*=>\s*this\.mounted/);
   assert.doesNotMatch(hlStoreSrc, /oldestTranscriptSeq <= seqHint && page > 0/);
   assert.match(hlStoreSrc, /owner\.oldestTranscriptSeq <= seqHint/);
-  assert.match(clientModelSrc, /import \{ buildTimelineHighlightsTogglePayload \} from '\.\.\/core\/LabsSettings';/);
-  assert.match(clientModelSrc, /const payload = buildTimelineHighlightsTogglePayload\(value,\s*expected\);/);
+  assert.match(labsControllerSrc, /buildTimelineHighlightsTogglePayload/);
+  assert.match(labsControllerSrc, /const payload = buildTimelineHighlightsTogglePayload\(value,\s*expected\);/);
 
   // Behavioral check on TimelineHighlightsStore using ESM hooks to stub ArkTS/models
   const { registerHooks, stripTypeScriptTypes } = await import('node:module');

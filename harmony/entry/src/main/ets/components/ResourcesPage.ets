@@ -363,7 +363,7 @@ export struct ResourcesPage {
             )
           }
           .width('100%')
-          .height(22)
+          .constraintSize({ minHeight: 22 })
           .justifyContent(FlexAlign.Center)
         }
 
