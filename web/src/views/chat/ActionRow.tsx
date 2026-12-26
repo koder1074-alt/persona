@@ -21,7 +21,7 @@ import { DisclosureChevron } from "../../ui/Disclosure";
 import { DisclosureBody } from "../../ui/DisclosureSection";
 import { Icon } from "../../ui/icons";
 import { SlotBoundary } from "../../core/SlotBoundary";
-import { CSI, hasAnsi } from "../../lib/ansi-escape";
+import { hasAnsi, plainAnsi } from "../../lib/ansi-escape";
 import { NARROW, useMedia } from "../../ui/media-query";
 import { patchDiffs, withoutCutMark } from "../../lib/tool-detail-reads";
 import { changePath, editLines } from "../../lib/turn-changes";
@@ -701,7 +701,7 @@ function RowDiff(props: { diffs: Op[][]; omitted?: number }) {
 }
 
 function PlainOutput({ text }: { text: string }) {
-  return <>{text.replace(CSI, "")}</>;
+  return <>{plainAnsi(text)}</>;
 }
 
 /** A command's output: one without terminal codes as it is, one with them without its colours until they can be drawn. */

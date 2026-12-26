@@ -2,7 +2,7 @@
 // cursor codes are CSI, titles, hyperlinks and shell integration are OSC, DCS / SOS / PM / APC carry other payloads, and
 // the rest are two-byte ESC sequences. The C1 forms (U+0080–U+009F) exist too. Everything but LF and TAB goes, and CR or
 // CRLF becomes LF. Pure.
-import { CSI, hasAnsi } from "./ansi-escape";
+import { hasAnsi } from "./ansi-escape";
 
 // OSC: ends at BEL, ST (ESC \ or U+009C) or, unterminated, the end of the line or text.
 const OSC = /\u001b\][^\n]*?(?:\u0007|\u001b\\|\u009c|(?=\n)|$)/g;
@@ -12,7 +12,8 @@ const C1_OSC = /\u009d[^\n]*?(?:\u0007|\u001b\\|\u009c|(?=\n)|$)/g;
 const STRING = /\u001b[PX^_][^\n]*?(?:\u0007|\u001b\\|\u009c|(?=\n)|$)/g;
 const C1_STRING = /[\u0090\u0098\u009e\u009f][^\n]*?(?:\u0007|\u001b\\|\u009c|(?=\n)|$)/g;
 
-// CSI (ansi-escape.ts): parameters, intermediates, final byte.
+// CSI: parameters, intermediates, final byte.
+const CSI = /\u001b\[[0-9:;<=>?]*[ -/]*[@-~]/g;
 const C1_CSI = /\u009b[0-9:;<=>?]*[ -/]*[@-~]/g;
 
 // A CSI cut off before its final byte: its parameters go too, or they would read as text.

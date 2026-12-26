@@ -52,7 +52,7 @@ const step = (name: string, input: Record<string, unknown>, text: string): ToolS
 const edit = step("Edit", { file_path: "/w/a.ts", old_string: "keep\nold", new_string: "keep\nnew" }, "ok");
 const long = step("Write", { file_path: "/w/a.ts", content: Array.from({ length: DIFF_FOLD_LINES + 9 }, (_, i) => `line ${i + 1}`).join("\n") }, "ok");
 const plain = step("Bash", { command: "ls" }, "a.ts");
-const coloured = step("Bash", { command: "ls" }, "\u001b[32mgreen\u001b[0m rest");
+const coloured = step("Bash", { command: "ls" }, "\u001b]0;a title\u0007\u001b[32mgreen\u001b[0m rest\u001b[1;3");
 const row = () => host.querySelector<HTMLButtonElement>("[data-action-row] > button")!;
 const reach = () => act(() => { row().dispatchEvent(new PointerEvent("pointerover", { bubbles: true })); });
 const draw = (s: ToolStep) => act(() => root.render(<ActionRow step={s} mid="m" sid="s" />));
@@ -119,8 +119,7 @@ describe("what only an opened tool row draws", () => {
   it("keeps an output, without its terminal codes, when the file that colours it cannot be had", async () => {
     draw(coloured);
     await failed(files.ansi, press);
-    expect(output().textContent).toContain("green rest");
-    expect(output().textContent).not.toContain("[32m");
+    expect(output().querySelector("pre:last-of-type")!.textContent).toBe("green rest");
   });
 
   it("shows an edit's lines as text until the file is in, then draws them", async () => {
