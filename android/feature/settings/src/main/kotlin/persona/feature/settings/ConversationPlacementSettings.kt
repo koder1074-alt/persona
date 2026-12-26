@@ -289,8 +289,12 @@ internal fun OverallRecommendationUpdateItem(editor: UIPlacementEditor) {
             null
         }
     }
-    val plan = fetchedPlan?.takeIf {
+    val rawPlan = fetchedPlan?.takeIf {
         snapshot != null && it.revision == snapshot.layout.revision && it.scope == form.clientScope
+    }
+    val nativeEntryLabels = if (canPlan && rawPlan != null) conversationEntryLabels(state, form) else emptyMap()
+    val plan = remember(rawPlan, nativeEntryLabels.keys) {
+        rawPlan?.let { filterRecognizedPlacementPlan(it, nativeEntryLabels.keys) }
     }
     LaunchedEffect(form, plan?.revision, plan?.planDigest) {
         confirmOpen = false
@@ -298,7 +302,7 @@ internal fun OverallRecommendationUpdateItem(editor: UIPlacementEditor) {
     val changes = plan?.changes.orEmpty()
     val timelineChanges = plan?.timelineChanges.orEmpty()
     val totalCount = changes.size + timelineChanges.size
-    var selectedKeys by remember(plan?.planDigest, plan?.revision) {
+    var selectedKeys by remember(plan?.planDigest, plan?.revision, changes, timelineChanges) {
         mutableStateOf(
             buildSet {
                 changes.filter { it.state.isDefaultSelected() }.forEach { add(it.key) }
@@ -370,7 +374,6 @@ internal fun OverallRecommendationUpdateItem(editor: UIPlacementEditor) {
                     Modifier.fillMaxWidth().heightIn(max = Tokens.Size.box280)
                         .verticalScroll(rememberScrollState()),
                 ) {
-                    val nativeEntryLabels = conversationEntryLabels(state, form)
                     changes.groupBy { it.regionId }.forEach { (regionId, regionChanges) ->
                         Text(
                             overallRegionTitle(regionId),
@@ -426,7 +429,7 @@ internal fun OverallRecommendationUpdateItem(editor: UIPlacementEditor) {
                                 JGroupItem(GroupPosition.of(index, timelineChanges.size)) {
                                     val checked = change.key in selectedKeys
                                     JRow(
-                                        timelineClassLabel(change.classId),
+                                        timelineClassLabel(change.classId).orEmpty(),
                                         modifier = Modifier.testTag("overall-change-row-${change.key}"),
                                         subtitle = timelinePlanChangeSubtitle(change),
                                         titleLines = 2,
@@ -521,24 +524,74 @@ internal fun dismissKey(
     }
 }
 
-@Composable
-private fun overallRegionTitle(regionId: UIPlacementRegionID): String {
-    val explicit = when (regionId.raw) {
-        "core/conversation.header" -> R.string.settings_layout_conversation_header
-        "core/composer.actions" -> R.string.settings_layout_composer_tools
-        "core/message.footer" -> R.string.settings_layout_message_actions
-        "core/message.process-blocks" -> R.string.settings_layout_message_process_blocks
-        "core/composer.saved-prompts" -> R.string.settings_layout_prompt_title
-        else -> null
-    }
-    val resource = explicit ?: SecondaryPlacementRegion.entries.firstOrNull { it.region.id == regionId }
-        ?.let { region ->
-            secondaryPlacementGroups.firstNotNullOfOrNull { group ->
-                group.sections.firstOrNull { (candidate, _) -> candidate == region }?.second
+private val secondaryActionsById: Map<UIPlacementID, SecondaryAction> by lazy {
+    SecondaryAction.entries.associateBy { it.id }
+}
+
+private val secondaryRegionLabelsById: Map<UIPlacementRegionID, Int> by lazy {
+    buildMap {
+        secondaryPlacementGroups.forEach { group ->
+            group.sections.forEach { (region, labelRes) ->
+                put(region.region.id, labelRes)
             }
         }
-    return if (resource != null) stringResource(resource) else regionId.raw.removePrefix("core/")
+    }
 }
+
+private fun knownRegionLabelRes(regionId: UIPlacementRegionID): Int? = when (regionId.raw) {
+    "core/conversation.header" -> R.string.settings_layout_conversation_header
+    "core/composer.actions" -> R.string.settings_layout_composer_tools
+    "core/message.footer" -> R.string.settings_layout_message_actions
+    "core/message.process-blocks" -> R.string.settings_layout_message_process_blocks
+    "core/composer.saved-prompts" -> R.string.settings_layout_prompt_title
+    else -> secondaryRegionLabelsById[regionId]
+}
+
+private fun isRecognizedPlacementEntry(
+    entryId: UIPlacementID,
+    knownEntryIds: Set<UIPlacementID>,
+): Boolean =
+    entryId in knownEntryIds ||
+        entryId in secondaryActionsById ||
+        knownOverallEntryLabel(entryId) != null ||
+        (entryId.raw.startsWith(SavedPromptEntryPrefix) && entryId.raw.length > SavedPromptEntryPrefix.length)
+
+/**
+ * Filters a server diff plan down to regions, controls, order entries, and timeline classes recognized by this
+ * Android build. Shared by both recommendation updates and presets; preserves `owner`, `revision`, `scope`, `source`,
+ * and `planDigest` verbatim so `apply_plan` submits against the exact server plan identity.
+ */
+internal fun filterRecognizedPlacementPlan(
+    plan: UIPlacementPlan,
+    knownEntryIds: Set<UIPlacementID> = emptySet(),
+): UIPlacementPlan = plan.copy(
+    changes = plan.changes.mapNotNull { change -> filterRecognizedPlanChange(change, knownEntryIds) },
+    timelineChanges = plan.timelineChanges?.filter { change -> knownTimelineClassLabelRes(change.classId) != null },
+)
+
+private fun filterRecognizedPlanChange(
+    change: UIPlacementPlanChange,
+    knownEntryIds: Set<UIPlacementID>,
+): UIPlacementPlanChange? {
+    if (knownRegionLabelRes(change.regionId) == null) return null
+    val entryId = change.id
+    if (entryId != null && !isRecognizedPlacementEntry(entryId, knownEntryIds)) return null
+    if (change.leaf == UIPlacementLeaf.Order) {
+        val filteredCurrentOrder = change.current?.order?.filter { isRecognizedPlacementEntry(it, knownEntryIds) }
+        val filteredTargetOrder = change.target.order?.filter { isRecognizedPlacementEntry(it, knownEntryIds) }
+        if (filteredTargetOrder.isNullOrEmpty()) return null
+        if (filteredCurrentOrder != null && filteredCurrentOrder == filteredTargetOrder) return null
+        return change.copy(
+            current = change.current?.copy(order = filteredCurrentOrder?.takeIf { it.isNotEmpty() }),
+            target = change.target.copy(order = filteredTargetOrder),
+        )
+    }
+    return change
+}
+
+@Composable
+private fun overallRegionTitle(regionId: UIPlacementRegionID): String =
+    knownRegionLabelRes(regionId)?.let { stringResource(it) }.orEmpty()
 
 /**
  * Labels from the sections the app actually renders. This keeps dynamic saved-prompt names and native action names
@@ -564,21 +617,16 @@ private fun conversationEntryLabels(
 private fun resolveEntryLabel(
     entryId: UIPlacementID,
     nativeEntryLabels: Map<UIPlacementID, String>,
-): String {
-    val secondary = SecondaryAction.entries.firstOrNull { it.id == entryId }
+): String? {
+    val secondary = secondaryActionsById[entryId]
     val knownLabel = knownOverallEntryLabel(entryId)
     return when {
         nativeEntryLabels[entryId] != null -> nativeEntryLabels.getValue(entryId)
         secondary != null -> stringResource(secondary.layoutLabel)
         knownLabel != null -> stringResource(knownLabel)
-        entryId.raw.startsWith(SavedPromptEntryPrefix) ->
+        entryId.raw.startsWith(SavedPromptEntryPrefix) && entryId.raw.length > SavedPromptEntryPrefix.length ->
             stringResource(R.string.settings_layout_entry_saved_prompt)
-        else -> entryId.raw.substringAfterLast('.').substringAfterLast('/')
-            .split('-', '_').joinToString(" ") { part ->
-                part.replaceFirstChar { character ->
-                    if (character.isLowerCase()) character.titlecase() else character.toString()
-                }
-            }
+        else -> null
     }
 }
 
@@ -601,7 +649,7 @@ private fun planChangeTitle(
         },
     )
     val entryId = change.id ?: return leaf
-    val entryName = resolveEntryLabel(entryId, nativeEntryLabels)
+    val entryName = resolveEntryLabel(entryId, nativeEntryLabels) ?: return leaf
     return stringResource(R.string.settings_layout_recommendation_change_title, entryName, leaf)
 }
 
@@ -679,39 +727,31 @@ private fun timelinePositionLabel(position: UIPlacementTimelinePosition): String
     is UIPlacementTimelinePosition.Unknown -> position.raw
 }
 
-@Composable
-private fun timelineClassLabel(classId: UIPlacementTimelineClassID): String {
-    val res = when (classId) {
-        UIPlacementTimelineClassID.Supervision -> R.string.settings_layout_timeline_class_supervision
-        UIPlacementTimelineClassID.ConversationRelay -> R.string.settings_layout_timeline_class_conversation_relay
-        UIPlacementTimelineClassID.PatrolFollowup -> R.string.settings_layout_timeline_class_patrol_followup
-        UIPlacementTimelineClassID.ScheduledTask -> R.string.settings_layout_timeline_class_scheduled_task
-        UIPlacementTimelineClassID.SettledDispatch -> R.string.settings_layout_timeline_class_settled_dispatch
-        UIPlacementTimelineClassID.SettledApproval -> R.string.settings_layout_timeline_class_settled_approval
-        UIPlacementTimelineClassID.InboxAutoForward -> R.string.settings_layout_timeline_class_inbox_auto_forward
-        UIPlacementTimelineClassID.ExtensionInfo -> R.string.settings_layout_timeline_class_extension_info
-        UIPlacementTimelineClassID.TaskDoneNotice -> R.string.settings_layout_timeline_class_task_done_notice
-        UIPlacementTimelineClassID.AutoRollover -> R.string.settings_layout_timeline_class_auto_rollover
-        UIPlacementTimelineClassID.TodayBriefing -> R.string.settings_layout_timeline_class_today_briefing
-        UIPlacementTimelineClassID.ActiveTaskCard -> R.string.settings_layout_timeline_class_active_task_card
-        UIPlacementTimelineClassID.AnsweredReceipt -> R.string.settings_layout_timeline_class_answered_receipt
-        UIPlacementTimelineClassID.DraftSuggestion -> R.string.settings_layout_timeline_class_draft_suggestion
-        UIPlacementTimelineClassID.DynamicViewReport -> R.string.settings_layout_timeline_class_dynamic_view_report
-        UIPlacementTimelineClassID.CompactionRecap -> R.string.settings_layout_timeline_class_compaction_recap
-        UIPlacementTimelineClassID.ModeChange -> R.string.settings_layout_timeline_class_mode_change
-        UIPlacementTimelineClassID.DeviceHandoff -> R.string.settings_layout_timeline_class_device_handoff
-        is UIPlacementTimelineClassID.Unknown -> null
-    }
-    return if (res != null) {
-        stringResource(res)
-    } else {
-        classId.raw.split('_', '-').joinToString(" ") { part ->
-            part.replaceFirstChar { character ->
-                if (character.isLowerCase()) character.titlecase() else character.toString()
-            }
-        }
-    }
+private fun knownTimelineClassLabelRes(classId: UIPlacementTimelineClassID): Int? = when (classId) {
+    UIPlacementTimelineClassID.Supervision -> R.string.settings_layout_timeline_class_supervision
+    UIPlacementTimelineClassID.ConversationRelay -> R.string.settings_layout_timeline_class_conversation_relay
+    UIPlacementTimelineClassID.PatrolFollowup -> R.string.settings_layout_timeline_class_patrol_followup
+    UIPlacementTimelineClassID.ScheduledTask -> R.string.settings_layout_timeline_class_scheduled_task
+    UIPlacementTimelineClassID.SettledDispatch -> R.string.settings_layout_timeline_class_settled_dispatch
+    UIPlacementTimelineClassID.SettledApproval -> R.string.settings_layout_timeline_class_settled_approval
+    UIPlacementTimelineClassID.InboxAutoForward -> R.string.settings_layout_timeline_class_inbox_auto_forward
+    UIPlacementTimelineClassID.ExtensionInfo -> R.string.settings_layout_timeline_class_extension_info
+    UIPlacementTimelineClassID.TaskDoneNotice -> R.string.settings_layout_timeline_class_task_done_notice
+    UIPlacementTimelineClassID.AutoRollover -> R.string.settings_layout_timeline_class_auto_rollover
+    UIPlacementTimelineClassID.TodayBriefing -> R.string.settings_layout_timeline_class_today_briefing
+    UIPlacementTimelineClassID.ActiveTaskCard -> R.string.settings_layout_timeline_class_active_task_card
+    UIPlacementTimelineClassID.AnsweredReceipt -> R.string.settings_layout_timeline_class_answered_receipt
+    UIPlacementTimelineClassID.DraftSuggestion -> R.string.settings_layout_timeline_class_draft_suggestion
+    UIPlacementTimelineClassID.DynamicViewReport -> R.string.settings_layout_timeline_class_dynamic_view_report
+    UIPlacementTimelineClassID.CompactionRecap -> R.string.settings_layout_timeline_class_compaction_recap
+    UIPlacementTimelineClassID.ModeChange -> R.string.settings_layout_timeline_class_mode_change
+    UIPlacementTimelineClassID.DeviceHandoff -> R.string.settings_layout_timeline_class_device_handoff
+    is UIPlacementTimelineClassID.Unknown -> null
 }
+
+@Composable
+private fun timelineClassLabel(classId: UIPlacementTimelineClassID): String? =
+    knownTimelineClassLabelRes(classId)?.let { stringResource(it) }
 
 @Composable
 private fun planValueLabel(
@@ -728,7 +768,8 @@ private fun planValueLabel(
         UIPlacementLeaf.Limit -> value.limit?.toString()
         UIPlacementLeaf.Indent -> value.indent?.let { planIndentLabel(it) }
         UIPlacementLeaf.Order -> value.order?.takeIf { it.isNotEmpty() }
-            ?.map { resolveEntryLabel(it, nativeEntryLabels) }
+            ?.mapNotNull { resolveEntryLabel(it, nativeEntryLabels) }
+            ?.takeIf { it.isNotEmpty() }
             ?.joinToString(" · ")
         UIPlacementLeaf.Binding -> buildList {
             value.visibility?.let { add(planVisibilityLabel(change.id, it)) }
@@ -842,8 +883,12 @@ fun CompactFocusPresetItem(editor: UIPlacementEditor) {
             null
         }
     }
-    val plan = fetchedPlan?.takeIf {
+    val rawPlan = fetchedPlan?.takeIf {
         snapshot != null && it.revision == snapshot.layout.revision && it.scope == form.clientScope
+    }
+    val nativeEntryLabels = if (canPlan && rawPlan != null) conversationEntryLabels(state, form) else emptyMap()
+    val plan = remember(rawPlan, nativeEntryLabels.keys) {
+        rawPlan?.let { filterRecognizedPlacementPlan(it, nativeEntryLabels.keys) }
     }
     if (!canPlan || plan == null) return
 

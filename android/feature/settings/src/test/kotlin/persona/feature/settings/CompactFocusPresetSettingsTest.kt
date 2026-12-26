@@ -391,4 +391,127 @@ class CompactFocusPresetSettingsTest {
         rule.waitForIdle()
         rule.onNodeWithText("Couldn't confirm the change. Review the current choice and try again.").assertExists()
     }
+
+    @Config(sdk = [35], qualifiers = "en-w360dp-h960dp-xhdpi")
+    @Test fun filtersUnrecognizedPresetChangesAndUnknownTimelineClassesBeforeApplyAndDisclosure() {
+        val patches = mutableListOf<UIPlacementPatch>()
+        // Condensed real android:compact compact_focus preset payload + unrecognized entry & unknown timeline class.
+        val plan = UIPlacementPlan(
+            owner = owner,
+            revision = UIPlacementRevision("rev-1"),
+            scope = client,
+            source = UIPlacementPlanSource(UIPlacementPlanSourceKind.Preset, CompactFocusPresetId),
+            planDigest = "preset-plan-mixed",
+            changes = listOf(
+                UIPlacementPlanChange(
+                    key = "core/conversation.header::limit",
+                    regionId = headerRegion,
+                    leaf = UIPlacementLeaf.Limit,
+                    writeScope = client,
+                    target = UIPlacementPlanValue(limit = 2),
+                    state = UIPlacementPlanChangeState.Update,
+                ),
+                UIPlacementPlanChange(
+                    key = "core/conversation.header:core/conversation.new-chat:visibility",
+                    regionId = headerRegion,
+                    id = UIPlacementID("core/conversation.new-chat"),
+                    leaf = UIPlacementLeaf.Visibility,
+                    writeScope = client,
+                    current = UIPlacementPlanValue(visibility = UIPlacementVisibility.Pinned),
+                    target = UIPlacementPlanValue(visibility = UIPlacementVisibility.More),
+                    state = UIPlacementPlanChangeState.New,
+                ),
+                UIPlacementPlanChange(
+                    key = "core/navigation.sidebar-conversations::limit",
+                    regionId = UIPlacementRegionID("core/navigation.sidebar-conversations"),
+                    leaf = UIPlacementLeaf.Limit,
+                    writeScope = client,
+                    target = UIPlacementPlanValue(limit = 3),
+                    state = UIPlacementPlanChangeState.Update,
+                ),
+                UIPlacementPlanChange(
+                    key = "core/composer.actions:core/composer.camera:visibility",
+                    regionId = UIPlacementRegionID("core/composer.actions"),
+                    id = UIPlacementID("core/composer.camera"),
+                    leaf = UIPlacementLeaf.Visibility,
+                    writeScope = client,
+                    target = UIPlacementPlanValue(visibility = UIPlacementVisibility.Hidden),
+                    state = UIPlacementPlanChangeState.New,
+                ),
+            ),
+            timelineChanges = listOf(
+                UIPlacementTimelinePlanChange(
+                    key = "timeline:future_signal",
+                    classId = UIPlacementTimelineClassID.Unknown("future_signal"),
+                    writeScope = global,
+                    current = UIPlacementTimelinePosition.Outside,
+                    target = UIPlacementTimelinePosition.Inside,
+                    state = UIPlacementPlanChangeState.New,
+                ),
+            ),
+        )
+        render(editorFor(snapshot(), patches, plan = plan))
+        rule.waitForIdle()
+
+        rule.onNodeWithText("Compact Focus").performClick()
+        rule.onNodeWithText("Apply Compact Focus?").assertExists()
+        // Unknown timeline class was filtered out, so global disclosure is omitted.
+        rule.onNodeWithText("Background Activity is a global switch", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Apply").performClick()
+        rule.waitForIdle()
+
+        val applyOp = patches.single().operations.single() as UIPlacementApplyPlan
+        assertEquals(UIPlacementRevision("rev-1"), applyOp.revision)
+        assertEquals("preset-plan-mixed", applyOp.planDigest)
+        assertEquals(client, applyOp.scope)
+        assertEquals(UIPlacementPlanSource(UIPlacementPlanSourceKind.Preset, CompactFocusPresetId), applyOp.source)
+        assertEquals(
+            listOf(
+                "core/conversation.header::limit",
+                "core/conversation.header:core/conversation.new-chat:visibility",
+                "core/navigation.sidebar-conversations::limit",
+            ),
+            applyOp.selected,
+        )
+    }
+
+    @Config(sdk = [35], qualifiers = "en-w360dp-h960dp-xhdpi")
+    @Test fun unrecognizedOnlyPresetPlanMarksCompactFocusAlreadyApplied() {
+        val patches = mutableListOf<UIPlacementPatch>()
+        val plan = UIPlacementPlan(
+            owner = owner,
+            revision = UIPlacementRevision("rev-1"),
+            scope = client,
+            source = UIPlacementPlanSource(UIPlacementPlanSourceKind.Preset, CompactFocusPresetId),
+            planDigest = "preset-plan-unrecognized-only",
+            changes = listOf(
+                UIPlacementPlanChange(
+                    key = "unknown-entry",
+                    regionId = UIPlacementRegionID("core/composer.actions"),
+                    id = UIPlacementID("core/composer.camera"),
+                    leaf = UIPlacementLeaf.Visibility,
+                    writeScope = client,
+                    target = UIPlacementPlanValue(visibility = UIPlacementVisibility.Hidden),
+                    state = UIPlacementPlanChangeState.New,
+                ),
+            ),
+            timelineChanges = listOf(
+                UIPlacementTimelinePlanChange(
+                    key = "unknown-timeline",
+                    classId = UIPlacementTimelineClassID.Unknown("future_signal"),
+                    writeScope = global,
+                    current = UIPlacementTimelinePosition.Outside,
+                    target = UIPlacementTimelinePosition.Inside,
+                    state = UIPlacementPlanChangeState.New,
+                ),
+            ),
+        )
+        render(editorFor(snapshot(), patches, plan = plan))
+        rule.waitForIdle()
+
+        rule.onNodeWithText("Compact Focus is already applied").assertExists()
+        rule.onNodeWithText("Compact Focus").performClick()
+        rule.onNodeWithText("Apply Compact Focus?").assertDoesNotExist()
+        assertEquals(0, patches.size)
+    }
 }
