@@ -160,6 +160,35 @@ object ModelChanges {
      * - `off = true` when [ModelNames.same] disagrees (with Orchestrator attribution staying quiet unless explicit
      *   refusal fallback evidence exists).
      */
+    private val replyWindowSuffix = Regex("""\s*(?:\[\d+(?:\.\d+)?[km]\]|\(\s*\d+(?:\.\d+)?[km]\s+context\s*\))$""", RegexOption.IGNORE_CASE)
+
+    fun expectedReportedModel(pick: String?, reportedModels: Map<String, String>?): String? {
+        if (reportedModels.isNullOrEmpty()) return null
+        val clean = ModelNames.clean(pick)
+        if (clean.isEmpty()) return null
+        val base = replyWindowSuffix.replace(clean, "").trim()
+        reportedModels[clean]?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+        if (base.isNotEmpty() && base != clean) {
+            reportedModels[base]?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+        }
+        val cleanLower = clean.lowercase()
+        val baseLower = base.lowercase()
+        for ((k, v) in reportedModels) {
+            val key = k.trim().lowercase()
+            val value = v.trim()
+            if (value.isNotEmpty() && (key == cleanLower || (baseLower.isNotEmpty() && key == baseLower))) {
+                return value
+            }
+        }
+        return null
+    }
+
+    private fun matchesPickedModel(pick: String, answered: String, reportedModels: Map<String, String>?): Boolean {
+        if (ModelNames.same(pick, answered)) return true
+        val expected = expectedReportedModel(pick, reportedModels) ?: return false
+        return ModelNames.same(expected, answered)
+    }
+
     fun markReplyModels(
         lines: List<ChatLine>,
         asked: String? = null,
@@ -167,6 +196,7 @@ object ModelChanges {
         activeModelFallback: ModelRefusal? = null,
         stale: Boolean = false,
         collaborationRoles: Boolean = false,
+        reportedModels: Map<String, String>? = null,
     ): ReplyModelProjection {
         val cleaned = ArrayList<ChatLine>(lines.size)
         val hiddenIndices = HashSet<Int>()
@@ -309,7 +339,7 @@ object ModelChanges {
             val pick = m.turnModel ?: era.pick ?: if (!era.marked && m === latest) (fallbackAsk ?: orchestratorAsk) else null
             val orchestrated = isOrchestratorPick(era.agent, pick)
             val off = pick != null &&
-                !ModelNames.same(pick, m.answered) &&
+                !matchesPickedModel(pick, m.answered, reportedModels) &&
                 (!orchestrated || m.fallback || (m === latest && currentFallback != null))
             byId[m.anchorId] = ReplyModel(
                 answered = m.answered,

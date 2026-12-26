@@ -13,6 +13,7 @@
   "model_duplicate": "Model {id} is listed twice",
   "model_context_int": "Model {id}'s context window must be a whole number",
   "model_effort_unsupported": "Model {id}'s default thinking effort isn't one it supports",
+  "model_reported_invalid": "Model {id}'s reported model ID must be at most {max} characters with no line breaks or control characters",
   "pick_default": "Pick a default model",
   "add_model": "Check or add at least one model",
   "default_unchecked": "The default model must be one of the checked models",

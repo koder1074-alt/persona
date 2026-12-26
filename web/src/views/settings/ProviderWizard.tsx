@@ -47,6 +47,7 @@ import {
 } from "../../lib/launcher-presets";
 import {
   AUTH_AUTO_FEATURE,
+  applyTestedReportedModel,
   asksAuth,
   authLabel,
   AUTO_CHECK,
@@ -469,9 +470,20 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
       lastTest.current = { model, state: result.ok ? "ok" : "failed" };
       setTest(result);
       // a test sent with "Automatic" says which method worked: later probes and the save send it (a model list may
-      // answer without checking the key, so only the test's counts)
+      // answer without checking the key, so only the test's counts); a passing test that echoes a different upstream
+      // model ID records it on the tested model row unless the user already set or edited one (#43195).
       const method = result.ok ? result.auth : undefined;
-      if (method) setF((x) => (x.auth === "auto" && current() ? { ...x, auth_found: method } : x));
+      const reported = result.ok ? result.reported_model?.trim() : undefined;
+      const testedId = result.model?.trim() || model;
+      if (method || (reported && testedId)) {
+        setF((x) => {
+          if (!current()) return x;
+          const nextAuth = method && x.auth === "auto" ? method : x.auth_found;
+          const nextModels = reported && testedId ? applyTestedReportedModel(x.models, testedId, reported) : x.models;
+          if (nextAuth === x.auth_found && nextModels === x.models) return x;
+          return { ...x, auth_found: nextAuth, models: nextModels };
+        });
+      }
     };
     setTesting(true);
     setTest(null);
@@ -1404,6 +1416,28 @@ function ModelRow({ m, showEffort, isDefault, onChange, onDefault }: { m: FormMo
               ))}
             </select>
           </label></>}
+          <label className="flex min-w-0 max-w-full items-center gap-1.5 text-submeta text-ink-3">
+            <span className="whitespace-nowrap">{t("settings-providerwizard.reported_model")}</span>
+            <input
+              value={m.reported_model}
+              onChange={(e) => onChange({ reported_model: e.target.value, reported_model_manual: true })}
+              placeholder={t("settings-providerwizard.reported_model_placeholder")}
+              aria-label={t("settings-providerwizard.reported_model_aria", { id: m.id })}
+              autoComplete="off"
+              spellCheck={false}
+              className={cx(SMALL, "min-w-0 w-[180px] max-w-full font-mono")}
+            />
+            {m.reported_model && (
+              <button
+                type="button"
+                onClick={() => onChange({ reported_model: "", reported_model_manual: true })}
+                aria-label={t("settings-providerwizard.reported_model_clear", { id: m.id })}
+                className="touch-hit shrink-0 whitespace-nowrap rounded-chip px-1.5 py-0.5 text-submeta text-ink-3 hover:bg-hover hover:text-ink"
+              >
+                {t("settings-providerwizard.clear")}
+              </button>
+            )}
+          </label>
         </div>
       )}
     </li>

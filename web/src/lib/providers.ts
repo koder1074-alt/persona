@@ -5,6 +5,7 @@ import { ApiError, errorText } from "./api";
 import type { SecretReference } from "./secret-reference";
 import { hostOf as urlHost } from "./hubs";
 import { displayNameProblem, launcherNameProblem, testableKey } from "./launcher-presets";
+import { sameModelId } from "./model-display";
 import type { ScopeView } from "./provider-scope";
 import { TIER_SLOTS, type TierSource } from "./provider-tiers";
 import { EFFORT_IDS } from "./session-actions";
@@ -34,6 +35,8 @@ export interface ProviderModel extends ReportedMeta {
   /** proto.ProviderModel.Manual: the row was typed by hand in the wizard rather than reported by a discovery.
    *  Persisted with the model list so reconciliation keeps it across save/reopen (#22753). */
   manual?: boolean;
+  /** proto.ProviderModel.ReportedModel: known upstream model ID the gateway echoes back for this route alias (#43195). */
+  reported_model?: string;
 }
 
 /** What a gateway reported of a model that the form does not show (#8778): its output limit, every thinking level in
@@ -128,6 +131,10 @@ export interface FormModel {
   /** Added by hand through the typed-ID row rather than from a gateway discovery; reconciliation keeps it (#22753).
    *  Serialized as ProviderModel.manual and restored by formFromView, so the protection survives save/reopen. */
   manual?: boolean;
+  /** Known upstream model ID the gateway echoes back for this model when requests use a route alias (#43195). */
+  reported_model: string;
+  /** Set once the user manually edits or clears `reported_model` in this wizard session; prevents auto-fill from clobbering it. */
+  reported_model_manual?: boolean;
 }
 
 export interface ProviderForm {
@@ -227,6 +234,7 @@ const numText = (n?: number) => (n ? String(n) : "");
 export function formModel(m: ProviderModel, checked = true): FormModel {
   return {
     id: m.id, name: m.name ?? "", context_window: numText(m.context_window), efforts: [...(m.efforts ?? [])], default_effort: m.default_effort ?? "", checked, meta: metaOf(m),
+    reported_model: m.reported_model ?? "",
     // Only a persisted hand-typed marker is carried; discovered rows and older records stay without the key.
     ...(m.manual === true ? { manual: true } : {}),
   };
@@ -257,6 +265,10 @@ export const asksAuth = (f: Pick<ProviderForm, "kind" | "agent" | "api">): boole
  *  catalog_models, so models doubles as the row universe and keeps the previous all-checked behavior. */
 export function formFromView(v: ProviderView): ProviderForm {
   const selectedIds = new Set((v.models ?? []).map((m) => m.id));
+  const savedReported = new Map<string, string>();
+  for (const m of v.models ?? []) {
+    if (m.id && m.reported_model) savedReported.set(m.id, m.reported_model);
+  }
   if (v.model) selectedIds.add(v.model);
   const universe = v.catalog_models && v.catalog_models.length > 0 ? v.catalog_models : (v.models ?? []);
   const models: ProviderForm["models"] = [];
@@ -264,7 +276,8 @@ export function formFromView(v: ProviderView): ProviderForm {
   for (const m of universe) {
     if (!m.id || seen.has(m.id)) continue;
     seen.add(m.id);
-    models.push(formModel(m, selectedIds.has(m.id)));
+    const saved = savedReported.get(m.id);
+    models.push(formModel(m.reported_model || !saved ? m : { ...m, reported_model: saved }, selectedIds.has(m.id)));
   }
   // Keep selected rows the catalog omitted (hand-entered / "not listed by gateway") as checked.
   for (const m of v.models ?? []) {
@@ -344,13 +357,37 @@ export function mergeDiscovered(
       if (!out[i].context_window && m.context_window) {
         out[i] = { ...out[i], context_window: String(m.context_window), ...(!chat && !out[i].efforts.length ? { efforts: [...(m.efforts ?? [])] } : {}) };
       }
-      out[i] = { ...out[i], meta: metaOf(m) };
+      const nextReported = !out[i].reported_model && !out[i].reported_model_manual && m.reported_model ? m.reported_model : out[i].reported_model;
+      out[i] = { ...out[i], meta: metaOf(m), reported_model: nextReported };
     }
   }
   if (found.length === 0 || opts.prune === false) return out;
   const reported = new Set(found.map((m) => m.id));
   const keep = new Set(opts.keepIds ?? []);
   return out.filter((m) => reported.has(m.id) || m.manual === true || keep.has(m.id));
+}
+
+const WINDOW_SUFFIX_RE = /\s*(?:\[\d+(?:\.\d+)?[km]\]|\(\s*\d+(?:\.\d+)?[km]\s+context\s*\))$/i;
+const trimWindow = (id: string) => id.replace(WINDOW_SUFFIX_RE, "").trim();
+
+/** Auto-populates a model row's `reported_model` when a passing connection test echoes an upstream model ID that
+ *  differs from the tested route alias (`!sameModelId`). Never overwrites a row that already has a configured value or
+ *  was manually edited/cleared in this wizard session. */
+export function applyTestedReportedModel(models: FormModel[], testedId: string, reportedModel?: string): FormModel[] {
+  const tested = testedId.trim();
+  const reported = (reportedModel ?? "").trim();
+  if (!tested || !reported || sameModelId(tested, reported)) return models;
+  const testedLower = tested.toLowerCase();
+  const testedBase = trimWindow(tested).toLowerCase();
+  let index = models.findIndex((m) => m.id.trim() === tested);
+  if (index < 0) index = models.findIndex((m) => m.id.trim().toLowerCase() === testedLower);
+  if (index < 0 && testedBase !== testedLower) {
+    index = models.findIndex((m) => trimWindow(m.id.trim()).toLowerCase() === testedBase);
+  }
+  if (index < 0) return models;
+  const row = models[index];
+  if (row.reported_model_manual || row.reported_model.trim()) return models;
+  return models.map((m, i) => (i === index ? { ...m, reported_model: reported } : m));
 }
 
 /** A model typed by hand, filled in from the hub's catalog (POST /api/v1/launchers/catalog, #4975): only what is still
@@ -520,6 +557,7 @@ export function formProblems(f: ProviderForm, isNew: boolean, hadKey = false, au
     else if (ids.has(id)) models = t("lib-providers.model_duplicate", { id });
     else if (!nonNegInt(m.context_window)) models = t("lib-providers.model_context_int", { id });
     else if (m.default_effort && m.efforts.length > 0 && !m.efforts.includes(m.default_effort)) models = t("lib-providers.model_effort_unsupported", { id });
+    else if (m.reported_model) models = reportedModelProblem(id, m.reported_model);
     if (models) break;
     ids.add(id);
   }
@@ -563,15 +601,32 @@ export function autoCheckable(f: ProviderForm, old: ProviderView | null): boolea
 
 const int = (s: string) => (s.trim() ? parseInt(s.trim(), 10) : 0);
 
-function modelsOf(f: ProviderForm): ProviderModel[] {
+const MAX_REPORTED_MODEL = 256;
+
+function reportedModelProblem(id: string, raw: string): string {
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return t("lib-providers.model_reported_invalid", { id, max: MAX_REPORTED_MODEL });
+  }
+  if ([...raw.trim()].length > MAX_REPORTED_MODEL) return t("lib-providers.model_reported_invalid", { id, max: MAX_REPORTED_MODEL });
+  return "";
+}
+
+function modelsOf(f: ProviderForm, previousReportedIds?: ReadonlySet<string>): ProviderModel[] {
   return f.models
     .filter((m) => m.checked && m.id.trim())
     .map((m) => {
-      const out: ProviderModel = { id: m.id.trim() };
+      const id = m.id.trim();
+      const out: ProviderModel = { id };
       if (m.name.trim()) out.name = m.name.trim();
       if (int(m.context_window)) out.context_window = int(m.context_window);
       if (m.efforts.length) out.efforts = [...m.efforts];
       if (m.default_effort) out.default_effort = m.default_effort;
+      const reported = m.reported_model.trim();
+      // Name reported_model when set, or explicitly as "" when clearing a previously saved value so the hub clears it
+      // while omitting the key for rows that never used it.
+      if (reported) out.reported_model = reported;
+      else if (previousReportedIds?.has(id)) out.reported_model = "";
       // The provenance marker rides the model list to the hub and back (proto.ProviderModel.Manual).
       if (m.manual === true) out.manual = true;
       return { ...out, ...metaOf(m.meta), no_effort: !!m.meta.no_effort };
@@ -581,9 +636,9 @@ function modelsOf(f: ProviderForm): ProviderModel[] {
 const sameJSON = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** #2455's fields as the hub takes them (the pointer ones: left out keeps what is stored). */
-function extraFields(f: ProviderForm): Record<string, unknown> {
+function extraFields(f: ProviderForm, previousReportedIds?: ReadonlySet<string>): Record<string, unknown> {
   return {
-    models: modelsOf(f),
+    models: modelsOf(f, previousReportedIds),
     opus_model: f.opus_model.trim(),
     sonnet_model: f.sonnet_model.trim(),
     haiku_model: f.haiku_model.trim(),
@@ -642,7 +697,10 @@ export function providerBody(f: ProviderForm, old: ProviderView | null, clearLeg
     auth: openAI ? "api_key" : chosenAuth(f) || (old ? storedAuth(old) : "bearer"),
   };
   if (f.api_key.trim()) body[f.key_by_reference ? "api_key_reference" : "api_key"] = f.api_key.trim();
-  const extra = extraFields(f);
+  const previousReportedIds = old
+    ? new Set((old.models ?? []).filter((m) => m.id && m.reported_model?.trim()).map((m) => m.id.trim()))
+    : undefined;
+  const extra = extraFields(f, previousReportedIds);
   const before = old && extraFields(formFromView(old));
   for (const [k, v] of Object.entries(extra)) {
     if (chat && ["proxy", "no_proxy", "timeout_ms", "compact_window", "max_context", "opus_model", "sonnet_model", "haiku_model", "fable_model", "subagent_force"].includes(k)) continue;
@@ -684,6 +742,8 @@ export interface TestResult {
   ok: boolean;
   ms: number;
   model?: string;
+  /** Upstream echoed model ID observed during a passing connection test (#43195). */
+  reported_model?: string;
   error?: string;
   /** What the hub recognised (`region_blocked`: the provider does not serve this region, #4482); the text is `error`. */
   code?: string;

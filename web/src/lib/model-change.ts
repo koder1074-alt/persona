@@ -192,6 +192,40 @@ export function effectiveRequestedModel(
   return requested;
 }
 
+const REPLY_WINDOW_SUFFIX_RE = /\s*(?:\[\d+(?:\.\d+)?[km]\]|\(\s*\d+(?:\.\d+)?[km]\s+context\s*\))$/i;
+
+/** Returns the configured upstream echoed model ID expected for `pick` on this session's launcher (#43195), if any.
+ *  Matches only the exact configured pick ID (optionally ignoring a trailing window marker like `[1m]` and letter case)
+ *  so switching to another model never inherits the previous model's alias expectation. */
+export function expectedReportedModel(
+  pick: string | undefined,
+  reportedModels: Readonly<Record<string, string>> | undefined,
+): string | undefined {
+  if (!pick || !reportedModels) return undefined;
+  const clean = cleanModelRef(pick);
+  if (!clean) return undefined;
+  const base = clean.replace(REPLY_WINDOW_SUFFIX_RE, "").trim();
+  const direct = reportedModels[clean] ?? (base && base !== clean ? reportedModels[base] : undefined);
+  if (direct?.trim()) return direct.trim();
+  const cleanLower = clean.toLowerCase();
+  const baseLower = base.toLowerCase();
+  for (const [k, v] of Object.entries(reportedModels)) {
+    const key = k.trim().toLowerCase();
+    if ((key === cleanLower || (baseLower && key === baseLower)) && v?.trim()) return v.trim();
+  }
+  return undefined;
+}
+
+function matchesPickedModel(
+  pick: string,
+  answered: string,
+  reportedModels: Readonly<Record<string, string>> | undefined,
+): boolean {
+  if (sameModelId(pick, answered)) return true;
+  const expected = expectedReportedModel(pick, reportedModels);
+  return Boolean(expected && sameModelId(expected, answered));
+}
+
 /** A recorded Orchestrator pick stays attached across answering model changes until a recorded switch. For ordinary
  *  picks, an unexplained model change still ends the known run. Live `asked` can name the pick in the latest ordinary
  *  run, but for Orchestrator it can only describe the newest reply because the answering model can change at any time.
@@ -199,7 +233,7 @@ export function effectiveRequestedModel(
  *  only explicit fallback evidence turns an Orchestrator mismatch into a warning. */
 export function markReplyModels(
   lines: ChatLine[],
-  { asked, replyModelAgent, activeModelFallback, stale }: Pick<ChatLinesOptions, "asked" | "replyModelAgent" | "activeModelFallback" | "stale"> = {},
+  { asked, replyModelAgent, activeModelFallback, stale, reportedModels }: Pick<ChatLinesOptions, "asked" | "replyModelAgent" | "activeModelFallback" | "stale" | "reportedModels"> = {},
 ): ChatLine[] {
   const out = lines.slice();
   const latestEngineStart = lines.findLastIndex((line) => line.kind === "segment" && line.seg.engineSwitch);
@@ -291,7 +325,7 @@ export function markReplyModels(
     const rm: ReplyModel = { answered: m.answered };
     if (pick) rm.picked = pick;
     if (m.switched && !orchestrated) rm.switched = m.switched;
-    if (pick && !sameModelId(pick, m.answered) && (!orchestrated || m.fallback || (m === latest && currentFallback))) rm.off = true;
+    if (pick && !matchesPickedModel(pick, m.answered, reportedModels) && (!orchestrated || m.fallback || (m === latest && currentFallback))) rm.off = true;
     out[m.at] = { ...line, seg: { ...line.seg, replyModel: rm } };
   }
   return out;

@@ -3792,13 +3792,14 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const askedModel = liveModelState ? effectiveRequestedModel(session) : undefined;
   const replyModelAgent = liveModelState ? session?.agent : undefined;
   const activeModelFallback = liveModelState ? session?.model_fallback : undefined;
+  const reportedModels = liveModelState ? session?.reported_models : undefined;
   const liveStreamingOwner = Boolean(live.streamingInput && streaming);
   const { allLines, inlineBackgroundFold } = useMemo(() => {
     const { lines, inlineBackgroundFold: folded } = projectChatLines(displayItems, {
       live: !viewingHistory && lastLive && (!outgoing || liveStreamingOwner), background: foldBackground, main: isMain, fullLog,
       collaborationRoles, detachBackground, pushGrading, latestReplyNeedsAttention, stale,
       needsYou: waitingOnUser, statusUnknown: stateUnknown, confirmingEmpty: compactingTail,
-      activePending, asked: askedModel, replyModelAgent, activeModelFallback,
+      activePending, asked: askedModel, replyModelAgent, activeModelFallback, reportedModels,
     });
     const stabilized = stabilizeLines(lastLines.current, lines);
     return {
@@ -3807,7 +3808,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     };
   }, [displayItems, viewingHistory, lastLive, outgoing, liveStreamingOwner, foldBackground, isMain, fullLog, collaborationRoles,
     detachBackground, pushGrading, adoptedPolicy, latestReplyNeedsAttention, stale, waitingOnUser, stateUnknown,
-    compactingTail, activePending, askedModel, replyModelAgent, activeModelFallback]);
+    compactingTail, activePending, askedModel, replyModelAgent, activeModelFallback, reportedModels]);
   lastLines.current = allLines;
   // The timeline split and the assistant display use the same history boundary: one feed walk per items change.
   const oldestLoadedTime = useMemo(() => loadedFrom(displayItems), [displayItems]);

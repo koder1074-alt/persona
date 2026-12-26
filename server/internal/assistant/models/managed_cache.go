@@ -20,21 +20,23 @@ import (
 const managedLaunchersCacheTTL = 5 * time.Second
 
 type managedLaunchersSnapshot struct {
-	list      []StoredLauncher
-	endpoints []string // parallel to list: NormalGatewayEndpoint(l.BaseURL) for non-Anthropic URLs
-	byName    map[string]int
-	hasDup    bool
-	channels  []StoredChannel
-	hasChans  bool
+	list               []StoredLauncher
+	endpoints          []string // parallel to list: NormalGatewayEndpoint(l.BaseURL) for non-Anthropic URLs
+	byName             map[string]int
+	hasDup             bool
+	reportedByLauncher map[string]map[string]string // launcher name -> configured pick -> reported_model (only when non-empty)
+	channels           []StoredChannel
+	hasChans           bool
 }
 
 type managedLaunchersView struct {
-	list      []StoredLauncher
-	endpoints []string
-	byName    map[string]int // nil when unindexed (e.g. ManagedSnapshotKey ctx override)
-	hasDup    bool
-	channels  []StoredChannel
-	hasChans  bool
+	list               []StoredLauncher
+	endpoints          []string
+	byName             map[string]int // nil when unindexed (e.g. ManagedSnapshotKey ctx override)
+	hasDup             bool
+	reportedByLauncher map[string]map[string]string
+	channels           []StoredChannel
+	hasChans           bool
 }
 
 func buildManagedLaunchersSnapshot(list []StoredLauncher, channels []StoredChannel) *managedLaunchersSnapshot {
@@ -46,6 +48,7 @@ func buildManagedLaunchersSnapshot(list []StoredLauncher, channels []StoredChann
 	if len(list) > 0 {
 		byName := make(map[string]int, len(list))
 		endpoints := make([]string, len(list))
+		var reportedByLauncher map[string]map[string]string
 		for i, l := range list {
 			if u := strings.TrimSpace(l.BaseURL); u != "" && !proto.AnthropicAPI(u) {
 				endpoints[i] = NormalGatewayEndpoint(u)
@@ -55,9 +58,16 @@ func buildManagedLaunchersSnapshot(list []StoredLauncher, channels []StoredChann
 				continue
 			}
 			byName[l.Name] = i
+			if rm := launcherReportedModels(l); len(rm) > 0 {
+				if reportedByLauncher == nil {
+					reportedByLauncher = make(map[string]map[string]string)
+				}
+				reportedByLauncher[l.Name] = rm
+			}
 		}
 		snap.byName = byName
 		snap.endpoints = endpoints
+		snap.reportedByLauncher = reportedByLauncher
 	}
 	return snap
 }
@@ -67,13 +77,30 @@ func (s *managedLaunchersSnapshot) view() managedLaunchersView {
 		return managedLaunchersView{}
 	}
 	return managedLaunchersView{
-		list:      s.list,
-		endpoints: s.endpoints,
-		byName:    s.byName,
-		hasDup:    s.hasDup,
-		channels:  s.channels,
-		hasChans:  s.hasChans,
+		list:               s.list,
+		endpoints:          s.endpoints,
+		byName:             s.byName,
+		hasDup:             s.hasDup,
+		reportedByLauncher: s.reportedByLauncher,
+		channels:           s.channels,
+		hasChans:           s.hasChans,
 	}
+}
+
+func (v managedLaunchersView) reportedModelsFor(name string) map[string]string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	if v.byName != nil {
+		return v.reportedByLauncher[name]
+	}
+	for _, l := range v.list {
+		if l.Name == name {
+			return launcherReportedModels(l)
+		}
+	}
+	return nil
 }
 
 func (v managedLaunchersView) findChannel(name string) string {

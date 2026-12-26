@@ -781,9 +781,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			}
 			list[i].SetListedInAgents(v.ListedInAgents && list[i].Space == "" && list[i].Origin != OriginAside)
 			fleetinventory.RestoreAsideParent(&list[i])
-			list[i].ModelPick = v.ModelPick // what its next messages run on (model_pick.go)
-			models.FillRequestedModel(&list[i])
-			models.ReconcileFoldedEffort(&list[i])
+			models.PrepareAssistantModel(&list[i], v.ModelPick)
 			fleetinventory.ApplyQueuedAndUndelivered(&list[i], v.Queued, v.Undelivered)
 			clearStoppedAgentFromAssistant(&list[i])
 			s.logicalHistory().ApplyRewindSwitch(context.Background(), &list[i])
@@ -848,6 +846,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		suggestnext.Decorate(&list[i], suggested, func(t string) bool { return risky(t) })
 	}
 	s.decorateSubagents(context.Background(), machine, list)
+	s.models().DecorateReportedModels(context.Background(), list)
 	fleetinventory.BackfillSpawnParents(machine, list, s.sameMachine, s.canonical)
 	s.decorateTodos(machine, list)
 	if len(list) > 0 && s.supervisedQuietUnreadEnabled() {
@@ -894,6 +893,7 @@ func (s *Service) decoratedSession(machine, sid string) (proto.Session, bool) {
 	row.SetHiddenByDirectory(s.hiddenByDirectory(machine, row))
 	one := []proto.Session{row}
 	s.decorateSubagents(context.Background(), machine, one)
+	s.models().DecorateReportedModels(context.Background(), one)
 	s.foldSubset(machine, one) // what the last complete list folded it as, as for a row the node lists
 	s.decorateConversationWork(machine, one)
 	return one[0], true

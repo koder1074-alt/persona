@@ -1896,6 +1896,9 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
     /// The model the session was last asked to run (`requested_model`, #26373): what it was started with, or picked in
     /// the app since; "" for its launcher's default. Nil from an older node and for an observed session.
     var requestedModel: String? = nil
+    /// Configured provider pick -> expected upstream echoed model ID mappings for this session's launcher (#43195).
+    /// Nil when none is configured or from an older hub.
+    var reportedModels: [String: String]? = nil
     /// Claude Code's permission mode and effort level right now (`SessionModes`); nil while unknown and for Codex
     /// (a Codex thread the hub drives through its app-server has an effort, never a mode).
     var permissionMode: String? = nil
@@ -2607,6 +2610,7 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         case listBackgroundTasksCount = "background_tasks_count", listWorkflowProgress = "workflow_progress"
         case title, cwd, status, launcher, model, agent, effort, efforts, capabilities, attached
         case requestedModel = "requested_model"
+        case reportedModels = "reported_models"
         case workspaceCWD = "workspace_cwd"
         case pendingEffort = "pending_effort", effortChangeFailed = "effort_change_failed"
         case hiddenByDirectory = "hidden_by_directory"
@@ -2698,6 +2702,7 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         model = try c.decodeIfPresent(String.self, forKey: .model)
         // Another type reads as absent and never drops the session; "" stays: it names the launcher's default.
         requestedModel = (try? c.decodeIfPresent(String.self, forKey: .requestedModel)).flatMap { $0 }
+        reportedModels = (try? c.decodeIfPresent([String: String].self, forKey: .reportedModels)).flatMap { $0.isEmpty ? nil : $0 }
         permissionMode = try c.decodeIfPresent(String.self, forKey: .permissionMode)
         pendingPermissionMode = Self.lenientText(c, .pendingPermissionMode)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

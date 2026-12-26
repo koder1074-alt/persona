@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bareModel, effectiveRequestedModel, markModelChanges, modelIdentity, replyModel, replyModelName, resolveAgyEffortVariant } from "./model-change";
+import { bareModel, effectiveRequestedModel, expectedReportedModel, markModelChanges, modelIdentity, replyModel, replyModelName, resolveAgyEffortVariant } from "./model-change";
 import { chatLines, type ChatLine } from "./turns";
 import type { Item } from "./types";
 
@@ -340,3 +340,52 @@ describe("reply attribution across a zero-turn segment switch (#41644)", () => {
     expect(replyModels(items)).toEqual([{ answered: AGY }, { answered: AGY }]);
   });
 });
+
+describe("provider reported_model matching (#43195)", () => {
+  const ALIAS = "gateway/team-model-alpha-cc";
+  const ALIAS_1M = "gateway/team-model-alpha-cc[1m]";
+  const BETA = "gateway/team-model-beta-cc";
+  const UPSTREAM_ALPHA = "model-alpha-20261118";
+  const UPSTREAM_BETA = "model-beta-20261118";
+  const switchNotice = (seq: number, model: string): Item =>
+    ({ id: `n${seq}#0`, seq, role: "system", kind: "notice", text: `Set model to ${model}`, model_switch: model });
+  const reportedModels = { [ALIAS]: UPSTREAM_ALPHA };
+
+  it("resolves expectedReportedModel strictly by configured pick ID (with optional window suffix)", () => {
+    expect(expectedReportedModel(ALIAS, reportedModels)).toBe(UPSTREAM_ALPHA);
+    expect(expectedReportedModel(ALIAS_1M, reportedModels)).toBe(UPSTREAM_ALPHA);
+    expect(expectedReportedModel(BETA, reportedModels)).toBeUndefined();
+  });
+
+  it("suppresses false-positive mismatch when answered matches configured reported_model while keeping raw IDs", () => {
+    const lines = chatLines([user(1, "q1"), said(2, UPSTREAM_ALPHA)], { asked: ALIAS_1M, reportedModels });
+    const models = lines.flatMap((l) => (l.kind === "segment" && l.seg.replyModel ? [l.seg.replyModel] : []));
+    expect(models).toEqual([{ answered: UPSTREAM_ALPHA, picked: ALIAS_1M }]);
+
+    // Even when upstream echoes the bare model without date suffix, sameModelId(expected, answered) matches.
+    const bareLines = chatLines([user(1, "q1"), said(2, "model-alpha")], { asked: ALIAS_1M, reportedModels });
+    const bareModels = bareLines.flatMap((l) => (l.kind === "segment" && l.seg.replyModel ? [l.seg.replyModel] : []));
+    expect(bareModels).toEqual([{ answered: "model-alpha", picked: ALIAS_1M }]);
+  });
+
+  it("still warns on a real gateway downgrade or silent swap", () => {
+    const lines = chatLines([user(1, "q1"), said(2, UPSTREAM_BETA)], { asked: ALIAS_1M, reportedModels });
+    const models = lines.flatMap((l) => (l.kind === "segment" && l.seg.replyModel ? [l.seg.replyModel] : []));
+    expect(models).toEqual([{ answered: UPSTREAM_BETA, picked: ALIAS_1M, off: true }]);
+  });
+
+  it("never carries an earlier model's reported_model across a model_switch to another model", () => {
+    const items = [
+      user(1, "q1"), said(2, UPSTREAM_ALPHA),
+      switchNotice(3, BETA),
+      user(4, "q2"), said(5, UPSTREAM_ALPHA),
+    ];
+    const lines = chatLines(items, { asked: BETA, reportedModels });
+    const models = lines.flatMap((l) => (l.kind === "segment" && l.seg.replyModel ? [l.seg.replyModel] : []));
+    expect(models).toEqual([
+      { answered: UPSTREAM_ALPHA },
+      { answered: UPSTREAM_ALPHA, picked: BETA, switched: BETA, off: true },
+    ]);
+  });
+});
+

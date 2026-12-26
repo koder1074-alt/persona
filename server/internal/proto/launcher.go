@@ -545,6 +545,10 @@ type ProviderModel struct {
 	// lists the id (#22753); persisting the marker with the model list makes that protection survive save and
 	// reopen. It is metadata only and never changes how the model is resolved or launched.
 	Manual bool `json:"manual,omitempty"`
+	// ReportedModel is the upstream model ID the gateway is known to echo back for this model when requests use a
+	// route alias (for example requesting "gateway/team-alpha-cc" while replies echo "model-alpha-20261118").
+	// Empty means no alias expectation is declared; reply-model comparison then checks only the requested ID itself.
+	ReportedModel string `json:"reported_model,omitempty"`
 }
 
 // BearerAuth: the launcher's key goes as Authorization: Bearer (ANTHROPIC_AUTH_TOKEN) rather than x-api-key.

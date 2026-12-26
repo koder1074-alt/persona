@@ -409,6 +409,9 @@ export interface Session {
   /** A Persona-managed session: the last model ID its process was started with, "" its launcher's default; absent from
    *  an observed session or an older node (docs/protocol/protocol.md, "Summary rows"). */
   requested_model?: string;
+  /** Configured provider pick -> expected upstream echoed model ID mappings for this session's launcher (#43195).
+   *  Present only when the session's launcher declares at least one ProviderModel.reported_model. */
+  reported_models?: Record<string, string>;
   permission_mode?: string;
   effort?: string;
   /** This Claude Code may switch to Allow All while it runs: it was started with a flag that allows it (#1379). */

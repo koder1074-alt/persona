@@ -13,6 +13,7 @@
   "model_duplicate": "モデル{id}が重複しています",
   "model_context_int": "モデル{id}のコンテキストウィンドウは整数で入力してください",
   "model_effort_unsupported": "モデル{id}のデフォルトの思考の強さが、サポートされている強さに含まれていません",
+  "model_reported_invalid": "モデル{id}の上流応答モデルIDは{max}文字以内で、改行や制御文字を含めないでください",
   "pick_default": "デフォルトのモデルを選んでください",
   "add_model": "モデルを1つ以上選択または追加してください",
   "default_unchecked": "デフォルトのモデルは選択したモデルの中から選んでください",

@@ -1805,6 +1805,8 @@ export interface ChatLinesOptions {
   replyModelAgent?: string;
   /** The live session's fallback record can corroborate the newest reply if its model matches the fallback target. */
   activeModelFallback?: ModelRefusal;
+  /** Configured provider pick -> expected upstream echoed model ID mappings for this session's launcher (#43195). */
+  reportedModels?: Readonly<Record<string, string>>;
 }
 
 const COMPACT_COMMAND_RE = /^\/compact(?:\s|$)/;
