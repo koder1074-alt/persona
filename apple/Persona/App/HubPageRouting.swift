@@ -199,6 +199,9 @@ extension AppModel {
             return .sheet(.machine(MachineRef(group: group, id: id)))
         case .extensionPage(let ext, let ui, let state):
             return openExtension(ExtensionSystemLink(owner: ext, ui: ui, group: group, state: state)) ? .opened : nil
+        case .photoReview:
+            // PR 1 deep-link foundation; native grid review sheet is wired in PR 3.
+            return nil
         case .agents:
             selectedTab = .chats
         #if os(iOS)

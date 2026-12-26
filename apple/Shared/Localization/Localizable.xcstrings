@@ -340799,6 +340799,374 @@
           }
         }
       }
+    },
+    "Invalid photo arguments; nothing will be changed.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid photo arguments; nothing will be changed."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写真のパラメータが無効なため、変更は行われません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "照片参数无效，不会进行任何修改。"
+          }
+        }
+      }
+    },
+    "Mark %lld photo library item(s) as favorite?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mark %lld photo library item(s) as favorite?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写真ライブラリの %lld 件をお気に入りに追加しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 %lld 项照片图库内容设为收藏？"
+          }
+        }
+      }
+    },
+    "Remove %lld photo library item(s) from Favorites?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove %lld photo library item(s) from Favorites?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写真ライブラリの %lld 件をお気に入りから外しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 %lld 项照片图库内容取消收藏？"
+          }
+        }
+      }
+    },
+    "Invalid album arguments; no album will be created.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid album arguments; no album will be created."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アルバムのパラメータが無効なため、作成されません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "相簿参数无效，不会创建相簿。"
+          }
+        }
+      }
+    },
+    "Create Photos album “%@”?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Create Photos album “%@”?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写真アルバム「%@」を作成しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "创建照片相簿「%@」？"
+          }
+        }
+      }
+    },
+    "Add %lld item(s) to Photos album “%@”?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add %1$lld item(s) to Photos album “%2$@”?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写真アルバム「%2$@」に %1$lld 件を追加しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 %1$lld 项添加到照片相簿「%2$@」？"
+          }
+        }
+      }
+    },
+    "Remove %lld item(s) from Photos album “%@”? They will stay in your Photos library.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remove %1$lld item(s) from Photos album “%2$@”? They will stay in your Photos library."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写真アルバム「%2$@」から %1$lld 件を外しますか？写真ライブラリには残ります。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从照片相簿「%2$@」中移除 %1$lld 项？（不会从照片图库删除）"
+          }
+        }
+      }
+    },
+    "Invalid delete arguments; nothing will be deleted.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Invalid delete arguments; nothing will be deleted."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除パラメータが無効なため、削除は行われません。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "删除参数无效，不会删除任何照片。"
+          }
+        }
+      }
+    },
+    "Delete %lld item(s) from Photos?": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Delete %lld item(s) from Photos?"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写真から %lld 件を削除しますか？"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "从照片中删除 %lld 项？"
+          }
+        }
+      }
+    },
+    "Types: %lld photo(s), %lld video(s), %lld other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Types: %1$lld photo(s), %2$lld video(s), %3$lld other"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "種類：写真 %1$lld 件、ビデオ %2$lld 件、その他 %3$lld 件"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "类型：%1$lld 张照片、%2$lld 段视频、%3$lld 项其他"
+          }
+        }
+      }
+    },
+    "Types: %lld photo(s), %lld video(s)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Types: %1$lld photo(s), %2$lld video(s)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "種類：写真 %1$lld 件、ビデオ %2$lld 件"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "类型：%1$lld 张照片、%2$lld 段视频"
+          }
+        }
+      }
+    },
+    "Types: %lld photo(s)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Types: %lld photo(s)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "種類：写真 %lld 件"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "类型：%lld 张照片"
+          }
+        }
+      }
+    },
+    "Types: %lld video(s)": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Types: %lld video(s)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "種類：ビデオ %lld 件"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "类型：%lld 段视频"
+          }
+        }
+      }
+    },
+    "Date: %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Date: %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日付：%@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日期：%@"
+          }
+        }
+      }
+    },
+    "Date range: %@ – %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Date range: %1$@ – %2$@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "期間：%1$@ – %2$@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日期范围：%1$@ – %2$@"
+          }
+        }
+      }
+    },
+    "iOS will move deleted items to Recently Deleted (recoverable for 30 days) and show the system Photos confirmation prompt.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS will move deleted items to Recently Deleted (recoverable for 30 days) and show the system Photos confirmation prompt."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除された項目は「最近削除した項目」（30日間復元可能）に移動され、システムの写真確認ダイアログが表示されます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iOS 会将删除内容移至“最近删除”（30 天内可恢复），并弹出系统照片删除确认。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"
