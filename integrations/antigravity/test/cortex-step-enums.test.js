@@ -6,7 +6,8 @@ import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createDesktopRuntime } from '../lib/desktop.js'
 import { completedReply, readTranscript, rememberObservedWake, stepsToItems, transcriptState } from '../lib/map.js'
-import { completionDue, createTurnCompletions, scanLiveWakes, turnCompletionEvidence } from '../lib/turn-lifecycle.js'
+import { isAgentIntroducedHead, isOrcaWorkerHead, isScheduledHead, ORCA_WORKER_PREAMBLE } from '../lib/summary-db.js'
+import { completionDue, createTurnCompletions, explicitInput, isRelevantTurnStep, joinedTurnFailure, scanLiveWakes, turnCompletionEvidence } from '../lib/turn-lifecycle.js'
 import { createWorkProgress } from '../lib/work-progress.js'
 
 const transcriptStatus = (steps, summary) => transcriptState(steps, summary).status
@@ -291,4 +292,98 @@ test('desktop runtime status reports done for CORTEX_STEP_STATUS_DONE and idle f
   const byId = new Map(node.last('runtime.sessions').sessions.map((s) => [s.session_id, s]))
   assert.equal(byId.get(`desktop-agy-${doneId}`)?.status, 'done', 'CORTEX_STEP_STATUS_DONE reply should be done')
   assert.equal(byId.get(`desktop-agy-${errId}`)?.status, 'idle', 'DONE planner reply with error should be idle')
+})
+
+test('summary-db head classifiers normalize CORTEX_STEP_TYPE_* and CORTEX_STEP_SOURCE_* enums', () => {
+  // Normal user prompts with Cortex-prefixed source must NOT be misclassified as agent-introduced.
+  assert.equal(isAgentIntroducedHead([{ type: 'USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT' }]), false)
+  assert.equal(isAgentIntroducedHead([{ type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT' }]), false)
+  assert.equal(isAgentIntroducedHead([{ type: 'USER_INPUT', source: 'CORTEX_STEP_SOURCE_SYSTEM' }]), false)
+  assert.equal(isAgentIntroducedHead([{ type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_SYSTEM' }]), false)
+
+  // Agent-introduced prompts with Cortex-prefixed type/source MUST be detected.
+  assert.equal(isAgentIntroducedHead([{ type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_AGENT' }]), true)
+  assert.equal(isAgentIntroducedHead([{ type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'AGENT' }]), true)
+  assert.equal(isAgentIntroducedHead([{ type: 'CORTEX_STEP_TYPE_SYSTEM_MESSAGE' }]), true)
+
+  // Scheduled-run head detection handles Cortex-prefixed type and source while rejecting malformed sources.
+  const schedContent = '<USER_REQUEST>\n[SCHEDULED_RUN] id=run-1 task=daily mode=auto\nCheck status'
+  assert.equal(isScheduledHead({ step_index: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT', content: schedContent }), true)
+  assert.equal(isScheduledHead({ step_index: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', content: schedContent }), true)
+  assert.equal(isScheduledHead({ step_index: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_AGENT', content: schedContent }), false)
+  assert.equal(isScheduledHead({ step_index: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 123, content: schedContent }), false)
+
+  // Orca worker preamble detection handles CORTEX_STEP_TYPE_USER_INPUT.
+  assert.equal(isOrcaWorkerHead([{ type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT', content: `<USER_REQUEST>\n${ORCA_WORKER_PREAMBLE}\nTask` }]), true)
+  assert.equal(isOrcaWorkerHead([{ type: 'CORTEX_STEP_TYPE_USER_INPUT', content: 'Normal user prompt' }]), false)
+})
+
+test('turn-lifecycle helpers normalize CORTEX_STEP_TYPE_* and CORTEX_STEP_SOURCE_* enums', () => {
+  assert.equal(explicitInput({ type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT' }), true)
+  assert.equal(explicitInput({ type: 'CORTEX_STEP_TYPE_USER_INPUT' }), true)
+  assert.equal(explicitInput({ type: 'USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT' }), true)
+  assert.equal(explicitInput({ type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_AGENT' }), false)
+  assert.equal(explicitInput({ type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_SYSTEM' }), false)
+
+  for (const type of [
+    'CORTEX_STEP_TYPE_USER_INPUT',
+    'CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+    'CORTEX_STEP_TYPE_GENERIC',
+    'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+  ]) {
+    assert.equal(isRelevantTurnStep({ type }), true, `isRelevantTurnStep should accept ${type}`)
+  }
+
+  const errStep = { step_index: 2, type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', created_at: AT2, error: 'upstream 503' }
+  const joinedSteps = [
+    { step_index: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT', created_at: AT0, content: 'First' },
+    { step_index: 1, type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT', created_at: AT1, content: 'Second' },
+    errStep,
+  ]
+  const failed = joinedTurnFailure({
+    exportedBaseMax: -1,
+    exportBaseInputs: 0,
+    inputCount: 2,
+    initialInputOrdinal: 1,
+    exportBranch: 'b1',
+    foregroundAt: 0,
+    streamingText: '',
+    activeThoughtStep: null,
+    pendingThought: '',
+    liveSteps: [],
+  }, { history: 'h1', branch: 'b1', steps: joinedSteps })
+  assert.equal(failed, errStep, 'joinedTurnFailure should recognize Cortex-prefixed user input and error steps')
+
+  const genStep = { step_index: 2, type: 'CORTEX_STEP_TYPE_GENERIC', status: 'CORTEX_STEP_STATUS_DONE', created_at: AT1, content: 'ok' }
+  assert.ok(turnCompletionEvidence('h1', genStep)?.idle, 'turnCompletionEvidence should hash CORTEX_STEP_TYPE_GENERIC')
+  const written = new Map()
+  const store = createTurnCompletions({ read: (id) => written.get(id), write: (id, v) => written.set(id, v) })
+  const exported = {
+    history: 'h1',
+    branch: 'b1',
+    steps: [
+      { step_index: 0, type: 'CORTEX_STEP_TYPE_USER_INPUT', source: 'CORTEX_STEP_SOURCE_USER_EXPLICIT', status: 'CORTEX_STEP_STATUS_DONE', created_at: AT0, content: 'Run' },
+      { step_index: 1, type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', created_at: AT0, tool_calls: [{ name: 'run_command' }] },
+      genStep,
+    ],
+  }
+  store.rememberSettledTurn(PARENT, {
+    base: { history: 'h0', branch: 'b1', steps: [] },
+    exportedBaseMax: -1,
+    inputCount: 1,
+    streamingText: '',
+    activeThoughtStep: null,
+    pendingThought: '',
+    liveSteps: [genStep],
+    toolActivity: true,
+    liveToolsById: new Map([['t1', {}]]),
+  }, exported)
+  assert.equal(store.matchesSettledTurn(PARENT, exported), 'idle')
+  assert.equal(store.matchesSettledMeta(PARENT, {
+    history: 'h1',
+    branch: 'b1',
+    lastRelevant: genStep,
+    explicitInputCount: 1,
+    genericAfterBase: () => 1,
+  }), 'idle')
 })
