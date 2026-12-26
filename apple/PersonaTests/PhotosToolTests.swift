@@ -111,6 +111,42 @@ struct PhotosToolTests {
         #expect(empty.window.nextOffset == nil)
     }
 
+    @Test func paginationWindowAvoidsOverflowNearIntMax() {
+        let items = Array(1...50)
+
+        let atMax = PhotosPaginationWindow.slice(items, offset: Int.max, limit: 20)
+        #expect(atMax.page.isEmpty)
+        #expect(atMax.window.totalCount == 50)
+        #expect(atMax.window.offset == Int.max)
+        #expect(atMax.window.returnedCount == 0)
+        #expect(!atMax.window.hasMore)
+        #expect(atMax.window.nextOffset == nil)
+
+        let nearMax = PhotosPaginationWindow.slice(items, offset: Int.max - 5, limit: 20)
+        #expect(nearMax.page.isEmpty)
+        #expect(nearMax.window.totalCount == 50)
+        #expect(nearMax.window.offset == Int.max - 5)
+        #expect(nearMax.window.returnedCount == 0)
+        #expect(!nearMax.window.hasMore)
+        #expect(nearMax.window.nextOffset == nil)
+
+        #expect(PhotosPaginationWindow.pageRange(totalCount: 50, offset: Int.max, limit: 20).isEmpty)
+        #expect(PhotosPaginationWindow.pageRange(totalCount: 50, offset: Int.max - 5, limit: 20).isEmpty)
+        #expect(PhotosPaginationWindow.pageRange(totalCount: 50, offset: 10, limit: Int.max) == 10..<50)
+
+        let overflowingWindow = PhotosPaginationWindow(totalCount: 50, offset: Int.max - 5, returnedCount: 10)
+        #expect(!overflowingWindow.hasMore)
+        #expect(overflowingWindow.nextOffset == nil)
+
+        let maxTotalHasMore = PhotosPaginationWindow(totalCount: Int.max, offset: Int.max - 5, returnedCount: 3)
+        #expect(maxTotalHasMore.hasMore)
+        #expect(maxTotalHasMore.nextOffset == Int.max - 2)
+
+        let maxTotalDone = PhotosPaginationWindow(totalCount: Int.max, offset: Int.max - 5, returnedCount: 5)
+        #expect(!maxTotalDone.hasMore)
+        #expect(maxTotalDone.nextOffset == nil)
+    }
+
     // MARK: - Batch limits & write argument parsing
 
     @Test func batchParsersEnforceCapsAndDeduplicateInOrder() throws {

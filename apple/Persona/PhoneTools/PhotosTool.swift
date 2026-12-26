@@ -96,23 +96,33 @@ nonisolated struct PhotosPaginationWindow: Sendable, Equatable {
     var returnedCount: Int
 
     var hasMore: Bool {
-        offset + returnedCount < totalCount
+        let safeTotal = max(0, totalCount)
+        let safeOffset = max(0, offset)
+        let safeReturned = max(0, returnedCount)
+        guard safeOffset < safeTotal else { return false }
+        return safeReturned < safeTotal - safeOffset
     }
 
     var nextOffset: Int? {
-        hasMore ? offset + returnedCount : nil
+        guard hasMore else { return nil }
+        return max(0, offset) + max(0, returnedCount)
+    }
+
+    static func pageRange(totalCount: Int, offset: Int, limit: Int) -> Range<Int> {
+        let safeTotal = max(0, totalCount)
+        let safeOffset = max(0, offset)
+        let safeLimit = max(1, limit)
+        let start = min(safeOffset, safeTotal)
+        let available = safeTotal - start
+        let pageCount = min(safeLimit, available)
+        return start..<(start + pageCount)
     }
 
     static func slice<T>(_ items: [T], offset: Int, limit: Int) -> (page: [T], window: PhotosPaginationWindow) {
         let safeOffset = max(0, offset)
-        let safeLimit = max(1, limit)
-        let total = items.count
-        guard safeOffset < total else {
-            return ([], PhotosPaginationWindow(totalCount: total, offset: safeOffset, returnedCount: 0))
-        }
-        let end = min(total, safeOffset + safeLimit)
-        let page = Array(items[safeOffset..<end])
-        return (page, PhotosPaginationWindow(totalCount: total, offset: safeOffset, returnedCount: page.count))
+        let range = pageRange(totalCount: items.count, offset: safeOffset, limit: limit)
+        let page = range.isEmpty ? [] : Array(items[range])
+        return (page, PhotosPaginationWindow(totalCount: items.count, offset: safeOffset, returnedCount: page.count))
     }
 }
 
@@ -1029,14 +1039,17 @@ nonisolated private enum PhotosLibraryWorker {
         var matchedCount = 0
         var rows: [JSONValue] = []
         var briefs: [PhotoBriefMetadata] = []
-        let start = query.offset
-        let end = query.offset + query.limit
+        let pageRange = PhotosPaginationWindow.pageRange(
+            totalCount: fetched.count,
+            offset: query.offset,
+            limit: query.limit
+        )
 
         fetched.enumerateObjects { asset, _, _ in
             if query.screenshotsOnly && !asset.mediaSubtypes.contains(.photoScreenshot) {
                 return
             }
-            if matchedCount >= start && matchedCount < end {
+            if pageRange.contains(matchedCount) {
                 rows.append(PhotosTool.encode(asset, includeSize: query.includeSize))
                 briefs.append(briefMetadata(for: asset))
             }
