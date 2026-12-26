@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nwverse/persona-extensions/pluginkit"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -73,9 +74,15 @@ func (l *Library) Import(name, src string) (string, error) {
 		if n > 1 {
 			got = fmt.Sprintf("%s (%d)%s", stem, n, ext)
 		}
-		dst := filepath.Join(l.Dir, got)
+		// name was reduced to a single base component above (backslashes folded
+		// before Base), so the shared primitive confirms the destination stays
+		// inside the books folder and adds symlink-escape protection.
+		dst, err := pluginkit.JoinUnder(l.Dir, got)
+		if err != nil {
+			return "", err
+		}
 		// a hard link never replaces a file that is there; across file systems the copy is made the same way
-		err := os.Link(src, dst)
+		err = os.Link(src, dst)
 		if err == nil {
 			_ = os.Remove(src)
 			return got, nil

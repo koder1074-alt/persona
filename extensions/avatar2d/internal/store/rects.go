@@ -1,12 +1,13 @@
 package store
 
 import (
-	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // isRect reports whether v is [x, y, w, h]: four numbers (not bools).
@@ -189,8 +190,10 @@ func unsafeRef(value string, dirs []string, top string) bool {
 	}
 	for _, d := range dirs {
 		full := filepath.Clean(filepath.Join(d, filepath.FromSlash(value)))
-		rel, err := filepath.Rel(top, full)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		// ResolveUnder checks both the lexical location and symlink escapes;
+		// the segment and backslash rejection above stays as the caller's
+		// stricter policy.
+		if _, err := pluginkit.ResolveUnder(top, full); err != nil {
 			return true
 		}
 	}
@@ -212,13 +215,14 @@ func referencedImages(root string, refs [][2]string, prefix string) []imgInfo {
 			continue
 		}
 		seen[value] = true
-		full := filepath.Join(top, filepath.FromSlash(value))
-		real, err := filepath.EvalSymlinks(full)
+		// JoinUnder confines the reference and rejects symlinks that leave the
+		// root; the returned path is lexical, so resolve it for pngInfo.
+		full, err := pluginkit.JoinUnder(top, value)
 		if err != nil {
 			continue
 		}
-		rel, err := filepath.Rel(top, real)
-		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		real, err := filepath.EvalSymlinks(full)
+		if err != nil {
 			continue
 		}
 		w, h, depth, ok := pngInfo(real)
