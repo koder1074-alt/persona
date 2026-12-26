@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // What the connector keeps, in the extension's own data directory (initialize's extension.data_dir), not in the
@@ -143,28 +145,7 @@ func (s store) write(name string, v any) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(s.dir, "."+name+".*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	_, err = f.Write(b)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(tmp, 0o600)
-	}
-	if err == nil {
-		err = os.Rename(tmp, filepath.Join(s.dir, name))
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return err
+	return pluginkit.WriteFileAtomic(filepath.Join(s.dir, name), b, 0o600)
 }
 
 // remove removes name.
