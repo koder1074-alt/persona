@@ -850,6 +850,178 @@ func f(w http.ResponseWriter, r *http.Request, x int) {
 	}
 }
 
+// TestStreamUnknownBodyReplacementIsUnbounded pins fail-closed behavior: an
+// unknown wrapper or expression assigned to Body must not be treated as a
+// safe in-memory replacement, while concrete memory readers are accepted.
+func TestStreamUnknownBodyReplacementIsUnbounded(t *testing.T) {
+	bad := []string{
+		`package p
+import (
+	"io"
+	"net/http"
+)
+func wrap(io.Reader) io.ReadCloser { return nil }
+func f(r *http.Request) {
+	r.Body = wrap(r.Body)
+	_ = r.ParseForm()
+}
+`,
+		`package p
+import (
+	"bufio"
+	"net/http"
+)
+func unknownWrapper() io.ReadCloser { return nil }
+func f(r *http.Request) {
+	r.Body = unknownWrapper()
+	_ = bufio.NewScanner(r.Body)
+}
+`,
+		`package p
+import (
+	"io"
+	"net/http"
+)
+func f(r *http.Request, next io.ReadCloser) {
+	r.Body = next
+	_ = r.ParseForm()
+}
+`,
+	}
+	for i, src := range bad {
+		findings, err := ScanStreamFile("extensions/planted/replace_bad.go", []byte(src))
+		if err != nil {
+			t.Fatalf("case %d: %v", i, err)
+		}
+		if len(findings) != 1 {
+			t.Fatalf("case %d: want 1 finding for unknown Body replacement, got %v", i, findings)
+		}
+	}
+
+	good := []string{
+		`package p
+import "net/http"
+func f(r *http.Request) {
+	r.Body = http.NoBody
+	_ = r.ParseForm()
+}
+`,
+		`package p
+import (
+	"io"
+	"net/http"
+	"strings"
+)
+func f(r *http.Request) {
+	r.Body = io.NopCloser(strings.NewReader("hello"))
+	_ = r.ParseForm()
+}
+`,
+		`package p
+import (
+	"bytes"
+	"io"
+	"net/http"
+)
+func f(r *http.Request) {
+	r.Body = io.NopCloser(bytes.NewReader([]byte("hello")))
+	_ = r.ParseForm()
+}
+`,
+		`package p
+import (
+	"bytes"
+	"net/http"
+)
+func f(r *http.Request) {
+	r.Body = bytes.NewBufferString("hello")
+	_ = r.ParseForm()
+}
+`,
+	}
+	for i, src := range good {
+		findings, err := ScanStreamFile("extensions/planted/replace_good.go", []byte(src))
+		if err != nil {
+			t.Fatalf("good case %d: %v", i, err)
+		}
+		if len(findings) != 0 {
+			t.Fatalf("good case %d: want 0 findings for proven in-memory Body, got %v", i, findings)
+		}
+	}
+}
+
+// TestStreamHandleReassignmentClearsStaleBounds ensures a fresh response does
+// not inherit the previous Body's bounded mark, while same-Body request
+// transforms (WithContext/Clone) preserve it.
+func TestStreamHandleReassignmentClearsStaleBounds(t *testing.T) {
+	t.Run("new response resets stale bound state", func(t *testing.T) {
+		src := `package p
+import (
+	"bufio"
+	"io"
+	"net/http"
+)
+func f(resp *http.Response) {
+	resp.Body = io.LimitReader(resp.Body, 4096)
+	resp, _ = http.Get("https://example.invalid/")
+	_ = bufio.NewScanner(resp.Body)
+}
+`
+		findings, err := ScanStreamFile("extensions/planted/reassign.go", []byte(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(findings) != 1 {
+			t.Fatalf("want 1 finding after response reassignment, got %v", findings)
+		}
+	})
+
+	sameBody := []struct {
+		name string
+		src  string
+	}{
+		{
+			name: "WithContext preserves bound body",
+			src: `package p
+import (
+	"context"
+	"net/http"
+)
+func f(ctx context.Context, w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	r = r.WithContext(ctx)
+	_ = r.ParseForm()
+}
+`,
+		},
+		{
+			name: "Clone preserves bound body",
+			src: `package p
+import (
+	"context"
+	"net/http"
+)
+func f(ctx context.Context, w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	r = r.Clone(ctx)
+	_ = r.ParseForm()
+}
+`,
+		},
+	}
+	for _, tc := range sameBody {
+		t.Run(tc.name, func(t *testing.T) {
+			findings, err := ScanStreamFile("extensions/planted/samebody.go", []byte(tc.src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(findings) != 0 {
+				t.Fatalf("want 0 findings for same-Body transform, got %v", findings)
+			}
+		})
+	}
+}
+
 func TestScanStreamExtensionsDirSkipsTestAndVendor(t *testing.T) {
 	root := t.TempDir()
 	mustWriteStream(t, filepath.Join(root, "extensions", "example", "client.go"), `package example

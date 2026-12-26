@@ -77,19 +77,23 @@ type streamFlow struct {
 	fset    *token.FileSet
 	relPath string
 
-	bufioAliases map[string]bool
-	xmlAliases   map[string]bool
-	csvAliases   map[string]bool
-	ioAliases    map[string]bool
-	httpAliases  map[string]bool
-	extAliases   map[string]bool
+	bufioAliases   map[string]bool
+	xmlAliases     map[string]bool
+	csvAliases     map[string]bool
+	ioAliases      map[string]bool
+	httpAliases    map[string]bool
+	extAliases     map[string]bool
+	stringsAliases map[string]bool
+	bytesAliases   map[string]bool
 
-	dotBufio bool
-	dotXML   bool
-	dotCSV   bool
-	dotIO    bool
-	dotHTTP  bool
-	dotExt   bool
+	dotBufio   bool
+	dotXML     bool
+	dotCSV     bool
+	dotIO      bool
+	dotHTTP    bool
+	dotExt     bool
+	dotStrings bool
+	dotBytes   bool
 
 	findings  []Finding
 	nextSymID int
@@ -209,14 +213,16 @@ func EvaluateStreamBaseline(findings []Finding, baseline map[string]int) []strin
 
 func scanStreamAST(fset *token.FileSet, relPath string, file *ast.File) []Finding {
 	base := &streamFlow{
-		fset:         fset,
-		relPath:      relPath,
-		bufioAliases: map[string]bool{},
-		xmlAliases:   map[string]bool{},
-		csvAliases:   map[string]bool{},
-		ioAliases:    map[string]bool{},
-		httpAliases:  map[string]bool{},
-		extAliases:   map[string]bool{},
+		fset:           fset,
+		relPath:        relPath,
+		bufioAliases:   map[string]bool{},
+		xmlAliases:     map[string]bool{},
+		csvAliases:     map[string]bool{},
+		ioAliases:      map[string]bool{},
+		httpAliases:    map[string]bool{},
+		extAliases:     map[string]bool{},
+		stringsAliases: map[string]bool{},
+		bytesAliases:   map[string]bool{},
 	}
 	base.collectImports(file)
 
@@ -261,23 +267,27 @@ func scanStreamAST(fset *token.FileSet, relPath string, file *ast.File) []Findin
 
 func (f *streamFlow) freshFlow() *streamFlow {
 	return &streamFlow{
-		fset:         f.fset,
-		relPath:      f.relPath,
-		bufioAliases: f.bufioAliases,
-		xmlAliases:   f.xmlAliases,
-		csvAliases:   f.csvAliases,
-		ioAliases:    f.ioAliases,
-		httpAliases:  f.httpAliases,
-		extAliases:   f.extAliases,
-		dotBufio:     f.dotBufio,
-		dotXML:       f.dotXML,
-		dotCSV:       f.dotCSV,
-		dotIO:        f.dotIO,
-		dotHTTP:      f.dotHTTP,
-		dotExt:       f.dotExt,
-		nextSymID:    1,
-		scopes:       []map[string]*streamSym{map[string]*streamSym{}},
-		field:        map[string]streamBodyState{},
+		fset:           f.fset,
+		relPath:        f.relPath,
+		bufioAliases:   f.bufioAliases,
+		xmlAliases:     f.xmlAliases,
+		csvAliases:     f.csvAliases,
+		ioAliases:      f.ioAliases,
+		httpAliases:    f.httpAliases,
+		extAliases:     f.extAliases,
+		stringsAliases: f.stringsAliases,
+		bytesAliases:   f.bytesAliases,
+		dotBufio:       f.dotBufio,
+		dotXML:         f.dotXML,
+		dotCSV:         f.dotCSV,
+		dotIO:          f.dotIO,
+		dotHTTP:        f.dotHTTP,
+		dotExt:         f.dotExt,
+		dotStrings:     f.dotStrings,
+		dotBytes:       f.dotBytes,
+		nextSymID:      1,
+		scopes:         []map[string]*streamSym{map[string]*streamSym{}},
+		field:          map[string]streamBodyState{},
 	}
 }
 
@@ -304,6 +314,10 @@ func (f *streamFlow) collectImports(file *ast.File) {
 			f.addAlias(alias, "http", &f.dotHTTP, f.httpAliases)
 		case "github.com/nwverse/persona/sdk/go/ext":
 			f.addAlias(alias, "ext", &f.dotExt, f.extAliases)
+		case "strings":
+			f.addAlias(alias, "strings", &f.dotStrings, f.stringsAliases)
+		case "bytes":
+			f.addAlias(alias, "bytes", &f.dotBytes, f.bytesAliases)
 		}
 	}
 }
@@ -337,23 +351,82 @@ func (f *streamFlow) define(name string, origin streamSym) *streamSym {
 	return sym
 }
 
-func (f *streamFlow) assign(name string, origin streamSym) {
-	if sym, found := f.resolve(name); found {
-		// An unmodeled helper (for example client = guardRedirects(client))
-		// commonly returns the same HTTP handle; preserve the static role for
-		// request/response/client/writer symbols so a later Do/Body use stays
-		// tracked. Body aliases intentionally downgrade on unknown transforms.
-		if origin.kind == streamOther &&
-			(sym.kind == streamRequest || sym.kind == streamResponse ||
-				sym.kind == streamClient || sym.kind == streamWriter) {
-			return
-		}
-		sym.kind = origin.kind
-		sym.bodyKey = origin.bodyKey
-		sym.bounded = origin.bounded
+func (f *streamFlow) assign(name string, origin streamSym, rhs ast.Expr) {
+	sym, found := f.resolve(name)
+	if !found {
+		f.define(name, origin)
 		return
 	}
-	f.define(name, origin)
+
+	switch sym.kind {
+	case streamRequest, streamResponse:
+		// WithContext/Clone return a handle that shares the same Body, so the
+		// existing bound state stays valid.
+		if f.isSameBodyTransform(rhs, sym) {
+			return
+		}
+		// The handle now denotes a different request/response, or an unknown
+		// value that could wrap one. The previous Body's bound mark is keyed by
+		// symbol id and must not carry over; fail closed to unbounded.
+		f.field[f.symFieldKey(sym)] = streamBodyUnbounded
+		if origin.kind != streamOther {
+			sym.kind = origin.kind
+			sym.bodyKey = origin.bodyKey
+			sym.bounded = origin.bounded
+		}
+		return
+	case streamBody:
+		switch {
+		case origin.kind == streamBody:
+			sym.kind = streamBody
+			sym.bodyKey = origin.bodyKey
+			sym.bounded = origin.bounded
+		case f.isProvenMemoryBody(rhs):
+			// Reassigned to a statically in-memory reader (strings/bytes): no
+			// longer an HTTP body.
+			sym.kind = streamOther
+			sym.bodyKey = ""
+			sym.bounded = false
+		default:
+			// Unknown wrapper around the previous body: keep it tracked as an
+			// unbounded HTTP body rather than silently downgrading.
+			sym.kind = streamBody
+			sym.bounded = false
+		}
+		return
+	case streamClient, streamWriter:
+		// An unmodeled helper (for example client = guardRedirects(client))
+		// commonly returns the same client/writer; preserve the role.
+		if origin.kind == streamOther {
+			return
+		}
+	}
+
+	sym.kind = origin.kind
+	sym.bodyKey = origin.bodyKey
+	sym.bounded = origin.bounded
+}
+
+// isSameBodyTransform reports whether rhs is req.WithContext(ctx) or
+// req.Clone(...), which share the underlying Body with the receiver symbol.
+func (f *streamFlow) isSameBodyTransform(expr ast.Expr, sym *streamSym) bool {
+	call, ok := stripParens(expr).(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	if sel.Sel.Name != "WithContext" && sel.Sel.Name != "Clone" {
+		return false
+	}
+	recv, ok := stripParens(sel.X).(*ast.Ident)
+	if !ok {
+		return false
+	}
+	recvSym, found := f.resolve(recv.Name)
+	return found && recvSym.id == sym.id
 }
 
 func (f *streamFlow) resolve(name string) (*streamSym, bool) {
@@ -1027,7 +1100,7 @@ func (f *streamFlow) handleAssign(stmt *ast.AssignStmt) {
 			if stmt.Tok == token.DEFINE {
 				f.define(left.Name, origin)
 			} else {
-				f.assign(left.Name, origin)
+				f.assign(left.Name, origin, rhs)
 			}
 		case *ast.SelectorExpr:
 			if left.Sel.Name == "Body" {
@@ -1056,8 +1129,55 @@ func (f *streamFlow) setBodyField(sel *ast.SelectorExpr, rhs ast.Expr, index int
 	case streamRequest, streamResponse:
 		f.field[key] = streamBodyUnbounded
 	default:
-		f.field[key] = streamBodyReplaced
+		// Only statically proven in-memory sources (strings/bytes readers,
+		// http.NoBody) are safe replacements. Any unknown wrapper or value
+		// could still expose the HTTP body, so fail closed to unbounded.
+		if f.isProvenMemoryBody(rhs) {
+			f.field[key] = streamBodyReplaced
+		} else {
+			f.field[key] = streamBodyUnbounded
+		}
 	}
+}
+
+// isProvenMemoryBody reports whether expr is a statically known in-memory,
+// non-network reader: http.NoBody, strings.NewReader, bytes.NewReader/Buffer/
+// BufferString, optionally wrapped in io.NopCloser. It deliberately rejects
+// arbitrary identifiers or calls, including unknown reader parameters and
+// HTTP Body selectors, because those may still be network-backed.
+func (f *streamFlow) isProvenMemoryBody(expr ast.Expr) bool {
+	expr = stripParens(expr)
+	switch e := expr.(type) {
+	case *ast.SelectorExpr:
+		return f.isHTTPPkg(e.X) && e.Sel.Name == "NoBody"
+	case *ast.CallExpr:
+		switch fun := e.Fun.(type) {
+		case *ast.SelectorExpr:
+			switch {
+			case f.isPkgSelector(fun, f.ioAliases, "NopCloser"):
+				return len(e.Args) == 1 && f.isProvenMemoryBody(e.Args[0])
+			case f.isPkgSelector(fun, f.stringsAliases, "NewReader"):
+				return true
+			case f.isPkgSelector(fun, f.bytesAliases, "NewReader"),
+				f.isPkgSelector(fun, f.bytesAliases, "NewBuffer"),
+				f.isPkgSelector(fun, f.bytesAliases, "NewBufferString"):
+				return true
+			}
+		case *ast.Ident:
+			if fun.Obj != nil {
+				return false
+			}
+			switch {
+			case f.dotStrings && fun.Name == "NewReader":
+				return true
+			case f.dotBytes && (fun.Name == "NewReader" || fun.Name == "NewBuffer" || fun.Name == "NewBufferString"):
+				return true
+			case f.dotIO && fun.Name == "NopCloser" && len(e.Args) == 1:
+				return f.isProvenMemoryBody(e.Args[0])
+			}
+		}
+	}
+	return false
 }
 
 // httpBodyReceiver returns the symbol for a selector base whose static type is
