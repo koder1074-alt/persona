@@ -95,7 +95,7 @@ class NpmSourceTests(unittest.TestCase):
 class WarmPageCacheTests(unittest.TestCase):
     def test_it_reads_only_regular_files_and_leaves_errors_to_the_scan(self):
         with tempfile.TemporaryDirectory() as root:
-            Path(root, "file").write_text("text\n")
+            Path(root, "file").write_text("text\n", encoding="utf-8")
             Path(root, "directory").mkdir()
             os.symlink("/dev/zero", Path(root, "link"))  # following it would never end
             with patch.object(pc, "ROOT", root):
