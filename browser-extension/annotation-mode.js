@@ -111,7 +111,7 @@
     el.textContent = text;
     // Prefer the top-left just above the highlight; flip below near the viewport top.
     const bw = el.offsetWidth || 120;
-    let x = Math.min(Math.max(6, rect.x), innerWidth - bw - 6);
+    let x = Math.min(Math.max(6, rect.x), Math.max(6, innerWidth - bw - 6));
     let y = rect.y - 24;
     if (y < 6) y = rect.y + rect.height + 4;
     el.style.left = `${x}px`;
@@ -556,8 +556,8 @@
     const placeNear = () => {
       const vw = innerWidth, vh = innerHeight;
       const w = 360, h = 300;
-      let left = Math.min(Math.max(12, (lastRect?.x ?? vw / 2) + 12), vw - w - 12);
-      let top = Math.min(Math.max(70, (lastRect?.y ?? 120) + (lastRect?.height ?? 0) + 12), vh - h - 12);
+      let left = Math.min(Math.max(12, (lastRect?.x ?? vw / 2) + 12), Math.max(12, vw - w - 12));
+      let top = Math.min(Math.max(70, (lastRect?.y ?? 120) + (lastRect?.height ?? 0) + 12), Math.max(70, vh - h - 12));
       box.style.left = `${left}px`; box.style.top = `${top}px`;
     };
     placeNear();
