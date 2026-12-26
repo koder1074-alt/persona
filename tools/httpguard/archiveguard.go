@@ -433,35 +433,8 @@ func (f *archiveFlow) walk(n ast.Node) {
 				}
 			})
 			return false
-		case *ast.CaseClause:
-			for _, expr := range x.List {
-				f.walk(expr)
-			}
-			f.withBranch(func() {
-				for _, stmt := range x.Body {
-					f.walk(stmt)
-				}
-			})
-			return false
-		case *ast.CommClause:
-			if x.Comm != nil {
-				f.walk(x.Comm)
-			}
-			f.withBranch(func() {
-				for _, stmt := range x.Body {
-					f.walk(stmt)
-				}
-			})
-			return false
 		case *ast.IfStmt:
-			f.withBranch(func() {
-				f.walk(x.Init)
-				f.walk(x.Cond)
-				f.walk(x.Body)
-				if x.Else != nil {
-					f.walk(x.Else)
-				}
-			})
+			f.evalIf(x)
 			return false
 		case *ast.ForStmt:
 			f.withBranch(func() {
@@ -479,25 +452,19 @@ func (f *archiveFlow) walk(n ast.Node) {
 			})
 			return false
 		case *ast.SwitchStmt:
-			f.withBranch(func() {
+			f.evalSwitch(func() {
 				f.walk(x.Init)
 				f.walk(x.Tag)
-				f.walk(x.Body)
-			})
+			}, x.Body)
 			return false
 		case *ast.TypeSwitchStmt:
-			f.withBranch(func() {
+			f.evalSwitch(func() {
 				f.walk(x.Init)
 				f.walk(x.Assign)
-				f.walk(x.Body)
-			})
+			}, x.Body)
 			return false
 		case *ast.SelectStmt:
-			f.withBranch(func() {
-				for _, stmt := range x.Body.List {
-					f.walk(stmt)
-				}
-			})
+			f.evalSelect(x.Body)
 			return false
 		case *ast.DeclStmt:
 			f.handleDecl(x.Decl)
@@ -576,43 +543,181 @@ func (f *archiveFlow) handleAssign(stmt *ast.AssignStmt) {
 	}
 }
 
-// withBranch scans a nested lexical construct with isolated copies of every
-// visible symbol. Symbols declared inside the branch are dropped on exit.
-// Writes to outer symbols merge conservatively: an archive origin on either
-// path stays archive, so wrapping inside a branch never clears an outer
-// unwrapped state.
-func (f *archiveFlow) withBranch(scan func()) {
-	outerIDs := map[int]bool{}
-	for _, scope := range f.scopes {
+// arcState is an independent snapshot of the lexical symbol scopes at one
+// program point.
+type arcState struct {
+	scopes []map[string]*arcSym
+}
+
+func (s *arcState) clone() *arcState {
+	return &arcState{scopes: cloneArcScopes(s.scopes)}
+}
+
+func (s *arcState) symIDs() map[int]bool {
+	ids := map[int]bool{}
+	for _, scope := range s.scopes {
 		for _, sym := range scope {
-			outerIDs[sym.id] = true
+			ids[sym.id] = true
 		}
 	}
+	return ids
+}
 
-	child := make(map[string]*arcSym)
-	for i := len(f.scopes) - 1; i >= 0; i-- {
-		for name, sym := range f.scopes[i] {
-			if _, exists := child[name]; exists {
+func (f *archiveFlow) snapshot() *arcState {
+	return &arcState{scopes: cloneArcScopes(f.scopes)}
+}
+
+func (f *archiveFlow) restore(state *arcState) {
+	f.scopes = cloneArcScopes(state.scopes)
+}
+
+// mergeState conservatively joins a branch result into the live parent state.
+// Symbols declared inside the branch are ignored; an archive origin on any
+// path propagates, while bounded/replaced writes never clear an unbounded
+// parent mark.
+func (f *archiveFlow) mergeState(child *arcState, outerIDs map[int]bool) {
+	for _, scope := range child.scopes {
+		for _, csym := range scope {
+			if !outerIDs[csym.id] {
 				continue
 			}
-			cp := *sym
-			child[name] = &cp
+			psym, found := f.resolveByID(csym.id)
+			if !found {
+				continue
+			}
+			psym.kind, psym.label = joinKinds(psym.kind, psym.label, csym.kind, csym.label)
+		}
+	}
+}
+
+// withBranch isolates a single non-exclusive nested block (standalone blocks,
+// loop bodies) and conservatively merges its result on exit.
+func (f *archiveFlow) withBranch(scan func()) {
+	outer := f.snapshot()
+	outerIDs := outer.symIDs()
+	f.restore(outer)
+	scan()
+	child := f.snapshot()
+	f.restore(outer)
+	f.mergeState(child, outerIDs)
+}
+
+// evalIf evaluates the shared init/condition first, then scans then and else
+// from the same pre-branch snapshot so a write in one arm cannot leak into the
+// other. All arm results merge conservatively into the outer state.
+func (f *archiveFlow) evalIf(x *ast.IfStmt) {
+	outer := f.snapshot()
+	outerIDs := outer.symIDs()
+
+	f.restore(outer.clone())
+	f.walk(x.Init)
+	f.walk(x.Cond)
+	common := f.snapshot()
+
+	f.restore(common.clone())
+	for _, stmt := range x.Body.List {
+		f.walk(stmt)
+	}
+	thenEnd := f.snapshot()
+
+	var elseEnd *arcState
+	if x.Else != nil {
+		f.restore(common.clone())
+		switch e := x.Else.(type) {
+		case *ast.BlockStmt:
+			for _, stmt := range e.List {
+				f.walk(stmt)
+			}
+		case *ast.IfStmt:
+			f.evalIf(e)
+		}
+		elseEnd = f.snapshot()
+	}
+
+	f.restore(outer)
+	f.mergeState(common, outerIDs)
+	f.mergeState(thenEnd, outerIDs)
+	if elseEnd != nil {
+		f.mergeState(elseEnd, outerIDs)
+	}
+}
+
+// evalSwitch evaluates every case from the same pre-switch snapshot. The single
+// exception is a case ending in fallthrough, which inherits the prior case's
+// terminal state for the next case. All case results merge after the switch so
+// any unbounded path remains visible afterwards.
+func (f *archiveFlow) evalSwitch(pre func(), body *ast.BlockStmt) {
+	outer := f.snapshot()
+	outerIDs := outer.symIDs()
+
+	f.restore(outer.clone())
+	pre()
+	common := f.snapshot()
+
+	var ends []*arcState
+	next := common
+	for _, stmt := range body.List {
+		cc, ok := stmt.(*ast.CaseClause)
+		if !ok {
+			continue
+		}
+		f.restore(next.clone())
+		for _, expr := range cc.List {
+			f.walk(expr)
+		}
+		for _, cstmt := range cc.Body {
+			f.walk(cstmt)
+		}
+		end := f.snapshot()
+		ends = append(ends, end)
+		if caseFallthroughs(cc) {
+			// The next case is reachable both directly from common and via
+			// fallthrough. Start from common and join only its effects that
+			// survive fallthrough: common symbols (not this case's local
+			// bindings). Common state is preserved, so the direct-entry path
+			// cannot be hidden by a bounded wrap.
+			commonIDs := common.symIDs()
+			f.restore(common.clone())
+			f.mergeState(end, commonIDs)
+			next = f.snapshot()
+		} else {
+			next = common
 		}
 	}
 
-	f.scopes = append(f.scopes, child)
-	scan()
-	f.scopes = f.scopes[:len(f.scopes)-1]
+	f.restore(outer)
+	f.mergeState(common, outerIDs)
+	for _, end := range ends {
+		f.mergeState(end, outerIDs)
+	}
+}
 
-	for _, csym := range child {
-		if !outerIDs[csym.id] {
+// evalSelect evaluates each communication clause from the same pre-select
+// snapshot; clauses are mutually exclusive and merge after the select.
+func (f *archiveFlow) evalSelect(body *ast.BlockStmt) {
+	outer := f.snapshot()
+	outerIDs := outer.symIDs()
+	common := outer
+
+	var ends []*arcState
+	for _, stmt := range body.List {
+		cc, ok := stmt.(*ast.CommClause)
+		if !ok {
 			continue
 		}
-		psym, found := f.resolveByID(csym.id)
-		if !found {
-			continue
+		f.restore(common.clone())
+		if cc.Comm != nil {
+			f.walk(cc.Comm)
 		}
-		psym.kind, psym.label = joinKinds(psym.kind, psym.label, csym.kind, csym.label)
+		for _, cstmt := range cc.Body {
+			f.walk(cstmt)
+		}
+		ends = append(ends, f.snapshot())
+	}
+
+	f.restore(outer)
+	for _, end := range ends {
+		f.mergeState(end, outerIDs)
 	}
 }
 
@@ -823,7 +928,7 @@ func (f *archiveFlow) scanFuncLit(lit *ast.FuncLit) {
 		relPath:   f.relPath,
 		imports:   f.imports,
 		nextSymID: f.nextSymID,
-		scopes:    append(cloneScopes(f.scopes), map[string]*arcSym{}),
+		scopes:    append(cloneArcScopes(f.scopes), map[string]*arcSym{}),
 	}
 	if lit.Type != nil {
 		child.registerFieldList(lit.Type.Params)
@@ -834,7 +939,7 @@ func (f *archiveFlow) scanFuncLit(lit *ast.FuncLit) {
 	f.findings = append(f.findings, child.findings...)
 }
 
-func cloneScopes(scopes []map[string]*arcSym) []map[string]*arcSym {
+func cloneArcScopes(scopes []map[string]*arcSym) []map[string]*arcSym {
 	out := make([]map[string]*arcSym, 0, len(scopes))
 	for _, scope := range scopes {
 		cp := make(map[string]*arcSym, len(scope))

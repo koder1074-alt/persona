@@ -600,3 +600,334 @@ func TestReadArchiveBaselineAtBaseFailClosed(t *testing.T) {
 		t.Fatal("unparseable base baseline must fail closed")
 	}
 }
+
+// TestArchiveFlowSiblingBranches verifies mutually exclusive branches
+// (if/else including if-init, switch cases and select clauses) evaluate from
+// the same pre-branch snapshot so one arm's unbounded write cannot false-positive
+// in a sibling arm, while an unbounded result still propagates after the
+// construct.
+func TestArchiveFlowSiblingBranches(t *testing.T) {
+	cases := []struct {
+		name       string
+		src        string
+		want       int
+		wantDetail string
+	}{
+		{
+			name: "if else alias sibling does not leak",
+			src: `package p
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+)
+func f(src []byte, cond bool) {
+	zr, _ := gzip.NewReader(bytes.NewReader(src))
+	r := io.LimitReader(zr, 4096)
+	if cond {
+		r = zr
+	} else {
+		_, _ = io.ReadAll(r)
+	}
+}
+`,
+			want: 0,
+		},
+		{
+			name: "if else unbounded path visible after branch",
+			src: `package p
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+)
+func f(src []byte, cond bool) {
+	zr, _ := gzip.NewReader(bytes.NewReader(src))
+	r := io.LimitReader(zr, 4096)
+	if cond {
+		r = zr
+	} else {
+		_, _ = io.ReadAll(r)
+	}
+	_, _ = io.ReadAll(r)
+}
+`,
+			want:       1,
+			wantDetail: "alias r of gzip.NewReader",
+		},
+		{
+			name: "if init binding is shared by both arms and stays bounded",
+			src: `package p
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+)
+func f(src []byte, cond bool) {
+	zr, _ := gzip.NewReader(bytes.NewReader(src))
+	if r := io.LimitReader(zr, 4096); cond {
+		_, _ = io.ReadAll(r)
+	} else {
+		_, _ = io.ReadAll(r)
+	}
+}
+`,
+			want: 0,
+		},
+		{
+			name: "else if chain siblings stay independent",
+			src: `package p
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+)
+func f(src []byte, c1, c2 bool) {
+	zr, _ := gzip.NewReader(bytes.NewReader(src))
+	r := io.LimitReader(zr, 4096)
+	if c1 {
+		r = zr
+	} else if c2 {
+		_, _ = io.ReadAll(r)
+	} else {
+		_, _ = io.ReadAll(r)
+	}
+	_, _ = io.ReadAll(r)
+}
+`,
+			want:       1,
+			wantDetail: "alias r of gzip.NewReader",
+		},
+		{
+			name: "switch case siblings stay independent",
+			src: `package p
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+)
+func f(src []byte, choice int) {
+	zr, _ := gzip.NewReader(bytes.NewReader(src))
+	r := io.LimitReader(zr, 4096)
+	switch choice {
+	case 1:
+		r = zr
+	case 2:
+		_, _ = io.ReadAll(r)
+	}
+}
+`,
+			want: 0,
+		},
+		{
+			name: "switch unbounded case visible after switch",
+			src: `package p
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+)
+func f(src []byte, choice int) {
+	zr, _ := gzip.NewReader(bytes.NewReader(src))
+	r := io.LimitReader(zr, 4096)
+	switch choice {
+	case 1:
+		r = zr
+	case 2:
+		_, _ = io.ReadAll(r)
+	}
+	_, _ = io.ReadAll(r)
+}
+`,
+			want:       1,
+			wantDetail: "alias r of gzip.NewReader",
+		},
+		{
+			name: "switch fallthrough inherits terminal state",
+			src: `package p
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+)
+func f(src []byte, choice int) {
+	zr, _ := gzip.NewReader(bytes.NewReader(src))
+	r := io.LimitReader(zr, 4096)
+	switch choice {
+	case 1:
+		r = zr
+		fallthrough
+	case 2:
+		_, _ = io.ReadAll(r)
+	case 3:
+		_, _ = io.ReadAll(r)
+	}
+}
+`,
+			// Case 2 inherits case 1's unbounded reader; case 3 restarts from the
+			// bounded pre-switch snapshot and is not flagged.
+			want:       1,
+			wantDetail: "alias r of gzip.NewReader",
+		},
+		{
+			name: "select clause siblings stay independent",
+			src: `package p
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+)
+func f(src []byte, ch chan int) {
+	zr, _ := gzip.NewReader(bytes.NewReader(src))
+	r := io.LimitReader(zr, 4096)
+	select {
+	case <-ch:
+		r = zr
+	case <-ch:
+		_, _ = io.ReadAll(r)
+	}
+}
+`,
+			want: 0,
+		},
+		{
+			name: "select unbounded clause visible after select",
+			src: `package p
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+)
+func f(src []byte, ch chan int) {
+	zr, _ := gzip.NewReader(bytes.NewReader(src))
+	r := io.LimitReader(zr, 4096)
+	select {
+	case <-ch:
+		r = zr
+	case <-ch:
+		_, _ = io.ReadAll(r)
+	}
+	_, _ = io.ReadAll(r)
+}
+`,
+			want:       1,
+			wantDetail: "alias r of gzip.NewReader",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			findings, err := ScanArchiveFile("extensions/planted/siblings.go", []byte(tc.src))
+			if err != nil {
+				t.Fatalf("ScanArchiveFile: %v", err)
+			}
+			if len(findings) != tc.want {
+				t.Fatalf("want %d finding(s), got %v", tc.want, findings)
+			}
+			if tc.wantDetail != "" && len(findings) == 1 &&
+				!strings.Contains(findings[0].Detail, tc.wantDetail) {
+				t.Fatalf("detail %q does not contain %q", findings[0].Detail, tc.wantDetail)
+			}
+		})
+	}
+}
+
+// TestArchiveFlowFallthroughJoin covers the fallthrough boundary defects: the
+// next case stays reachable directly from common, previous-case local bindings
+// do not leak, and trailing empty statements do not hide fallthrough.
+func TestArchiveFlowFallthroughJoin(t *testing.T) {
+	cases := []struct {
+		name       string
+		src        string
+		want       int
+		wantDetail string
+	}{
+		{
+			name: "direct entry to fallthrough case keeps unbounded common state",
+			src: `package p
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+)
+func f(src []byte, choice int) {
+	zr, _ := gzip.NewReader(bytes.NewReader(src))
+	switch choice {
+	case 1:
+		zr = io.LimitReader(zr, 4096)
+		fallthrough
+	case 2:
+		_, _ = io.ReadAll(zr)
+	}
+}
+`,
+			// Common zr is unbounded; the bounded wrap in case 1 cannot hide the
+			// direct-entry path to case 2.
+			want:       1,
+			wantDetail: "gzip.NewReader",
+		},
+		{
+			name: "previous case local binding does not leak through fallthrough",
+			src: `package p
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+)
+func f(src []byte, choice int) {
+	zr, _ := gzip.NewReader(bytes.NewReader(src))
+	r := io.LimitReader(zr, 4096)
+	switch choice {
+	case 1:
+		r := zr
+		fallthrough
+	case 2:
+		_, _ = io.ReadAll(r)
+	}
+}
+`,
+			// Case 1's shadowing r is case-local; case 2 restarts from the
+			// bounded common r and must not be flagged.
+			want: 0,
+		},
+		{
+			name: "empty statement after fallthrough still propagates",
+			src: `package p
+import (
+	"bytes"
+	"compress/gzip"
+	"io"
+)
+func f(src []byte, choice int) {
+	zr, _ := gzip.NewReader(bytes.NewReader(src))
+	switch choice {
+	case 1:
+		zr = io.LimitReader(zr, 4096)
+		fallthrough
+		;
+	case 2:
+		_, _ = io.ReadAll(zr)
+	}
+}
+`,
+			want:       1,
+			wantDetail: "gzip.NewReader",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			findings, err := ScanArchiveFile("extensions/planted/fallthrough.go", []byte(tc.src))
+			if err != nil {
+				t.Fatalf("ScanArchiveFile: %v", err)
+			}
+			if len(findings) != tc.want {
+				t.Fatalf("want %d finding(s), got %v", tc.want, findings)
+			}
+			if tc.wantDetail != "" && len(findings) == 1 &&
+				!strings.Contains(findings[0].Detail, tc.wantDetail) {
+				t.Fatalf("detail %q does not contain %q", findings[0].Detail, tc.wantDetail)
+			}
+		})
+	}
+}
