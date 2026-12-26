@@ -5975,7 +5975,8 @@ Claude Code Assistant conversations with `capabilities.rewind_any_point: true`. 
   and `relayed` how many of them a task supervision message or a message from another conversation started; `waiting` how many
   messages wait, in Claude Code's queue and in the conversation's own (`queued` inputs of a logical one); `told_again` is the manager's word that what
   those messages told is settled as below, so a client says that only with it. An older manager leaves it out, and so does this one when it
-  has no record of what a supervision message among them told (`assistant.rewind_told`): from before it kept any, or no longer kept; `boundary` is the last line that
+  has no record of what a supervision message among them told (`assistant.rewind_told`): from before it kept any, or no longer kept; or when no
+  conversation can be told of a relayed one: a group chat's request, or one from outside; `boundary` is the last line that
   goes. It is a value of `restore` so that a hub from before it answers 400 instead of rewinding, and a node method of its
   own (`session.rewind_preview`), so that an older node answers `node_outdated`.
 - `expected_boundary` (optional) is the preview's `boundary`, sent back: a rewind that would take away more than was confirmed answers

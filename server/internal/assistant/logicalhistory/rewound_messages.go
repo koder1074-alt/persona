@@ -119,32 +119,45 @@ func relayedID(it proto.Item) string {
 	return prompts.RelayMessageID(it.Text)
 }
 
-// relayedMessages are the messages other conversations and task supervision put among items.
-func relayedMessages(items []proto.Item) (found []relayedMessage) {
+// relayedMessages are the messages other conversations and task supervision put among items that can be settled, and whether that is
+// all of them: one without a relay id cannot be, nor one that no conversation sent, as a group chat's request.
+func relayedMessages(items []proto.Item) (found []relayedMessage, all bool) {
+	all = true
 	for _, it := range items {
-		id, src := relayedID(it), prompts.ItemSource(it)
-		if id == "" || src == nil || src.Kind != proto.SourceSupervision && (src.Kind != proto.SourceConversation || src.ConversationID == "") {
+		src := prompts.ItemSource(it)
+		if it.Role != "user" || it.Kind != proto.KindText || src == nil {
 			continue
 		}
-		m := relayedMessage{ID: id, At: it.TS}
-		if src.Kind == proto.SourceConversation {
-			m.From = src.ConversationID
+		m := relayedMessage{ID: relayedID(it), At: it.TS}
+		switch src.Kind {
+		case proto.SourceConversation, proto.SourceSideConversation:
+			if m.From = src.ConversationID; m.From == "" {
+				m.ID = ""
+			}
+		case proto.SourceSupervision:
+		default:
+			continue
+		}
+		if m.ID == "" {
+			all = false
+			continue
 		}
 		found = append(found, m)
 	}
-	return found
+	return found, all
 }
 
-// tellsAgain says whether what a rewind of conversation sid takes out, as preview has it, is told again. The sender of a relayed message
-// always sees it. A supervision message needs its record (toldKey), and one from before the oldest record has none: nobody kept it yet,
-// or not any more. With such a one among them the promise would not hold, nor when a newer message told everything since.
+// tellsAgain says whether what a rewind of conversation sid takes out, as preview has it, is told again: whether SettleRewinds can
+// settle every one of the messages. The sender of a relayed one sees it. A supervision message needs its record (toldKey), and one from
+// before the oldest record has none: nobody kept it yet, or not any more. With such a one among them the promise would not hold, nor
+// when a newer message told everything since.
 func (c *Component) tellsAgain(ctx context.Context, machine, sid string, preview assistantwire.RewindPreview) bool {
 	st := c.host.Store()
-	if st == nil || c.rewound.raise == nil || preview.Supervision == 0 {
-		return st != nil && c.rewound.raise != nil && preview.Relayed > 0
+	if st == nil || c.rewound.raise == nil || preview.Supervision+preview.Relayed == 0 {
+		return false
 	}
 	var told map[string]toldSignal
-	if _, err := st.Setting(ctx, toldKey, &told); err != nil || len(told) == 0 {
+	if _, err := st.Setting(ctx, toldKey, &told); err != nil {
 		return false
 	}
 	var conv *db.LogicalConversation
@@ -169,19 +182,20 @@ func (c *Component) tellsAgain(ctx context.Context, machine, sid string, preview
 			oldest = t.At
 		}
 	}
-	some := false
-	for _, m := range relayedMessages(items[lineStart(items, at):]) {
+	found, all := relayedMessages(items[lineStart(items, at):])
+	supervision, some := false, false
+	for _, m := range found {
 		if m.From == "" && !recorded[m.ID] && m.At.Before(oldest) {
 			return false
 		}
-		some = some || recorded[m.ID]
+		supervision, some = supervision || m.From == "", some || recorded[m.ID]
 	}
-	return some
+	return all && (some || !supervision && len(found) > 0)
 }
 
 // noteRewind writes down the relayed messages among items, which a rewind of conversation sid takes out.
 func (c *Component) noteRewind(ctx context.Context, machine, sid string, items []proto.Item) error {
-	found := relayedMessages(items)
+	found, _ := relayedMessages(items)
 	if len(found) == 0 || c.rewound.raise == nil {
 		return nil
 	}
@@ -353,8 +367,11 @@ func (c *Component) goneMessages(ctx context.Context, sid string, r unsettledRew
 		return nil, errRewoundUnread
 	}
 	for _, m := range r.Messages {
+		waits := func(h assistantwire.RewindHeld) bool { // an A2A delivery has its id as client_msg_id, any other as once_id
+			return h.Refused == "" && (string(h.OnceID) == m.ID || string(h.ClientMsgID) == m.ID)
+		}
 		there := slices.ContainsFunc(items, func(it proto.Item) bool { return relayedID(it) == m.ID })
-		if there || !slices.ContainsFunc(held, func(h assistantwire.RewindHeld) bool { return h.Refused == "" && string(h.OnceID) == m.ID }) {
+		if there || !slices.ContainsFunc(held, waits) {
 			gone[m.ID] = !there
 		}
 	}

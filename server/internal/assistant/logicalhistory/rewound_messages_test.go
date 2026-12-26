@@ -280,8 +280,10 @@ func TestAPreviewSaysWhatIsToldAgain(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newRewoundChat(t)
-			h.items["here/chat"] = append(h.items["here/chat"], proto.Item{ID: "newer#0", Seq: 5, Role: "user", Kind: proto.KindText, TS: time.Now().UTC(),
-				Text: prompts.RelayMessageText("a task asks again", &proto.MessageSource{Kind: proto.SourceSupervision}, "relay-newer")})
+			if strings.Contains(c.raw, "supervision") { // the count and the conversation agree
+				h.items["here/chat"] = append(h.items["here/chat"], proto.Item{ID: "newer#0", Seq: 5, Role: "user", Kind: proto.KindText, TS: time.Now().UTC(),
+					Text: prompts.RelayMessageText("a task asks again", &proto.MessageSource{Kind: proto.SourceSupervision}, "relay-newer")})
+			}
 			if c.told != nil {
 				if err := h.store.PutSetting(t.Context(), toldKey, c.told); err != nil {
 					t.Fatal(err)
@@ -293,6 +295,52 @@ func TestAPreviewSaysWhatIsToldAgain(t *testing.T) {
 				if err := json.Unmarshal(raw, &got); err != nil || got.ToldAgain != want {
 					t.Errorf("%s, want %t: %v", raw, want, err)
 				}
+			}
+		})
+	}
+}
+
+// A request of a group chat or of a client outside has no conversation to tell, and an old relay no id to settle it by. A preview does
+// not promise that they are told again, not even beside one that is.
+func TestAPreviewPromisesNothingOfAMessageNobodyIsToldOf(t *testing.T) {
+	message := func(kind, conversation, id string) string {
+		return prompts.RelayMessageText("please look", &proto.MessageSource{Kind: kind, ConversationID: conversation, Title: "Persona"}, id)
+	}
+	const id = proto.A2ADeliveryPrefix + "task-0"
+	for name, c := range map[string]struct {
+		text, target string
+		want         bool
+	}{
+		"a group's request":               {message(proto.SourceConversation, "", id), "a2a", false},
+		"a conversation's request":        {message(proto.SourceConversation, "peer", id), "a2a", true},
+		"a relay without an id":           {message(proto.SourceConversation, "peer", ""), "a2a", false},
+		"a side conversation":             {message(proto.SourceSideConversation, "peer", ""), "a2a", false},
+		"a group's request beside others": {message(proto.SourceConversation, "", id), "rel", false},
+		"after a supervision message":     {message(proto.SourceConversation, "", id), "sup", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newRewoundChat(t)
+			it := proto.Item{ID: "a2a#0", Seq: 5, Role: "user", Kind: proto.KindText, TS: time.Now().UTC(), Text: c.text}
+			if strings.Contains(c.text, id) {
+				it.ClientMsgID = id
+			}
+			h.items["here/chat"] = append(h.items["here/chat"], it)
+			preview := map[string]any{"target_item_id": c.target + "#0", "turns": 1, "relayed": 1}
+			if c.target == "sup" {
+				preview["supervision"] = 1
+			}
+			raw, _ := json.Marshal(preview)
+			var got assistantwire.RewindPreview
+			raw = h.manager().PublicRewindPreview(t.Context(), assistantwire.DeviceSessionRewindPreview, "here", "chat", h.store.conv.Segments[0], raw)
+			if err := json.Unmarshal(raw, &got); err != nil || got.ToldAgain != c.want {
+				t.Fatalf("%s, want %t: %v", raw, c.want, err)
+			}
+			if c.target != "a2a" {
+				return
+			}
+			h.rewind("a2a", nil) // the promise is what is written down to settle
+			if written := len(h.unsettled()) != 0; written != c.want {
+				t.Fatalf("written down: %t, want %t", written, c.want)
 			}
 		})
 	}
@@ -348,6 +396,20 @@ func TestAHeldMessageIsWaitedFor(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An A2A delivery has its relay id as client_msg_id, and no once_id.
+func TestAHeldA2AMessageIsWaitedFor(t *testing.T) {
+	const id = proto.A2ADeliveryPrefix + "task-0"
+	h := newRewoundChat(t)
+	peer := &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "peer"}
+	h.items["here/chat"][2].Text, h.items["here/chat"][2].ClientMsgID = prompts.RelayMessageText("please look", peer, id), id
+	h.rewind("rel", nil)
+	h.store.held["here/chat"] = `[{"id":"a","text":"x","client_msg_id":"` + id + `"}]`
+	h.settles(time.Minute)
+	h.settles(time.Hour)
+	h.store.held["here/chat"] = `[{"id":"a","text":"x","client_msg_id":"` + id + `","refused":"file_unavailable"}]`
+	h.settles(time.Hour, "tell peer of "+id)
 }
 
 // A rewind nobody could settle for 30 days is dropped, but not one that is asked for while that is found out.

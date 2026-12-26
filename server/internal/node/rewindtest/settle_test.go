@@ -6,7 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
+	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -195,4 +199,42 @@ func TestAMessageThatGoesInAgainIsNotRaised(t *testing.T) {
 	s.c.start()
 	s.c.until("the computer to list the conversation", func() bool { return s.c.row().SessionID == conversation })
 	s.settles("no longer held", time.Minute, fmt.Sprintf(raised, "three"), fmt.Sprintf(raised, "two"), toldPeer)
+}
+
+// An A2A request goes into an idle conversation, and waits when Claude Code has just begun a turn of its own. One that started as it was
+// taken back is cut, and held to go in again: the node knows it by its client_msg_id alone. Its sender is not told that it was rewound,
+// neither while it is held nor once it is in.
+func TestAnA2ARequestThatGoesInAgainIsNotToldRewound(t *testing.T) {
+	c := newManagedComputer(t, sourced())
+	s := &settling{c: c, host: &branchesHost{FakeBase: platformtest.NewBase(t), c: c}, keep: true}
+	s.looks = s.host
+	c.send("a question")
+	c.until("its answer", func() bool { return len(c.lines()) == 10 })
+	const id = proto.A2ADeliveryPrefix + "task-0"
+	source := relaypriority.A2AMessageSource(machine, "conv-2")
+	method, params := relaypriority.A2AParams(conversation, prompts.RelayMessageText("please look", source, id), id, source, false, false)
+	c.put("own", "a turn")
+	c.put("late", "waiting")
+	c.until("the request to be taken", func() bool { return c.try(method, params, nil) == nil })
+	c.until("the request to wait", func() bool { return c.preview("sch").Waiting == 1 })
+	c.set(func() { c.noLauncher = true })
+	if _, err := s.manager(s.host).Rewind(t.Context(), machine, devicewire.NodeCall{MachineID: machine, Method: assistantwire.DeviceSessionRewind,
+		Params: json.RawMessage(`{"session_id":"` + conversation + `","target_item_id":"sch#0","restore":"conversation","reason":"rewind","stop":true}`)}); err != nil {
+		t.Fatal(err)
+	}
+	c.until("the request to be held", func() bool { return len(c.storedHeld()) == 1 })
+	if held := c.storedHeld()[0]; held.ClientMsgID != id || held.OnceID != "" {
+		t.Fatalf("held %+v", held)
+	}
+	if written, _ := json.Marshal(s.unsettled()); !strings.Contains(string(written), id) {
+		t.Fatalf("written down: %s", written)
+	}
+	s.settles("held", time.Minute)
+	if err := os.Remove(filepath.Join(c.home, "own")); err != nil {
+		t.Fatal(err)
+	}
+	c.set(func() { c.noLauncher = false })
+	c.until("the request to go in", func() bool { return len(c.taken()) == 2 && len(c.storedHeld()) == 0 })
+	s.settles("in again", time.Hour)
+	s.done("in again")
 }
