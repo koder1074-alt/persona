@@ -33,9 +33,12 @@ func OwnProcess(argv []string) string {
 		return ""
 	}
 	for _, w := range argv {
+		if w == "--" {
+			break
+		}
 		flag, _, _ := strings.Cut(w, "=")
 		for _, f := range ConfigFlags {
-			if flag == f {
+			if flag == f || (len(f) == 2 && f[0] == '-' && f[1] != '-' && strings.HasPrefix(flag, f)) {
 				return f
 			}
 		}
@@ -115,7 +118,7 @@ func WithoutDefaultModel(argv []string) []string {
 			out = append(out, argv[i:]...)
 			break
 		}
-		if argv[i] == "--model=default" {
+		if argv[i] == "--model=default" || argv[i] == "-m=default" || argv[i] == "-mdefault" {
 			continue
 		}
 		if (argv[i] == "--model" || argv[i] == "-m") && i+1 < len(argv) && argv[i+1] == "default" {
