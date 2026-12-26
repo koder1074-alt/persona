@@ -64,6 +64,15 @@ internal fun MeetingsBookingsSection(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+        // A failed refresh keeps the stale list but says so above it and locks every row action until Retry succeeds.
+        if (state.bookingsFailed) {
+            JNotice(
+                text = stringResource(R.string.knowledge_ui_meetings_bookings_failed),
+                status = Status.NeedsYou,
+                actionLabel = stringResource(R.string.knowledge_ui_meetings_retry),
+                onAction = callbacks.onRefresh,
+            )
+        }
         state.bookings.forEach { booking ->
             MeetingsBookingCard(booking, state, callbacks)
         }
@@ -80,6 +89,9 @@ private fun MeetingsBookingCard(
     val locale = currentLocale
     var confirmCancel by remember(booking.id.raw) { mutableStateOf(false) }
     val series = booking.repeat == MeetingBookingRepeat.Series
+    // The hub only cancels the scope the owner was shown; an unknown repeat can name none, so cancel is unavailable.
+    val cancelScoped = series || booking.repeat == MeetingBookingRepeat.Once
+    val stale = state.bookingsFailed
     val sourceLabel = bookingSourceLabel(booking.source)
     val next = booking.next
 
@@ -122,11 +134,13 @@ private fun MeetingsBookingCard(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                JTag(
-                    stringResource(
-                        if (series) R.string.knowledge_ui_meetings_every else R.string.knowledge_ui_meetings_once,
-                    ),
-                )
+                if (cancelScoped) {
+                    JTag(
+                        stringResource(
+                            if (series) R.string.knowledge_ui_meetings_every else R.string.knowledge_ui_meetings_once,
+                        ),
+                    )
+                }
                 if (!booking.overlaps.isNullOrEmpty()) {
                     JTag(stringResource(R.string.knowledge_ui_meetings_overlaps_booked))
                 }
@@ -151,7 +165,7 @@ private fun MeetingsBookingCard(
                         modifier = Modifier.weight(1f).testTag("meetings-skip-${booking.id.raw}"),
                         kind = JButtonKind.Secondary,
                         size = JButtonSize.Small,
-                        enabled = !state.isBusy(skipKey) && !state.isBusy(cancelKey),
+                        enabled = !stale && !state.isBusy(skipKey) && !state.isBusy(cancelKey),
                     )
                 }
                 JButton(
@@ -163,7 +177,7 @@ private fun MeetingsBookingCard(
                     modifier = Modifier.weight(1f).testTag("meetings-cancel-booking-${booking.id.raw}"),
                     kind = JButtonKind.Destructive,
                     size = JButtonSize.Small,
-                    enabled = !state.isBusy(cancelKey),
+                    enabled = !stale && cancelScoped && !state.isBusy(cancelKey),
                 )
             }
         }

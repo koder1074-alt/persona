@@ -1,5 +1,6 @@
 package persona.module.knowledge.recording
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -321,6 +322,92 @@ class MeetingsViewModelTest {
         }
     }
 
+    @Test fun cancelBookingRejectsUnknownRepeatWithoutCallingHub() = runTest(dispatcher) {
+        val repo = FakeMeetingsRepository()
+        val vm = MeetingsViewModel(MeetingsFakeConnection(repo))
+        try {
+            vm.setFeatureEnabled(true); vm.setMeetingsVisible(true); runCurrent()
+            val booking = MeetingBooking(
+                id = MeetingBookingID("b-unknown"),
+                provider = MeetingProviderID("feishu"),
+                repeat = MeetingBookingRepeat.Unknown("future"),
+                source = persona.core.contracts.generated.MeetingBookingSource.Owner,
+                createdAt = instant(0),
+            )
+            vm.cancelBooking(booking, MeetingBookingRepeat.Unknown("future"))
+            runCurrent()
+            assertEquals(0, repo.cancelIds.size)
+            assertEquals(0, repo.cancelRepeats.size)
+            assertTrue(vm.state.value.busy.isEmpty())
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
+    @Test fun bookingsReadStartedBeforeCancelIsDroppedWhenCancelTakesTheList() = runTest(dispatcher) {
+        val booking = MeetingBooking(
+            id = MeetingBookingID("b-1"),
+            provider = MeetingProviderID("feishu"),
+            repeat = MeetingBookingRepeat.Once,
+            source = persona.core.contracts.generated.MeetingBookingSource.Owner,
+            createdAt = instant(0),
+        )
+        val repo = FakeMeetingsRepository().apply {
+            bookingsAnswer = MeetingBookings(listOf(booking))
+        }
+        val vm = MeetingsViewModel(MeetingsFakeConnection(repo))
+        try {
+            vm.setFeatureEnabled(true); vm.setMeetingsVisible(true); runCurrent()
+            assertEquals(listOf("b-1"), vm.state.value.bookings.map { it.id.raw })
+
+            // A refresh read is still in flight when the owner cancels the booking.
+            val gate = CompletableDeferred<Unit>()
+            repo.bookingsGate = gate
+            vm.loadBookings()
+            runCurrent()
+
+            vm.cancelBooking(booking, MeetingBookingRepeat.Once)
+            runCurrent()
+            assertEquals(emptyList<String>(), vm.state.value.bookings.map { it.id.raw })
+            assertFalse(vm.state.value.bookingsFailed)
+
+            // The stale read answers with the pre-cancel list; it must not resurrect the booking.
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(emptyList<String>(), vm.state.value.bookings.map { it.id.raw })
+            assertFalse(vm.state.value.bookingsFailed)
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
+    @Test fun failedBookingsRefreshKeepsTheListAndMarksItFailed() = runTest(dispatcher) {
+        val repo = FakeMeetingsRepository().apply {
+            bookingsAnswer = MeetingBookings(listOf(
+                MeetingBooking(
+                    id = MeetingBookingID("b-1"),
+                    provider = MeetingProviderID("feishu"),
+                    repeat = MeetingBookingRepeat.Series,
+                    source = persona.core.contracts.generated.MeetingBookingSource.Owner,
+                    createdAt = instant(0),
+                ),
+            ))
+        }
+        val vm = MeetingsViewModel(MeetingsFakeConnection(repo))
+        try {
+            vm.setFeatureEnabled(true); vm.setMeetingsVisible(true); runCurrent()
+            assertEquals(listOf("b-1"), vm.state.value.bookings.map { it.id.raw })
+
+            repo.bookingsFailure = IOException("HTTP 503")
+            vm.loadBookings()
+            runCurrent()
+            assertTrue(vm.state.value.bookingsFailed)
+            assertEquals(listOf("b-1"), vm.state.value.bookings.map { it.id.raw })
+        } finally {
+            vm.closeForTest()
+        }
+    }
+
     @Test fun pasteJoinsWithoutStartAndBooksWithStart() = runTest(dispatcher) {
         val repo = FakeMeetingsRepository()
         val vm = MeetingsViewModel(MeetingsFakeConnection(repo))
@@ -372,6 +459,8 @@ private class FakeMeetingsRepository(
     var upcomingAnswers = ArrayDeque<MeetingsUpcoming>()
     var upcomingFailure: Throwable? = null
     var bookingsAnswer: MeetingBookings = MeetingBookings(emptyList())
+    var bookingsFailure: Throwable? = null
+    var bookingsGate: CompletableDeferred<Unit>? = null
     var grantAnswer: () -> MeetingCalendarGrant = { MeetingCalendarGrant("https://example.com/grant") }
     var joinAnswer: () -> MeetingJoin = {
         MeetingJoin(provider = MeetingProviderID("feishu"), state = MeetingJoinState.Joined)
@@ -414,6 +503,8 @@ private class FakeMeetingsRepository(
 
     override suspend fun meetingsBookings(): MeetingBookings {
         bookingsCalls++
+        bookingsGate?.await()
+        bookingsFailure?.let { throw it }
         return bookingsAnswer
     }
 

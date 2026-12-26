@@ -65,6 +65,12 @@ internal class MeetingsViewModel(
     private var appForeground = true
     private var joinGeneration = 0L
 
+    /**
+     * Bookings read generation, matching the web `bookingsGen`: an answer to a read that started before a cancel
+     * was answered is dropped so the stale list can never resurrect a booking the hub already removed.
+     */
+    private var bookingsGen = 0L
+
     private var upcomingJob: Job? = null
     private var moreJob: Job? = null
     private var bookingsJob: Job? = null
@@ -381,20 +387,22 @@ internal class MeetingsViewModel(
         if (!featureEnabled) return
         val scope = repo.scope
         val scopeGen = scopeGeneration
+        val mine = ++bookingsGen
         bookingsJob?.cancel()
         bookingsJob = viewModelScope.launch {
             try {
                 val response: MeetingBookings = repo.meetingsBookings()
-                if (!scopeCurrent(scope, scopeGen)) return@launch
+                if (!scopeCurrent(scope, scopeGen) || mine != bookingsGen) return@launch
                 _state.update { it.copy(bookings = response.bookings, bookingsLoaded = true, bookingsFailed = false) }
             } catch (cancelled: CancellationException) {
                 currentCoroutineContext().ensureActive()
             } catch (error: Exception) {
-                if (!scopeCurrent(scope, scopeGen)) return@launch
+                if (!scopeCurrent(scope, scopeGen) || mine != bookingsGen) return@launch
                 val parsed = parseMeetingsError(error)
                 if (parsed?.code?.hidesMeetingsEntry() == true || meetingsCollectionMissing(error, parsed)) {
                     hideEntry(); return@launch
                 }
+                // Keep the list already shown: the protocol says a failed refresh must never read as an empty list.
                 _state.update { it.copy(bookingsFailed = true, bookingsLoaded = true) }
             }
         }
@@ -490,17 +498,28 @@ internal class MeetingsViewModel(
     }
 
     fun cancelBooking(booking: MeetingBooking, repeat: MeetingBookingRepeat) {
+        // The hub cancels exactly the scope the owner was shown; an unknown repeat cannot name it, so never send.
+        val allowedRepeat = meetingRepeatOrNull(repeat) ?: return
         val key = "cancel:${booking.id.raw}"
         if (key in _state.value.busy) return
         val repo = repository() ?: return
         val scope = repo.scope
         val scopeGen = scopeGeneration
+        val sent = bookingsGen
         val job = viewModelScope.launch {
             _state.update { it.copy(busy = it.busy + key) }
             try {
-                val answer = repo.meetingsCancelBooking(booking.id, repeat)
+                val answer = repo.meetingsCancelBooking(booking.id, allowedRepeat)
                 if (!scopeCurrent(scope, scopeGen)) return@launch
-                _state.update { it.copy(bookings = answer.bookings, bookingsLoaded = true, bookingsFailed = false) }
+                if (sent == bookingsGen) {
+                    // The hub's list is newest only when no read started meanwhile; bump the generation so a read
+                    // sent before the cancel answer cannot land afterwards and resurrect the booking.
+                    bookingsGen++
+                    _state.update { it.copy(bookings = answer.bookings, bookingsLoaded = true, bookingsFailed = false) }
+                } else {
+                    _state.update { st -> st.copy(bookings = st.bookings.filterNot { it.id == booking.id }) }
+                    loadBookings()
+                }
                 loadUpcoming(quiet = true)
             } catch (cancelled: CancellationException) {
                 currentCoroutineContext().ensureActive()

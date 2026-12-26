@@ -71,7 +71,8 @@ internal fun MeetingsSourceCard(
     onStartLocalRecording: () -> Unit,
 ) {
     val palette = PersonaTheme.palette
-    var segment by remember { mutableStateOf(1) }
+    // U6: the existing This-device recording entry stays the default; online meetings are an explicit segment.
+    var segment by remember { mutableStateOf(0) }
     val segments = listOf(
         JSegment(stringResource(R.string.knowledge_ui_meeting_source_this_device)),
         JSegment(stringResource(R.string.knowledge_ui_meetings_title)),
