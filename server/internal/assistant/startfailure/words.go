@@ -17,6 +17,11 @@ var requestWords = lazyre.New(`^invalid launcher |^invalid session id |^invalid 
 	`^unsupported agent type |^permission mode and effort are only supported for Claude starts|` +
 	`^普通 Agent 的启动只支持|^新建 Codex 的思考(强度|深度)由其启动器管理`) // i18n-ignore: legacy node replies
 
+// A terminal exit can include the command, a wrapped path and a shell prompt.
+// Match the diagnostic itself, never a path or a flag echoed by the shell.
+var workspaceArgError = lazyre.New(`(?i)ignoring --add-dir[[:space:]]*\(|` +
+	`error: (?:a value is required for|invalid value '[^'\n]*' for|the argument) ['"]--(?:add-dir|sandbox|ask-for-approval|cd)(?:['"]|[[:space:]]|=)`)
+
 func requestRejected(text string) bool {
 	switch text {
 	case assistantwire.ConfigDirClaudeOnly,
@@ -26,7 +31,7 @@ func requestRejected(text string) bool {
 		"新しいCodexの思考レベルはランチャーで管理されます。継承に戻してください":      // i18n-ignore: effort validation
 		return true
 	}
-	return requestWords.MatchString(text)
+	return requestWords.MatchString(text) || workspaceArgError.MatchString(text)
 }
 
 func resumeFailed(msg string) bool {

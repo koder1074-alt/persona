@@ -155,6 +155,12 @@ func TestStartHealthAcrossReports(t *testing.T) {
 		{proto.CodeClaudeMissing, "HTTP 401", ErrKindOther},
 		{"future_code", "command not found: claude", ErrKindOther},
 		{"future_code", "invalid API key", ErrKindOther},
+		{"", "Codex exited during startup\nError adding directories: Ignoring --add-dir (/repo/.git) because the effective permissions do not allow additional writable roots", ""},
+		{"", "error: the argument '--sandbox <SANDBOX_MODE>' cannot be used with '--approve-for-me'", ""},
+		{"codex_writable_symlink", "HTTP 401", ""},
+		{proto.CodeLauncherMissing, "codex missing", ErrKindOther},
+		{proto.TurnErrorAuthFailed, "worktree", ErrKindAuth},
+		{proto.TurnErrorUsageLimit, "usage limit reached", ErrKindUsageLimit},
 		{"", "HTTP 429 quota exhausted", ErrKindOther},
 		{"", "session.start: context deadline exceeded", ErrKindTimeout},
 	} {
@@ -230,4 +236,29 @@ func TestStartRequestAndLauncherDiagnosticStayDistinct(t *testing.T) {
 			t.Fatalf("%s changed the task retry predicates", code)
 		}
 	}
+}
+
+func TestWorktreeRefusalLeavesCodexAvailable(t *testing.T) {
+	s, f := launcherHealthHubOnL2(t, newStorelessService)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		err := errors.New("Codex exited during startup\nError adding directories: Ignoring --add-dir (/repo/.git) because the effective permissions do not allow additional writable roots")
+		s.RecordStartFailure(ctx, "l4", "codex", err)
+		s.StartEnded(ctx, assistantwire.StartEnded{MachineID: "l4", Launcher: "codex", Error: err.Error()})
+		s.FollowStarts(ctx, assistantwire.DeviceSessions{MachineID: "l4", Sessions: []proto.Session{{SessionID: "failed-worktree", Launcher: "codex", StartError: err.Error()}}})
+		synctest.Wait()
+		if _, ok := s.LauncherHealth(ctx, "l4", "codex"); ok || len(f.checked) != 0 || len(s.health.RecheckAt) != 0 {
+			t.Fatal("a failed worktree start recorded a machine fault or scheduled a probe")
+		}
+		if _, blocked := s.LauncherUnusable(ctx, "l4", "codex"); blocked {
+			t.Fatal("a later scratch start would be refused")
+		}
+		before := s.RecordHealth(ctx, "l4", "codex", HealthResult{Err: "usage limit reached", Source: HealthSourceCheck})
+		s.RecordStartFailure(ctx, "l4", "codex", err)
+		s.StartEnded(ctx, assistantwire.StartEnded{MachineID: "l4", Launcher: "codex", Error: err.Error()})
+		synctest.Wait()
+		if got := healthState(s, "l4", "codex"); !reflect.DeepEqual(got, before) || !got.Failing() || got.Kind != ErrKindUsageLimit {
+			t.Fatalf("worktree refusal changed a real limit: %+v", got)
+		}
+	})
 }
