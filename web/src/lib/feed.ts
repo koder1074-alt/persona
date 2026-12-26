@@ -1211,7 +1211,7 @@ export interface FeedBranchRewind {
   removedTurnIds?: ReadonlySet<string>;
   /** Exact card ids retired at the rewrite; when set, only these cards retire so later cards are unaffected. */
   retiredCardIds?: ReadonlySet<string>;
-  /** True when the bounded retraction evidence overflowed. Anchorless/turn-only cards not proven alive fail closed
+  /** True when the bounded retraction evidence overflowed. Turn-only cards not proven alive fail closed
    *  instead of defaulting to keep: retire when the full transcript is loaded, defer while older history is pending. */
   removedItemIdsTruncated?: boolean;
   removedTurnIdsTruncated?: boolean;
@@ -1398,9 +1398,10 @@ function rewindTranscriptSeq(item: Pick<Item, "seq" | "causal_seq">): number {
 /** Three-way branch-rewind verdict for one card. Never compares a card's independent feed `causal_seq` counter with
  *  transcript-space sequences: only transcript-item anchor sequences (`anchorCausalSeqs` / `visibleItemIds`) and
  *  explicit removals decide retirement, while unknown anchors are deferred until their transcript item arrives. A
- *  turn-only or anchorless card whose structural retraction evidence was bounded fails closed instead of defaulting to
- *  keep: it retires once the full authoritative transcript is loaded and stays deferred while older history is pending,
- *  unless an authoritative surviving transcript item/turn proves it alive. */
+ *  turn-only card whose structural retraction evidence was bounded fails closed instead of defaulting to keep: it retires
+ *  once the full authoritative transcript is loaded and stays deferred while older history is pending, unless an
+ *  authoritative surviving transcript item/turn proves it alive. A card that names neither an item nor a turn, as most task
+ *  cards and drafts do, is kept: the client has no evidence about it either way. */
 export type FeedBranchRewindVerdict = "keep" | "defer" | "retire";
 
 export function feedCardBranchRewindVerdict(card: FeedItem, rewind: FeedBranchRewind): FeedBranchRewindVerdict {
@@ -1423,7 +1424,7 @@ export function feedCardBranchRewindVerdict(card: FeedItem, rewind: FeedBranchRe
   if (turn !== null && (rewind.visibleItemIds?.has(turn) || rewind.survivingTurnIds?.has(turn))) {
     return "keep";
   }
-  if (hasIncompleteRetractionEvidence(rewind)) {
+  if (turn !== null && hasIncompleteRetractionEvidence(rewind)) {
     return rewind.earlierHistoryPending ? "defer" : "retire";
   }
   return "keep";

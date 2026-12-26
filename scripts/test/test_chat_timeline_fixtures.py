@@ -240,7 +240,7 @@ class State:
                 or turn_id in context.get("surviving_turn_ids", set())
             ):
                 return "keep"
-            if self.retraction_evidence_incomplete(context):
+            if turn_id is not None and self.retraction_evidence_incomplete(context):
                 return "defer" if context.get("earlier_history_pending") else "retire"
             return "keep"
         anchor_seq = context["anchor_causal_seqs"].get(anchor)
@@ -1249,6 +1249,29 @@ class ChatTimelineFixtureTests(unittest.TestCase):
         probe_errors = []
         check_state_invariants(oversized_state, oversized_state.rendered(), set(), probe_errors, "tamper")
         self.assertTrue(any("exceeds bound" in error for error in probe_errors), probe_errors)
+
+    def test_card_without_item_and_turn_is_kept_when_retraction_evidence_was_cut(self) -> None:
+        state = State(_case("free_card_verdict_probe", []))
+        free_card = _card("c-free", 5, None, 2000, 2)
+        for flag in ("removed_item_ids_truncated", "removed_turn_ids_truncated", "retired_card_ids_truncated"):
+            for pending in (True, False):
+                context = {
+                    "to_turn": 1,
+                    "anchor_causal_seqs": {"u1": 1, "u2": 2},
+                    "visible_item_ids": ["u1"],
+                    "removed_item_ids": {"u2"},
+                    "removed_turn_ids": {"u2"},
+                    "retired_card_ids": set(),
+                    "surviving_turn_ids": {"u1"},
+                    "visible_transcript_min_seq": None,
+                    "earlier_history_pending": pending,
+                    "replacement_cards": [],
+                    flag: True,
+                }
+                with self.subTest(flag=flag, pending=pending):
+                    self.assertEqual(state.rewind_verdict(free_card, context), "keep")
+                    unknown_turn_card = dict(free_card, turn_id="u9")
+                    self.assertEqual(state.rewind_verdict(unknown_turn_card, context), "defer" if pending else "retire")
 
     def test_clock_skew_cases_actually_differ_from_wall_clock(self):
         for name in sorted(SKEW_CASES):

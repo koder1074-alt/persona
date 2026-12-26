@@ -72,7 +72,7 @@ export interface U7RewindContext {
   removedItemIds: Set<string>;
   removedTurnIds: Set<string>;
   retiredCardIds: Set<string>;
-  /** True when bounded retraction evidence overflowed; anchorless/turn-only cards fail closed instead of keep. */
+  /** True when bounded retraction evidence overflowed; turn-only cards fail closed instead of keep. */
   removedItemIdsTruncated?: boolean;
   removedTurnIdsTruncated?: boolean;
   retiredCardIdsTruncated?: boolean;
@@ -533,7 +533,7 @@ export function u7RewindVerdict(
     if (turnId !== null && (rewind.visibleItemIds.includes(turnId) || rewind.survivingTurnIds?.has(turnId))) {
       return "keep";
     }
-    if (u7RetractionEvidenceIncomplete(rewind, limit)) {
+    if (turnId !== null && u7RetractionEvidenceIncomplete(rewind, limit)) {
       return rewind.earlierHistoryPending ? "defer" : "retire";
     }
     return "keep";

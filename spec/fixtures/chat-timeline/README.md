@@ -139,11 +139,12 @@ post-rewrite anchored card, and every companion collection caps to the same cons
 Classify all in-memory cards with the complete, untruncated incoming retraction evidence before bounding the
 retained collections; then cap each set and record explicit truncation flags (`removedItemIdsTruncated`,
 `removedTurnIdsTruncated`, `retiredCardIdsTruncated`) plus compact surviving-turn/item proof metadata. When
-evidence is truncated, an anchorless/turn-only card that is not a `postRewriteReplacement` and is not proven
+evidence is truncated, a turn-only card that is not a `postRewriteReplacement` and is not proven
 alive by an authoritative surviving turn or item must never default to `keep`: with
 `earlier_history_pending === false` it fails closed to `retire`; with `earlier_history_pending === true` it
 fails closed to `defer` (hidden from active state, no proof while pending, and retired once pending becomes
-false without proof). A genuinely surviving older turn-only card converges to `keep` when the older
+false without proof). A card that names neither an item nor a turn stays `keep`: the client has no evidence about it
+either way. A genuinely surviving older turn-only card converges to `keep` when the older
 transcript page that proves its turn identity loads. Truncation never resurrects an evicted retracted card
 on a stale replay, including chained rewinds.
 
