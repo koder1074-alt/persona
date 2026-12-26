@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -99,6 +100,7 @@ func EditSettings(path string, create bool, edit func(top *JSONObject) (bool, er
 // IndentOf is the file's own indent unit (its first indented line), two spaces when it has none.
 func IndentOf(b []byte) string {
 	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSuffix(line, "\r")
 		trimmed := strings.TrimLeft(line, " \t")
 		if trimmed != "" && len(trimmed) < len(line) {
 			return line[:len(line)-len(trimmed)]
@@ -137,16 +139,34 @@ func (o *JSONObject) UnmarshalJSON(b []byte) error {
 		return errors.New("not an object")
 	}
 	*o = (*o)[:0]
+	index := map[string]int{}
 	for dec.More() {
 		kt, err := dec.Token()
 		if err != nil {
 			return err
 		}
+		key, ok := kt.(string)
+		if !ok {
+			return errors.New("object key is not a string")
+		}
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
 			return err
 		}
-		*o = append(*o, Member{Key: kt.(string), Val: v})
+		if idx, dup := index[key]; dup {
+			(*o)[idx].Val = v
+		} else {
+			index[key] = len(*o)
+			*o = append(*o, Member{Key: key, Val: v})
+		}
+	}
+	if t, err := dec.Token(); err != nil {
+		return err
+	} else if d, ok := t.(json.Delim); !ok || d != '}' {
+		return errors.New("unclosed object")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("trailing data after object")
 	}
 	return nil
 }
@@ -170,17 +190,17 @@ func (o JSONObject) MarshalJSON() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// Get returns the raw value of key.
+// Get returns the raw value of key (last-wins if a caller built duplicate members).
 func (o JSONObject) Get(key string) (json.RawMessage, bool) {
-	for _, m := range o {
-		if m.Key == key {
-			return m.Val, true
+	for i := len(o) - 1; i >= 0; i-- {
+		if o[i].Key == key {
+			return o[i].Val, true
 		}
 	}
 	return nil, false
 }
 
-// Set replaces the member in place, or appends it.
+// Set replaces the member in place (collapsing any duplicate keys), or appends it.
 func (o *JSONObject) Set(key string, val any) {
 	var raw json.RawMessage
 	switch v := val.(type) {
@@ -193,13 +213,22 @@ func (o *JSONObject) Set(key string, val any) {
 		}
 		raw = b
 	}
-	for i := range *o {
-		if (*o)[i].Key == key {
-			(*o)[i].Val = raw
-			return
+	first := -1
+	out := (*o)[:0]
+	for _, m := range *o {
+		if m.Key == key {
+			if first < 0 {
+				first = len(out)
+				out = append(out, Member{Key: key, Val: raw})
+			}
+			continue
 		}
+		out = append(out, m)
 	}
-	*o = append(*o, Member{Key: key, Val: raw})
+	if first < 0 {
+		out = append(out, Member{Key: key, Val: raw})
+	}
+	*o = out
 }
 
 // Remove drops the member with key.
