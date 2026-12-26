@@ -1,6 +1,9 @@
 {
   "readonly_remote": "Windows の読み取り専用タスクツールにはローカルの Codex ランチャーが必要です。--remote を削除して新しいセッションを開始してください。",
   "cleanup_failed": "ペイン {pane} で中断した Codex の起動を停止できませんでした。このペインを閉じられるまで、新しいタブは開きません：{reason}",
+  "first_message_put_away": "Codex は開きましたが、最初のメッセージを送信できませんでした（{reason}）。新しいセッションは閉じたので、もう一度起動しても安全です。",
+  "first_message_left": "Codex は開きましたが、最初のメッセージを送信できませんでした（{reason}）。ペイン {pane} のセッション {session} がまだ開いている可能性があります。もう一度起動する前に確認してください：{why}",
+  "first_message_used": "その後使われたか、確認できませんでした。",
   "command_line_too_long": "Codex の最初のメッセージと起動引数は UTF-16 で {units} 単位必要ですが、Windows の上限は {limit} です。送信していません。最初のメッセージを短くしてください。",
   "no_box": "コンピューターの新しいタブで Codex を起動しましたが、{seconds} 秒以内に入力欄が表示されませんでした。",
   "no_box_here": "選んだペインで Codex を起動しましたが、{seconds} 秒以内に入力欄が表示されませんでした。ペインはそのままです。",

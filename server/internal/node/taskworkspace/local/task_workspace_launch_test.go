@@ -102,6 +102,11 @@ func TestTaskWorkspaceLaunchClearsReceiptAndPreservesRefusal(t *testing.T) {
 			message: "t3_thread_launch: Provider does not offer runtime mode full-access.",
 		},
 		{
+			name:    "first message refused by Codex, and its session put away",
+			code:    "codex_refused",
+			message: "Codex did not take the first message: rejected. The unused session was put away; it is safe to start again.",
+		},
+		{
 			name:    "unsupported project or mode refusal",
 			code:    "unsupported",
 			message: "unsupported: 这个文件夹不在 T3 Code 的项目里，先在 T3 Code 里把它加成项目",

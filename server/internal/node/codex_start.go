@@ -425,55 +425,22 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 			// A switch's message (engine_switch.go) may be in the Codex the line started: no other start may get it too.
 			return nil, unconfirmedStart(fmt.Errorf("%v\n%s", err, lastLines(shown, 12)))
 		}
-		start := codexAbandonedStart{launch: launch, created: created, workspace: ws}
 		var cleanupErr error
-		verifiedBackendClose := false
 		// A pane it did not open (a switch from Claude Code, engine_switch.go) is the user's terminal and is never
 		// closed: the switch quits what the start left in it (clearPane).
 		if adoptedPane(ctx) == nil {
+			start := codexAbandonedStart{launch: launch, created: created, workspace: ws}
 			if prepared == nil {
 				identify, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 				start.session = n.failedCodexSession(identify, pane, began)
 				cancel()
 			}
-			_, isOrca := launch.(*orcaHost)
-			if b := localws.LaunchFrom(ctx); b != nil && b.Fresh() && isOrca {
-				verifiedBackendClose = n.closeRejectedBackendTab(ctx, launch, created, ws)
-			}
-			cleanupErr = n.closeFailedCodexStart(ctx, start)
-			if cleanupErr == nil {
-				if !isOrca {
-					verifiedBackendClose = true
-				}
-			} else {
-				verifiedBackendClose = false
-			}
-		}
-		if prepared != nil && (cleanupErr != nil || adoptedPane(ctx) != nil) {
-			prepared.path = "" // the pane may still be using it
-		}
-		if adoptedPane(ctx) == nil && cleanupErr == nil {
-			rejectedID := start.session
-			if prepared != nil {
-				rejectedID = prepared.public
-				prepared.discard()
+			if cleanupErr = n.dropCodexStart(ctx, key, start, prepared); cleanupErr == nil {
 				prepared = nil
 			}
-			if verifiedBackendClose {
-				if b := localws.LaunchFrom(ctx); b != nil {
-					if clearErr := b.ClearConfirmedClosedLaunch(rejectedID); clearErr != nil {
-						n.logf("codex failed start pane %s: clear backend launch: %v", pane, clearErr)
-					}
-				}
-			}
 		}
-		if cleanupErr != nil {
-			n.mu.Lock()
-			if n.codexAbandoned == nil {
-				n.codexAbandoned = map[string][]codexAbandonedStart{}
-			}
-			n.codexAbandoned[key] = append(n.codexAbandoned[key], start)
-			n.mu.Unlock()
+		if prepared != nil {
+			prepared.path = "" // the pane may still be using it
 		}
 		message := fmt.Sprintf("%v\n%s", err, lastLines(shown, 12))
 		var coded *rpc.Error
@@ -540,7 +507,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		}
 		if prompt != "" {
 			if err := prepared.sendFirst(ctx, prompt, startedAt); err != nil {
-				return nil, err
+				return nil, n.firstMessageFailed(ctx, key, codexAbandonedStart{launch: launch, created: created, workspace: ws, session: prepared.public, thread: prepared}, prepared, err)
 			}
 		}
 		// Commit the grant only after every prepared-start check and first send succeeds; failures revoke.
