@@ -188,12 +188,24 @@ func unsafeRef(value string, dirs []string, top string) bool {
 			return true
 		}
 	}
+	// Anchor root and candidate paths absolutely: with a relative dataDir the
+	// caller's dirs/top are relative too, and ResolveUnder would otherwise join
+	// a relative candidate beneath root a second time and check a path that is
+	// not the one actually read.
+	absTop, err := filepath.Abs(top)
+	if err != nil {
+		return true
+	}
 	for _, d := range dirs {
 		full := filepath.Clean(filepath.Join(d, filepath.FromSlash(value)))
+		absFull, err := filepath.Abs(full)
+		if err != nil {
+			return true
+		}
 		// ResolveUnder checks both the lexical location and symlink escapes;
 		// the segment and backslash rejection above stays as the caller's
 		// stricter policy.
-		if _, err := pluginkit.ResolveUnder(top, full); err != nil {
+		if _, err := pluginkit.ResolveUnder(absTop, absFull); err != nil {
 			return true
 		}
 	}
