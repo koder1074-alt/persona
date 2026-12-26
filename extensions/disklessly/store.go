@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 const stateFile = "disklessly_state.json"
@@ -187,19 +189,7 @@ func writeFileAtomic(dir, name string, raw []byte) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, name+".*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(raw)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), filepath.Join(dir, name))
-	}
-	return err
+	return pluginkit.WriteFileAtomic(filepath.Join(dir, name), raw, 0o600)
 }
 
 // read runs f on the current state; f must not retain st after returning.
@@ -304,18 +294,7 @@ func (s *store) save(st *State) error {
 		s.mem = raw
 		return nil
 	}
-	tmp, err := os.CreateTemp(s.dir, stateFile+".*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(append(raw, '\n'))
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), s.path())
-	}
+	err = pluginkit.WriteFileAtomic(s.path(), append(raw, '\n'), 0o600)
 	s.seen = s.stat()
 	return err
 }
