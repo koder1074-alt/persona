@@ -2032,8 +2032,7 @@ func (s *Service) sweepMatters(ctx context.Context, now time.Time, lists machine
 	if len(tasks) == 0 {
 		return
 	}
-	lists = maps.Clone(lists)
-	if lists == nil {
+	if lists = maps.Clone(lists); lists == nil {
 		lists = machineSessions{}
 	}
 	waits := truth.Read(ctx, waitHost{s, tasks, cfg.mainRouteMachine(), cfg.Main, nil, nil, lists})
@@ -2047,14 +2046,15 @@ func (s *Service) sweepMatters(ctx context.Context, now time.Time, lists machine
 			sweep.Follow(f.TodoID, f.At)
 		}
 	}
-	pendingWake := map[string]bool{}
 	s.supervise.mu.Lock()
-	for _, g := range s.supervise.pending {
-		if g.Todo != "" && !g.matterWake() && g.level() != supervisionInfo {
+	pending := slices.Collect(maps.Values(s.supervise.pending))
+	s.supervise.mu.Unlock()
+	pendingWake := map[string]bool{}
+	for _, g := range pending {
+		if g.Todo != "" && !g.matterWake() && g.level() != supervisionInfo && supervisionSignalAllowed(supervisionModeOf(cfg), g) && !s.routineSignalSuppressedByWait(g) {
 			pendingWake[g.Todo] = true
 		}
 	}
-	s.supervise.mu.Unlock()
 taskLoop:
 	for _, t := range tasks {
 		var until time.Time
