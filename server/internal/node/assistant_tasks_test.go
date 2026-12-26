@@ -599,14 +599,14 @@ func TestAdoptedTasksPersistAfterStateReload(t *testing.T) {
 	previousWait := hooks.ReplayRetryAfter
 	hooks.ReplayRetryAfter = []time.Duration{time.Millisecond}
 	t.Cleanup(func() { hooks.ReplayRetryAfter = previousWait })
-	for _, name := range []string{"observed list replaces hub ledger", "failed list preserves hub ledger", "Claude list replaces hub ledger"} {
+	for _, name := range []string{"observed list replaces hub ledger", "failed list preserves hub ledger", "Claude list replaces hub ledger", "silent Claude preserves hub ledger"} {
 		t.Run(name, func(t *testing.T) {
 			old, next := codexTestNode(t), codexTestNode(t)
 			old.keeperState = newAssistantKeeper()
 			next.keeperState = old.keeper()
 			next.bgWait.ps = func() map[int]psRow { return map[int]psRow{} } // the session list's real ps can outlast the waits below
 			p, conn, _, oldHub := installCodexTaskFixture(t, old)
-			claude, observe := strings.HasPrefix(name, "Claude"), !strings.HasPrefix(name, "failed")
+			claude, observe := strings.Contains(name, "Claude"), strings.Contains(name, "replaces")
 			if claude {
 				p = &assistantProc{id: p.id, agent: "claude"}
 				old.processes.Register(p.id, "", p)
@@ -621,11 +621,11 @@ func TestAdoptedTasksPersistAfterStateReload(t *testing.T) {
 			fh := withFakeHub(t, next)
 			fh.state = "temporarily unavailable" // no session map: state.load fails until the test puts one here
 			next.startState(t.Context(), adopted)
-			want := []string{"后台命令：current after adoption"}
-			if claude {
-				awaitCodexTaskSync(t, next.stateMissed)
+			want := map[bool][]string{true: {"后台命令：current after adoption"}, false: oldHub[p.id].Tasks}[observe]
+			awaitCodexTaskSync(t, next.stateMissed)
+			if claude && observe {
 				next.readAssistant(p, strings.NewReader(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"description":"`+want[0]+`"}]}`+"\n"))
-			} else {
+			} else if !claude {
 				list := nextCodexTaskRequest(t, requests, "thread/backgroundTerminals/list")
 				p.mu.Lock()
 				done := p.tasksSyncDone
@@ -633,7 +633,6 @@ func TestAdoptedTasksPersistAfterStateReload(t *testing.T) {
 				reply := codexMessage{ID: list.ID, Result: json.RawMessage(`{"data":[{"command":"current after adoption"}]}`)}
 				if !observe {
 					reply = codexMessage{ID: list.ID, Error: &codexError{Code: -32000, Message: "inventory unavailable"}}
-					want = oldHub[p.id].Tasks
 				}
 				conn.receive(reply)
 				awaitCodexTaskSync(t, done)

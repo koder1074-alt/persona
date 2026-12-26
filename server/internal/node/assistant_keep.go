@@ -389,12 +389,12 @@ func (n *Node) resumeAssistants(adopted []*assistantProc) {
 }
 
 // persistAdoptedTasks writes what each process learned before n had its record: in the handover, or before n's state loaded.
-// A Codex list not read yet is left out; Claude's is written as it stands, as it always was at a takeover.
+// One that reported no list yet is left out: nil says nothing about what the record still has to tell the conversation.
 func (n *Node) persistAdoptedTasks(adopted []*assistantProc) {
 	for _, p := range adopted {
 		p.commitTasks(n, func(owner *Node, current, _ bool) bool {
 			return current && owner == n && !p.stopped.Load() && !p.taskStopPending.Load() &&
-				(p.cx == nil || p.tasksObserved || p.tasks != nil || p.turnInterrupted)
+				(p.tasksObserved || p.tasks != nil || p.turnInterrupted)
 		})
 	}
 }
