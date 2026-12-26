@@ -131,11 +131,26 @@ func (s *Service) Stop(ctx context.Context, req StopRequest) (*WriteOutcome, err
 		out.Stopped = true
 		out.Complete = true
 		out.MinutesDue = true
-		return kbdoc.Commit{
+		commit := kbdoc.Commit{
 			DomainID:     did,
 			BaseRevision: baseRev,
 			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: raw}},
-		}, nil
+		}
+		// The minutes' wait for the final transcript counts from here (MinutesHeld).
+		rec, err := s.readRecord(ctx, did)
+		if err != nil {
+			return kbdoc.Commit{}, err
+		}
+		if t, err := rec.transcription(); err != nil {
+			return kbdoc.Commit{}, err
+		} else if t.hub() && t.CompleteAt.IsZero() {
+			t.CompleteAt = at
+			if err := putRaw(rec.meeting, "transcription", t); err != nil {
+				return kbdoc.Commit{}, err
+			}
+			commit.Docs = append(commit.Docs, rec.meetingCommit(did).Docs...)
+		}
+		return commit, nil
 	}
 
 	receipt, replayed, err := s.commitWithRetry(ctx, req.IdempotencyKey, build)

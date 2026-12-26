@@ -19,6 +19,8 @@ type Service struct {
 	zoneFrom    func() *time.Location
 	casAttempts int
 	repairDay   DayRepair
+	// remakeMinutes has a record's minutes made again (WithMinutesRemake).
+	remakeMinutes func(*Meta)
 }
 
 // Option configures a Service.

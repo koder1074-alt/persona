@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
+	"github.com/nwverse/persona/server/extensions/recording/docwriter"
 	"github.com/nwverse/persona/server/extensions/recording/kbport"
 )
 
@@ -155,6 +156,9 @@ func WithCASAttempts(n int) Option {
 	}
 }
 
+// WithMinutesLimit overrides how long all the model calls of one recording's minutes may take together.
+func WithMinutesLimit(limit time.Duration) Option { return func(s *Service) { s.minutesJob = limit } }
+
 // DefaultCASAttempts is the shared read-modify-write retry budget.
 const DefaultCASAttempts = 3
 
@@ -179,6 +183,8 @@ type Service struct {
 	parts        keptParts
 	notesHeld    heldNotes
 	uploads      lastUploads
+	docs         *docwriter.Service // reads the text (ReadRecord) and what the minutes wait for
+	minutesJob   time.Duration      // all the model calls of one recording's minutes
 }
 
 // New builds a Service over a store and model completer.
@@ -190,6 +196,8 @@ func New(store kbport.Store, model ModelCompleter, opts ...Option) *Service {
 		zone:        time.UTC,
 		casAttempts: DefaultCASAttempts,
 		process:     rand.Text(),
+		docs:        docwriter.New(store),
+		minutesJob:  minutesJobLimit,
 	}
 	for _, opt := range opts {
 		opt(s)

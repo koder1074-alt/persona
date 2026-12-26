@@ -49,6 +49,8 @@ type fakeAudioServer struct {
 	failAppends int
 	failSyncs   int
 	failPuts    int
+	failDeletes int
+	deleteCalls int
 	appendFault fakeAudioFault
 	syncFault   fakeAudioFault
 	putFault    fakeAudioFault
@@ -228,6 +230,21 @@ func newFakeAudio(t *testing.T) (*fakeAudioServer, *audioport.Client) {
 		f.mu.Lock()
 		f.final = true
 		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("/audio/delete", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(w, r) {
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.deleteCalls++
+		if f.failDeletes > 0 {
+			f.failDeletes--
+			writeFakeAudioErr(w, fakeAudioFault{})
+			return
+		}
+		f.spans = nil
 		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 	})
 	// A unix socket path holds at most 108 bytes: t.TempDir() adds the (sub)test name and the runner's temp number,

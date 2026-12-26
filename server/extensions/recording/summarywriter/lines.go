@@ -26,8 +26,9 @@ func contextBody(s string) string {
 // ordered citation lines the minutes model reads. It mirrors writeMinutes'
 // line assembly: echo segments are excluded (Persona's own voice stays out of
 // the meeting transcript), positions index the stored segments, photo and
-// artifact word-lines are interleaved by time.
-func buildMinutesLines(segs []wire.RecordingSegment, photos *materialalgo.PhotoBook, arts *materialalgo.ArtifactBook) (lines []minutesalgo.Line, materialsTruncated bool) {
+// artifact word-lines are interleaved by time. timing is how far the times of the
+// hub's sentences can be relied on.
+func buildMinutesLines(segs []wire.RecordingSegment, timing string, photos *materialalgo.PhotoBook, arts *materialalgo.ArtifactBook) (lines []minutesalgo.Line, materialsTruncated bool) {
 	lines = make([]minutesalgo.Line, 0, len(segs))
 	for i, sg := range segs {
 		if sg.Echo {
@@ -48,6 +49,8 @@ func buildMinutesLines(segs []wire.RecordingSegment, photos *materialalgo.PhotoB
 			Text:    clipRunes(t, materialalgo.MinutesLineRunes),
 			Speaker: string(sg.Speaker),
 			Unsure:  sg.SpeakerUnsure,
+
+			UnreliableTiming: sg.Source == "hub" && timing == "spread",
 		})
 	}
 	if photos != nil {

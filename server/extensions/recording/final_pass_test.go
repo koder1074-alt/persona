@@ -174,6 +174,13 @@ func (d *finalDocs) UpdateTranscription(_ context.Context, _ string, fn func(*do
 	return err
 }
 
+func (d *finalDocs) FinishTranscription(_ context.Context, _ string, end func(*docwriter.TranscriptionInfo)) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	end(&d.tr)
+	return nil
+}
+
 func (d *finalDocs) MergeTranscriptionTimeline(context.Context, string, *docwriter.MeetingTimeline) error {
 	return nil
 }
@@ -514,5 +521,66 @@ func TestFinalPassWaitsOnlyForAudioThatCanCome(t *testing.T) {
 				t.Fatalf("started = %v, want %v", !tr.FinalFrom.IsZero(), tc.starts)
 			}
 		})
+	}
+}
+
+// The hub's audio goes once the minutes of the final transcript are settled, never before the pass ended. A deletion
+// that fails is tried again at the next look, and the time is noted when it went.
+func TestAudioGoesOnceTheMinutesOfTheFinalTranscriptAreSettled(t *testing.T) {
+	rig := newFinalRig(t, 10, 20*time.Minute, [2]float64{0, 9})
+	settle := func(state docwriter.MinutesState, rev int64) {
+		rig.docs.mu.Lock()
+		defer rig.docs.mu.Unlock()
+		rig.docs.meta.Chars, rig.docs.meta.Revision = 10, 5
+		rig.docs.meta.MinutesState, rig.docs.meta.MinutesRev = state, rev
+	}
+	held := func(when string, want int) {
+		t.Helper()
+		rig.look(t)
+		rig.audio.mu.Lock()
+		tries := rig.audio.deleteCalls
+		rig.audio.mu.Unlock()
+		if tries != want {
+			t.Fatalf("%s: %d deletions tried, want %d", when, tries, want)
+		}
+	}
+	settle("ready", 5)
+	held("minutes of the phone's text, the pass still waiting for audio", 0)
+	(summaryNotifier{app: rig.app}).dropAudioAfterMinutes(t.Context(), audioTestID)
+	held("told of those minutes", 0)
+
+	rig.docs.tr.CompleteAt = rig.docs.tr.CompleteAt.Add(-time.Hour)
+	settle("pending", 0)
+	held("the pass runs", 0)
+	held("its minutes are not written yet", 0)
+	settle("ready", 5)
+	rig.audio.mu.Lock()
+	rig.audio.failDeletes = 2
+	rig.audio.mu.Unlock()
+	held("written, the disk refuses", 1)
+	held("and again", 2)
+	if tr := rig.docs.transcription(); tr.State != "final" || !tr.AudioGoneAt.IsZero() {
+		t.Fatalf("after refused deletions: %+v, want no deletion time", tr)
+	}
+	held("the disk is back", 3)
+	if tr := rig.docs.transcription(); tr.AudioGoneAt.IsZero() {
+		t.Fatal("the deletion time was not noted")
+	}
+	held("nothing is left to delete", 3)
+}
+
+// Audio of a recording whose pass ended before this version stays: no sweep goes over the older recordings.
+func TestOlderRecordingsKeepTheirAudioAfterAnUpgrade(t *testing.T) {
+	rig := newFinalRig(t, 10, 48*time.Hour, [2]float64{0, 10})
+	rig.docs.meta.Chars, rig.docs.meta.Revision = 10, 5
+	rig.docs.meta.MinutesState, rig.docs.meta.MinutesRev = "ready", 5
+	rig.docs.tr.State, rig.docs.tr.FinalAt = "final", time.Now().Add(-47*time.Hour)
+	for range 3 {
+		rig.look(t)
+	}
+	rig.audio.mu.Lock()
+	defer rig.audio.mu.Unlock()
+	if rig.audio.deleteCalls != 0 || len(rig.replay.paid()) != 0 {
+		t.Fatalf("%d deletions and jobs at %v for an older recording, want none", rig.audio.deleteCalls, rig.replay.paid())
 	}
 }

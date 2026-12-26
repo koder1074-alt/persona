@@ -130,6 +130,9 @@ func (f *finalCoordinator) run(ctx context.Context) {
 		}
 		t := state.Transcription
 		if t.State == "final" || t.State == "failed" {
+			if t.ReleaseAudio {
+				f.app.releaseAudio(ctx, id, state)
+			}
 			continue
 		}
 		complete := state.Meta.Complete || state.Meta.Stopped() || !t.CompleteAt.IsZero()
@@ -378,7 +381,7 @@ func (f *finalCoordinator) finalize(ctx context.Context, id string, t *docwriter
 		}
 	}
 	now := time.Now().UTC()
-	_ = f.app.updateTranscription(ctx, id, func(tr *docwriter.TranscriptionInfo) (bool, error) {
+	if err := f.app.finishTranscription(ctx, id, func(tr *docwriter.TranscriptionInfo) {
 		tr.State = "final"
 		if len(segs) == 0 {
 			tr.State = "failed"
@@ -389,8 +392,10 @@ func (f *finalCoordinator) finalize(ctx context.Context, id string, t *docwriter
 		if tr.FinalFrom.IsZero() {
 			tr.FinalFrom = now
 		}
-		return true, nil
-	})
+		tr.ReleaseAudio = true
+	}); err != nil && !errors.Is(err, docwriter.ErrNotFound) {
+		return // the text is stored: only this is done again on the next tick
+	}
 	if f.app.capture != nil && len(segs) > 0 {
 		_ = f.app.capture.FinalizeAudio(ctx, id)
 	}
@@ -654,6 +659,32 @@ func (a *runtimeApp) updateTranscription(ctx context.Context, id string, fn func
 		return docwriter.ErrNotFound
 	}
 	return st.UpdateTranscription(ctx, id, fn)
+}
+
+func (a *runtimeApp) finishTranscription(ctx context.Context, id string, end func(*docwriter.TranscriptionInfo)) error {
+	st, ok := a.docs.(interface {
+		FinishTranscription(context.Context, string, func(*docwriter.TranscriptionInfo)) error
+	})
+	if !ok {
+		return docwriter.ErrNotFound
+	}
+	return st.FinishTranscription(ctx, id, end)
+}
+
+// releaseAudio deletes the hub's audio of recording id once its minutes need it no more (docwriter.AudioDue) and notes
+// when. What fails is tried again by the coordinator's next look: deleting twice is no error.
+func (a *runtimeApp) releaseAudio(ctx context.Context, id string, state *docwriter.RecordingState) {
+	if a.audio == nil || !docwriter.AudioDue(state) || a.audio.Delete(ctx, id) != nil {
+		return
+	}
+	now := time.Now().UTC()
+	_ = a.updateTranscription(ctx, id, func(tr *docwriter.TranscriptionInfo) (bool, error) {
+		if !tr.AudioGoneAt.IsZero() {
+			return false, nil
+		}
+		tr.AudioGoneAt = now
+		return true, nil
+	})
 }
 
 func (a *runtimeApp) readHubTranscript(ctx context.Context, id string) (docwriter.HubTranscript, error) {

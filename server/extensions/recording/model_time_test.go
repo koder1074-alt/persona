@@ -2,6 +2,7 @@ package recordingext
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/extensions/recording/sessionport"
+	"github.com/nwverse/persona/server/extensions/recording/summarywriter"
 )
 
 // modelHost is a host whose assigned-model route answers with answer.
@@ -62,6 +64,18 @@ func TestLongModelCallsOutliveAnOrdinaryRequest(t *testing.T) {
 		close(answer)
 		if got := <-long; got.err != nil || string(got.raw) != "{}" {
 			t.Errorf("%s: %q, %v", purpose, got.raw, got.err)
+		}
+	}
+}
+
+// An answer the host reports as cut off at its length limit is no answer: what it holds would be saved as the whole.
+func TestACutOffAnswerIsNotTakenForAWholeOne(t *testing.T) {
+	for _, purpose := range []string{purposeMeetingMinutes, purposeKBCompress} {
+		m := modelHost(t, time.Second, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"text":"{\"title\":\"Half\"}","model":"m","stop_reason":"max_tokens","usage":{}}`))
+		})
+		if raw, err := m.CompleteJSON(t.Context(), purpose, "s", "u", 10); !errors.Is(err, summarywriter.ErrModelTruncated) {
+			t.Errorf("%s: %q, %v; want %v", purpose, raw, err, summarywriter.ErrModelTruncated)
 		}
 	}
 }

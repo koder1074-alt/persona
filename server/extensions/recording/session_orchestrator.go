@@ -305,17 +305,9 @@ type summaryNotifier struct {
 // dropAudioAfterMinutes deletes the recording's hub-mode audio once minutes
 // from a final transcript have been written or permanently failed.
 func (n summaryNotifier) dropAudioAfterMinutes(ctx context.Context, id string) {
-	if n.app == nil || n.app.audio == nil {
-		return
+	if state, err := n.app.recordingState(ctx, id); err == nil && state != nil {
+		n.app.releaseAudio(ctx, id, state)
 	}
-	state, err := n.app.recordingState(ctx, id)
-	if err != nil || state == nil || !state.HubTranscribed || state.Transcription == nil {
-		return
-	}
-	if state.Transcription.State != "final" && state.Transcription.State != "failed" {
-		return
-	}
-	_ = n.app.audio.Delete(ctx, id)
 }
 
 func (n summaryNotifier) OnMinutesWritten(ctx context.Context, ev summarywriter.MinutesWrittenEvent) {
@@ -527,6 +519,9 @@ type hostModel struct {
 // one call (model.complete's timeout_seconds). An hour of talk is minutes of writing.
 const longModelCallSeconds = 600
 
+// stopMaxTokens is model.complete's stop_reason of an answer cut off at its length limit.
+const stopMaxTokens = "max_tokens"
+
 func (m *hostModel) CompleteJSON(ctx context.Context, purpose, system, user string, maxTokens int) ([]byte, error) {
 	slot, seconds := "", 0
 	switch purpose {
@@ -551,6 +546,9 @@ func (m *hostModel) CompleteJSON(ctx context.Context, purpose, system, user stri
 	})
 	if err != nil {
 		return nil, classifyModelError(err)
+	}
+	if res.StopReason == stopMaxTokens {
+		return nil, fmt.Errorf("%w at %d tokens", summarywriter.ErrModelTruncated, maxTokens)
 	}
 	if len(res.JSON) > 0 {
 		return res.JSON, nil

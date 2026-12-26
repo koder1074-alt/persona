@@ -211,49 +211,6 @@ func keepTodosOnBuilt(built *minutesalgo.Minutes, old *minutesDoc) []string {
 
 func livealgoTitleLine(s string) string { return livealgo.TitleLine(s) }
 
-// mergeMinutes runs the long-meeting merge call and the cover/join fallbacks.
-func (s *Service) mergeMinutes(
-	ctx context.Context,
-	owner swprompt.Owner,
-	meeting swprompt.MeetingInput,
-	collected []collectedPart,
-	start time.Time,
-	zone *time.Location,
-	m *Meta,
-) (minutesalgo.Answer, []minutesalgo.Line, error) {
-	build := func(each int) (swprompt.MinutesMergeInput, []minutesalgo.Line) {
-		merge := swprompt.MinutesMergeInput{Meeting: meeting}
-		merge.Meeting.Transcript = ""
-		var allRead []minutesalgo.Line
-		debateLimit := max(2, minutesMergeDebate/len(collected))
-		for idx, ca := range collected {
-			allRead = append(allRead, ca.lines...)
-			part := minutesalgo.NotesForMerge(idx+1, ca.answer, ca.lines, start, zone, each)
-			if len(part.Debates) > debateLimit {
-				part.Debates = part.Debates[:debateLimit]
-			}
-			merge.Parts = append(merge.Parts, mergePartToPrompt(part))
-		}
-		return merge, minutesalgo.NotedLines(allRead, mergePartsToAlgo(merge.Parts))
-	}
-	each := max(2, minutesMergeItems/len(collected))
-	mergeInput, mergedRead := build(each)
-	raw, err := s.completeJSON(ctx, PurposeMeetingMinutes, swprompt.MinutesMergeSystem(owner), swprompt.MinutesMergeUser(mergeInput), minutesMergeTokens)
-	if err != nil {
-		return minutesalgo.Answer{}, nil, err
-	}
-	merged, err := decodeMinutesAnswer(raw)
-	if err != nil {
-		return minutesalgo.Answer{}, nil, err
-	}
-	// Zero citations in the merge means unusable.
-	if at, _ := minutesalgo.TimesOf(mergedRead).Cited(merged); len(at) == 0 {
-		return minutesalgo.Answer{}, nil, minutesalgo.ErrMinutesUnusable
-	}
-	merged, mergedRead, _ = minutesalgo.CoverParts(merged, mergedRead, algoParts(collected))
-	return merged, mergedRead, nil
-}
-
 func mergePartToPrompt(p minutesalgo.MergePart) swprompt.MinutesPart {
 	out := swprompt.MinutesPart{Part: p.Part, From: p.From, To: p.To, Where: p.Where, Attendees: p.Attendees}
 	note := func(n minutesalgo.MergeNote) swprompt.Note {

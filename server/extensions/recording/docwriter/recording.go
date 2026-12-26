@@ -129,7 +129,11 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 		}
 
 		m.Segments = len(segs)
-		m.Chars = recordChars(segs)
+		record, _, err := s.recordText(ctx, string(did), exists && meet.hubTranscribed(), segs)
+		if err != nil {
+			return kbdoc.Commit{}, err
+		}
+		m.Chars = recordChars(record)
 		m.Name = recordingName(m, s.zoneFor(m))
 		m.Updated = now
 		if exists && m.Revision > cur.Revision {
@@ -153,7 +157,7 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 		if err != nil {
 			return kbdoc.Commit{}, err
 		}
-		transcript := renderTranscriptAt(m, segs, s.zoneFor(m))
+		transcript := renderTranscriptAt(m, record, s.zoneFor(m))
 
 		out.Base = m.Base
 		out.Next = m.Next

@@ -264,7 +264,7 @@ func (a *runtimeApp) runOneExplainerPass(id string) bool {
 	}
 	segs := liveSegmentsOf(live)
 	if len(segs) == 0 {
-		if recSegs, serr := a.readSegments(ctx, id); serr == nil && len(recSegs) > 0 {
+		if recSegs, serr := a.transcriptOfRecord(ctx, id); serr == nil && len(recSegs) > 0 {
 			segs = make([]livealgo.Segment, 0, len(recSegs))
 			for _, sg := range recSegs {
 				if !sg.Echo {

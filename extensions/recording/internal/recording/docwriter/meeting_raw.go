@@ -160,6 +160,7 @@ type transcriptionInfo struct {
 	FinalDone        float64       `json:"final_done,omitempty"`
 	Gaps             [][2]float64  `json:"gaps,omitempty"`
 	AudioGoneAt      time.Time     `json:"audio_gone_at,omitzero"`
+	ReleaseAudio     bool          `json:"release_audio,omitempty"` // set when the pass ends: the sweep deletes the audio once AudioDue
 	UsageSeconds     float64       `json:"usage_seconds,omitempty"`
 }
 
