@@ -1162,6 +1162,34 @@ func f(cond bool, ext *H) {
 	}
 }
 
+// TestTimerGuardEmptyCompositeAliasTrackedAfterBranch ensures an alias of an
+// empty local composite host keeps the non-nil empty slots sentinel through an
+// identifier RHS copy and branch merge, so a later field write is still tracked
+// and reported rather than treated as an external escape.
+func TestTimerGuardEmptyCompositeAliasTrackedAfterBranch(t *testing.T) {
+	branches := []string{
+		`if cond { _ = h } else { _ = h }`,
+		`switch n { case 1: _ = h; default: _ = h }`,
+		`select { case <-ch: _ = h; default: _ = h }`,
+	}
+	for _, branch := range branches {
+		src := `package p
+import "time"
+type H struct{ timer *time.Timer }
+func f(n int, ch chan struct{}, cond bool) {
+	original := &H{}
+	h := original
+` + "\t" + branch + `
+	h.timer = time.NewTimer(time.Second)
+}
+`
+		findings := timerGuardScan(t, src)
+		if got := timerGuardCountKind(findings, TimerGuardKindTimerUnstopped); got != 1 {
+			t.Fatalf("empty composite alias after branch must report the field timer, got %v", findings)
+		}
+	}
+}
+
 // TestExtensionsNoNewTimerLeaks scans the real extensions/ tree and enforces
 // the shrink-only timer_leak_baseline.json. Set UPDATE_TIMERGUARD_BASELINE=1 to
 // regenerate it; new files and raised counts are refused.

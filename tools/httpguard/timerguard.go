@@ -843,11 +843,11 @@ func (a *timerGuardAnalyzer) timerGuardRHSState(expr ast.Expr, scope *timerGuard
 	if _, ok := timerGuardUnwrap(expr).(*ast.CompositeLit); ok {
 		slots = a.timerSlotMap(expr, "", scope)
 	} else if id, ok := timerGuardUnwrap(expr).(*ast.Ident); ok {
-		if b := scope.lookup(id.Name); b != nil && len(b.slots) > 0 {
-			slots = map[string][]int{}
-			for path, sids := range b.slots {
-				slots[path] = timerGuardUniqueIDs(sids)
-			}
+		// Copy the nil-versus-empty sentinel too: an empty local composite
+		// host has a non-nil zero-length map and must stay tracked through an
+		// alias, whereas an external host keeps a nil map and escapes.
+		if b := scope.lookup(id.Name); b != nil && b.slots != nil {
+			slots = timerGuardCopySlots(b.slots)
 		}
 	}
 	st.slots = timerGuardCopySlots(slots)
