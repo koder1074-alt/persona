@@ -75,12 +75,91 @@ struct Phase4ABackgroundFoldTests {
 
     private func renderLines(_ items: [Item], main: Bool = true, background: Bool = true,
                        pending: BackgroundFoldPending? = nil, open: Set<String> = [],
-                       states: [String: BackgroundFoldLoadState] = [:], live: Bool = false) -> [ChatLine] {
+                       states: [String: BackgroundFoldLoadState] = [:], live: Bool = false,
+                       detach: Bool = false) -> [ChatLine] {
         let blocks = ChatStore.rebuild(items, settled: nil).blocks
         let liveID: String? = live ? blocks.last.flatMap { if case .turn(let turn) = $0 { turn.id } else { nil } } : nil
         return ChatLines(openWork: [], foldSupervision: true, foldBackground: background, main: main,
-                         openSupervision: open, active: live, activePending: pending, backgroundFoldStates: states)
+                         detachBackground: detach, openSupervision: open, active: live,
+                         activePending: pending, backgroundFoldStates: states)
             .build(blocks, live: liveID)
+    }
+
+    private func turns(_ items: [Item]) -> [Turn] {
+        ChatStore.rebuild(items, settled: nil).blocks.compactMap {
+            if case .turn(let turn) = $0 { return turn } else { return nil }
+        }
+    }
+
+    private func supervisionInput(_ seq: Int, queued: Bool? = nil, id: String? = nil) -> Item {
+        var value = item(seq, role: "user", text: "Background supervision")
+        value.id = id ?? "sup\(seq)#0"
+        value.queued = queued
+        value.source = .object(["kind": .string("supervision")])
+        return value
+    }
+
+    private func ownerInput(_ seq: Int, _ text: String = "Please inspect this",
+                            id: String? = nil, clientMessageID: String? = nil) -> Item {
+        var value = item(seq, role: "user", text: text)
+        value.id = id ?? "owner-\(seq)#0"
+        value.clientMsgID = clientMessageID
+        return value
+    }
+
+    private func ownerImage(_ seq: Int, id: String, clientMessageID: String? = nil) -> Item {
+        var value = item(seq, role: "user", kind: .image, text: "")
+        value.id = id
+        value.clientMsgID = clientMessageID
+        value.image = ImagePayload(mime: "image/png", data: "")
+        return value
+    }
+
+    private func ownerAnswer(_ seq: Int, id: String? = nil) -> Item {
+        var value = item(seq, text: "The owner-facing answer")
+        value.id = id ?? "answer-\(seq)#0"
+        return value
+    }
+
+    private func topLevelRowIDs(_ lines: [ChatLine]) -> Set<String> {
+        Set(lines.compactMap { line in
+            if case .row(let row) = line.content { return row.id }
+            return nil
+        })
+    }
+
+    private func supervisionRoundIDs(_ lines: [ChatLine]) -> [String] {
+        lines.flatMap { line -> [String] in
+            switch line.content {
+            case .supervision(let id, _, _, _):
+                return [id]
+            case .backgroundGroup(_, let members, _, _):
+                return members.compactMap { member in
+                    guard case .round(let round) = member,
+                          case .supervision(let id, _, _, _) = round.content else { return nil }
+                    return id
+                }
+            default:
+                return []
+            }
+        }
+    }
+
+    private func foldContains(_ itemID: String, in lines: [ChatLine]) -> Bool {
+        lines.contains { line in
+            switch line.content {
+            case .supervision(_, let trace, _, _):
+                return trace.contains { $0.id == itemID }
+            case .backgroundGroup(_, let members, _, _):
+                return members.contains { member in
+                    guard case .round(let round) = member,
+                          case .supervision(_, let trace, _, _) = round.content else { return false }
+                    return trace.contains { $0.id == itemID }
+                }
+            default:
+                return false
+            }
+        }
     }
 
     private func group(_ lines: [ChatLine]) -> (line: ChatLine, members: [BackgroundFoldMember], summary: BackgroundFoldSummary)? {
@@ -300,6 +379,141 @@ struct Phase4ABackgroundFoldTests {
         let running = renderLines([relayed(1), item(2, text: "Working on it.")], live: true)
         #expect(group(running) == nil)
         #expect(running.contains { if case .row(.assistant(let answer)) = $0.content { answer.id == "s2#0" } else { false } })
+    }
+
+    // MARK: #38510 mid-turn supervision and multipart owner input grouping
+
+    @Test(arguments: [false, true])
+    func midTurnSupervisionKeepsOwnerAnswerForeground(queued: Bool) throws {
+        let use = toolUse(2, "Read", id: "read-2")
+        let result = toolResult(3, of: use)
+        let supervision = supervisionInput(4, queued: queued)
+        let answer = ownerAnswer(5, id: "answer-5#0")
+        let items = [ownerInput(1), use, result, supervision, answer]
+
+        let built = turns(items)
+        #expect(built.count == 1)
+        #expect(built.first?.continued == [supervision.id])
+
+        for detach in [false, true] {
+            let lines = renderLines(items, detach: detach)
+            #expect(topLevelRowIDs(lines).contains(answer.id))
+            #expect(!foldContains(answer.id, in: lines))
+        }
+    }
+
+    @Test func multipartOwnerInputsStayInOneExchangeAcrossTaggedOrder() throws {
+        let variants: [(String, [Item])] = [
+            ("tagged text then image", [
+                ownerInput(1, id: "u1#0", clientMessageID: "owner-1"),
+                ownerImage(1, id: "u1#1", clientMessageID: "owner-1"),
+                ownerImage(1, id: "u1#2", clientMessageID: "owner-1"),
+            ]),
+            ("image then tagged text", [
+                ownerImage(1, id: "u1#0"),
+                ownerInput(1, id: "u1#1", clientMessageID: "owner-1"),
+            ]),
+            ("untagged text parts", [
+                ownerInput(1, "First question", id: "u1#0"),
+                ownerInput(1, "Second part", id: "u1#1"),
+            ]),
+        ]
+
+        for (name, ownerItems) in variants {
+            let use = toolUse(2, "Read", id: "read-2")
+            let result = toolResult(3, of: use)
+            let supervision = supervisionInput(4)
+            let answer = ownerAnswer(5)
+            let items = ownerItems + [use, result, supervision, answer]
+
+            let built = turns(items)
+            #expect(built.count == 1, "\(name): one owner exchange")
+            #expect(built.first?.continued == [supervision.id], "\(name): supervision continues it")
+            let lines = renderLines(items, detach: true)
+            #expect(topLevelRowIDs(lines).contains(answer.id), "\(name): answer stays visible")
+            #expect(!foldContains(answer.id, in: lines), "\(name): answer is not folded")
+        }
+    }
+
+    @Test func incompatibleOwnerRecordsStartSeparateExchanges() throws {
+        let variants: [(String, [Item])] = [
+            ("different client message ids", [
+                ownerInput(1, id: "u1#0", clientMessageID: "owner-1"),
+                ownerInput(1, "Second send", id: "u1#1", clientMessageID: "owner-2"),
+            ]),
+            ("different entry prefixes", [
+                ownerInput(1, id: "entry-a#0", clientMessageID: "owner-1"),
+                ownerImage(1, id: "entry-b#0", clientMessageID: "owner-1"),
+            ]),
+            ("different sequence numbers", [
+                ownerInput(1, id: "u1#0"),
+                ownerInput(2, "Second send", id: "u1#1"),
+            ]),
+            ("tagged text followed by untagged text", [
+                ownerInput(1, id: "u1#0", clientMessageID: "owner-1"),
+                ownerInput(1, "Second send", id: "u1#1"),
+            ]),
+        ]
+
+        for (name, ownerItems) in variants {
+            let use = toolUse(3, "Read", id: "read-3")
+            let result = toolResult(4, of: use)
+            let supervision = supervisionInput(5)
+            let answer = ownerAnswer(6)
+            let items = ownerItems + [use, result, supervision, answer]
+
+            let built = turns(items)
+            #expect(built.count == 2, "\(name): distinct sends are separate turns")
+            #expect(built.last?.continued == [supervision.id],
+                    "\(name): the latest unanswered send owns the continuation")
+            let lines = renderLines(items, detach: true)
+            #expect(topLevelRowIDs(lines).contains(answer.id), "\(name): owner answer stays visible")
+        }
+    }
+
+    @Test func pureSupervisionRoundKeepsItsExistingFold() throws {
+        let supervision = supervisionInput(1)
+        let use = toolUse(2, "Read", id: "read-2")
+        let result = toolResult(3, of: use)
+        let progress = narration(4)
+
+        let lines = renderLines([supervision, use, result, progress])
+        #expect(supervisionRoundIDs(lines) == ["sv-\(supervision.id)"])
+        #expect(foldContains(progress.id, in: lines))
+        #expect(!topLevelRowIDs(lines).contains(progress.id))
+    }
+
+    @Test func supervisionAfterAnOwnerAnswerStartsANewFoldedRound() throws {
+        let owner = ownerInput(1)
+        let answer = ownerAnswer(2, id: "answer-2#0")
+        let supervision = supervisionInput(3)
+        let use = toolUse(4, "Read", id: "read-4")
+        let result = toolResult(5, of: use)
+        let progress = narration(6)
+
+        let items = [owner, answer, supervision, use, result, progress]
+        #expect(turns(items).count == 2)
+        let lines = renderLines(items)
+        #expect(topLevelRowIDs(lines).contains(owner.id))
+        #expect(topLevelRowIDs(lines).contains(answer.id))
+        #expect(supervisionRoundIDs(lines) == ["sv-\(supervision.id)"])
+        #expect(foldContains(progress.id, in: lines))
+    }
+
+    @Test func formalSupervisionReplyFoldsOnlyWhenBackgroundIsDetached() throws {
+        let supervision = supervisionInput(1)
+        let use = toolUse(2, "Read", id: "read-2")
+        let result = toolResult(3, of: use)
+        let answer = ownerAnswer(4, id: "answer-4#0")
+        let items = [supervision, use, result, answer]
+
+        let timeline = renderLines(items)
+        #expect(topLevelRowIDs(timeline).contains(answer.id))
+        #expect(supervisionRoundIDs(timeline).isEmpty)
+
+        let detached = renderLines(items, detach: true)
+        #expect(supervisionRoundIDs(detached) == ["sv-\(supervision.id)"])
+        #expect(foldContains(answer.id, in: detached))
     }
 
     // MARK: 3. Lazy expansion, session-memory cache and continuous history cache
