@@ -3,6 +3,7 @@ package extmgr
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -176,7 +177,7 @@ func TestMarketHandoffStates(t *testing.T) {
 // A build that adds a permission to a built-in under the same version keeps the program running on what the owner
 // approved, leaves its row alone and holds the handoff. It used to say nothing about it: second-opinion and
 // weekly-review stayed built in after their manifests gained models.catalog.read (#37341). Approving the permission
-// is all the handoff waits for.
+// releases the handoff to a package with the same capabilities.
 func TestMarketHandoffWaitsForAPermissionTheBuiltinGained(t *testing.T) {
 	const gained = "models.catalog.read"
 	for _, id := range []string{"second-opinion", "weekly-review"} {
@@ -252,6 +253,17 @@ func TestMarketHandoffWaitsForAPermissionTheBuiltinGained(t *testing.T) {
 				t.Fatal(err)
 			}
 			p = reg.SnapshotExact(id)
+			if id == "weekly-review" {
+				// Approving the built-in scope does not grant the market's new tools.
+				if len(market.MCPTools()) == 0 || !extension.AutoUpgradeNeedsConsent(p, market) {
+					t.Fatal("the published weekly review tools still need consent")
+				}
+				// Isolate the original scope change with an otherwise identical package.
+				withoutTools := *market
+				withoutTools.Contributes = maps.Clone(market.Contributes)
+				delete(withoutTools.Contributes, mcpToolsPoint)
+				market = &withoutTools
+			}
 			if !h.autoHandoffEligible(p) || !h.builtinAutoMarketUpgrade(rec, &extension.MarketEntry{Parsed: market}) ||
 				extension.AutoUpgradeNeedsConsent(p, market) {
 				t.Fatalf("once approved, the market package still waits: %+v", p.Record)
