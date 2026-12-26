@@ -1,6 +1,7 @@
 package agyswarm_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -371,6 +372,9 @@ func TestRootHelpersAndScanGate(t *testing.T) {
 	if got := agyswarm.RootFromEnvBytes([]byte("agy ANTIGRAVITY_CLI_CONFIG_DIR=/Users/Jane Doe/agy work PATH=/usr/bin\n")); got != "/Users/Jane Doe/agy work" {
 		t.Fatalf("RootFromEnvBytes(ps spaces) = %q", got)
 	}
+	if got := agyswarm.RootFromEnvBytes([]byte("agy\tANTIGRAVITY_CLI_CONFIG_DIR=/opt/agy-tab\tPATH=/usr/bin\n")); got != "/opt/agy-tab" {
+		t.Fatalf("RootFromEnvBytes(ps tabs) = %q", got)
+	}
 
 	root2 := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root2, "brain"), 0o755); err != nil {
@@ -389,6 +393,32 @@ func TestRootHelpersAndScanGate(t *testing.T) {
 	gate.ScanPID(&mu, &extra, "/tmp/default", 1234, func() time.Time { return now.Add(5 * time.Second) }, 30*time.Second, readPID)
 	if calls.Load() != 1 || len(extra) != 1 || extra[0] != root2 {
 		t.Fatalf("ScanPID calls=%d extra=%v", calls.Load(), extra)
+	}
+	gate.ScanPID(&mu, &extra, "/tmp/default", 1234, func() time.Time { return now.Add(-time.Minute) }, 30*time.Second, readPID)
+	if calls.Load() != 2 {
+		t.Fatalf("ScanPID calls after backward clock step = %d, want 2", calls.Load())
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var paneCalls int
+	gate.ScanPane(ctx, &mu, &extra, "/tmp/default", "w1:p1", func() time.Time { return now }, 30*time.Second, func(context.Context, string) []string {
+		paneCalls++
+		cancel()
+		return nil
+	})
+	gate.ScanPane(t.Context(), &mu, &extra, "/tmp/default", "w1:p1", func() time.Time { return now.Add(time.Second) }, 30*time.Second, func(context.Context, string) []string {
+		paneCalls++
+		return nil
+	})
+	if paneCalls != 2 {
+		t.Fatalf("ScanPane calls after canceled scan = %d, want 2", paneCalls)
+	}
+	gate.ScanPane(t.Context(), &mu, &extra, "/tmp/default", "w1:p1", func() time.Time { return now.Add(-time.Minute) }, 30*time.Second, func(context.Context, string) []string {
+		paneCalls++
+		return nil
+	})
+	if paneCalls != 3 {
+		t.Fatalf("ScanPane calls after backward clock step = %d, want 3", paneCalls)
 	}
 
 	pfx := agyswarm.PrefixForRoot("/tmp/default", root2, "agy", func(yield func(string, string, string) bool) {

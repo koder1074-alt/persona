@@ -290,6 +290,7 @@ func TestGeminiOfProc(t *testing.T) {
 		{"app-data-dir flag", env("agy", "acp", "--app-data-dir=x"), env("HOME=" + home), ""},
 		{"ps -E listing", nil, []byte("agy acp --log-file /tmp/x/native.log PATH=/bin HOME=" + home), filepath.Join(home, ".gemini")},
 		{"ps -E listing with spaces", nil, []byte("agy acp --log-file /tmp/x/native.log PATH=/bin HOME=" + spacedHome + " TERM=xterm\n"), filepath.Join(spacedHome, ".gemini")},
+		{"ps -E listing with tabs", nil, []byte("agy\tHOME=" + spacedHome + "\tTERM=xterm\n"), filepath.Join(spacedHome, ".gemini")},
 		{"ps -E config dir variable", nil, []byte("agy acp ANTIGRAVITY_CLI_CONFIG_DIR=/elsewhere HOME=" + home + "\n"), ""},
 		{"no environment", nil, nil, ""},
 	} {

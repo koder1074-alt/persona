@@ -82,7 +82,7 @@ func psEnvValue(s, key string) string {
 			if s[end] == '\n' || s[end] == '\r' {
 				break
 			}
-			if s[end] == ' ' && startsEnvAssign(s[end+1:]) {
+			if (s[end] == ' ' || s[end] == '\t') && startsEnvAssign(s[end+1:]) {
 				break
 			}
 			end++
@@ -345,7 +345,8 @@ func (g *ScanGate) recordScanLocked(key string, at time.Time, rescan time.Durati
 		g.scanned = map[string]time.Time{}
 	} else if len(g.scanned) >= 64 {
 		maps.DeleteFunc(g.scanned, func(_ string, t time.Time) bool {
-			return at.Sub(t) >= rescan
+			elapsed := at.Sub(t)
+			return elapsed < 0 || elapsed >= rescan
 		})
 		if len(g.scanned) >= 64 {
 			var oldestKey string
@@ -369,9 +370,11 @@ func (g *ScanGate) ScanPID(mu *sync.Mutex, extra *[]string, def string, pid int,
 	key := fmt.Sprintf("runtime-pid:%d", pid)
 	at := now()
 	mu.Lock()
-	if last, seen := g.scanned[key]; seen && at.Sub(last) < rescan {
-		mu.Unlock()
-		return
+	if last, seen := g.scanned[key]; seen {
+		if elapsed := at.Sub(last); elapsed >= 0 && elapsed < rescan {
+			mu.Unlock()
+			return
+		}
 	}
 	g.recordScanLocked(key, at, rescan)
 	mu.Unlock()
@@ -408,9 +411,11 @@ func (g *ScanGate) ScanPane(
 			return false
 		}
 	}
-	if last, ok := g.scanned[pane]; ok && at.Sub(last) < rescan {
-		mu.Unlock()
-		return false
+	if last, ok := g.scanned[pane]; ok {
+		if elapsed := at.Sub(last); elapsed >= 0 && elapsed < rescan {
+			mu.Unlock()
+			return false
+		}
 	}
 	if g.scanning == nil {
 		g.scanning = map[string]chan struct{}{}
@@ -421,6 +426,7 @@ func (g *ScanGate) ScanPane(
 	mu.Unlock()
 
 	var found []string
+	completed := false
 	defer func() {
 		end := now()
 		mu.Lock()
@@ -429,7 +435,9 @@ func (g *ScanGate) ScanPane(
 				*extra = append(*extra, root)
 			}
 		}
-		g.recordScanLocked(pane, end, rescan)
+		if completed {
+			g.recordScanLocked(pane, end, rescan)
+		}
 		delete(g.scanning, pane)
 		mu.Unlock()
 		close(done)
@@ -443,6 +451,7 @@ func (g *ScanGate) ScanPane(
 		}
 		found = append(found, root)
 	}
+	completed = ctx.Err() == nil
 	return len(found) > 0
 }
 

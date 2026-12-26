@@ -371,7 +371,7 @@ func psEnvValue(s, key string) string {
 			if s[end] == '\n' || s[end] == '\r' {
 				break
 			}
-			if s[end] == ' ' && startsEnvAssign(s[end+1:]) {
+			if (s[end] == ' ' || s[end] == '\t') && startsEnvAssign(s[end+1:]) {
 				break
 			}
 			end++

@@ -39,6 +39,8 @@ func TestAgyRootOfEnvironment(t *testing.T) {
 		{"agy --flag HOME=/Users/Jane Doe PATH=/usr/bin\n", filepath.Join("/Users/Jane Doe", ".gemini", "antigravity-cli")},
 		{"agy ANTIGRAVITY_CLI_CONFIG_DIR=/Users/Jane Doe/agy work HOME=/Users/Jane Doe PATH=/usr/bin\n", "/Users/Jane Doe/agy work"},
 		{"agy ANTIGRAVITY_CLI_CONFIG_DIR= HOME=/Users/Jane Doe PATH=/usr/bin\n", filepath.Join("/Users/Jane Doe", ".gemini", "antigravity-cli")},
+		{"agy\tANTIGRAVITY_CLI_CONFIG_DIR=/opt/agy-tab\tPATH=/usr/bin\n", "/opt/agy-tab"},
+		{"agy\tHOME=/Users/Jane Doe\tTERM=xterm\n", filepath.Join("/Users/Jane Doe", ".gemini", "antigravity-cli")},
 	} {
 		if got := agy.RootFromEnvBytes([]byte(c.env)); got != c.want {
 			t.Errorf("RootFromEnvBytes(%q) = %q, want %q", c.env, got, c.want)
@@ -245,5 +247,80 @@ func TestAgyRootForThrottlesRepeatedScansOfSamePane(t *testing.T) {
 	_ = resolve()
 	if len(asked) != 2 {
 		t.Fatalf("post-cooldown asked = %v, want 2 scans", asked)
+	}
+}
+
+func TestRootScanGateBackwardClockStepRescans(t *testing.T) {
+	def := filepath.Join(t.TempDir(), "default")
+	other := filepath.Join(t.TempDir(), "account-2", ".gemini", "antigravity-cli")
+	seedBrainDir(t, other, rootsTestID)
+
+	at := time.Date(2026, 12, 27, 18, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var extra []string
+	var gate agy.RootScanGate
+
+	var pidCalls int
+	gate.ScanPID(&mu, &extra, def, 42, func() time.Time { return at }, agy.RootsRescan, func(int) string {
+		pidCalls++
+		return ""
+	})
+	if pidCalls != 1 {
+		t.Fatalf("initial ScanPID calls = %d, want 1", pidCalls)
+	}
+	// Stepping the clock backward must expire the previous scan timestamp rather than pinning it.
+	at = at.Add(-time.Minute)
+	gate.ScanPID(&mu, &extra, def, 42, func() time.Time { return at }, agy.RootsRescan, func(int) string {
+		pidCalls++
+		return other
+	})
+	if pidCalls != 2 {
+		t.Fatalf("ScanPID calls after backward clock step = %d, want 2", pidCalls)
+	}
+
+	var paneCalls int
+	gate.ScanPane(t.Context(), &mu, &extra, def, rootsTestPane, func() time.Time { return at }, agy.RootsRescan, func(context.Context, string) []string {
+		paneCalls++
+		return nil
+	})
+	at = at.Add(-time.Minute)
+	gate.ScanPane(t.Context(), &mu, &extra, def, rootsTestPane, func() time.Time { return at }, agy.RootsRescan, func(context.Context, string) []string {
+		paneCalls++
+		return nil
+	})
+	if paneCalls != 2 {
+		t.Fatalf("ScanPane calls after backward clock step = %d, want 2", paneCalls)
+	}
+}
+
+func TestRootScanGateCanceledScanPaneDoesNotBurnCooldown(t *testing.T) {
+	def := filepath.Join(t.TempDir(), "default")
+	other := filepath.Join(t.TempDir(), "account-2", ".gemini", "antigravity-cli")
+	seedBrainDir(t, other, rootsTestID)
+
+	at := time.Date(2026, 12, 27, 18, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	var extra []string
+	var gate agy.RootScanGate
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var calls int
+	got := gate.ScanPane(ctx, &mu, &extra, def, rootsTestPane, func() time.Time { return at }, agy.RootsRescan, func(c context.Context, _ string) []string {
+		calls++
+		cancel()
+		return nil
+	})
+	if got || calls != 1 {
+		t.Fatalf("canceled ScanPane got=%v calls=%d, want false/1", got, calls)
+	}
+
+	// An immediate retry with a live context must not be throttled by the canceled scan.
+	at = at.Add(time.Second)
+	got = gate.ScanPane(t.Context(), &mu, &extra, def, rootsTestPane, func() time.Time { return at }, agy.RootsRescan, func(context.Context, string) []string {
+		calls++
+		return []string{other}
+	})
+	if !got || calls != 2 {
+		t.Fatalf("retry ScanPane after cancel got=%v calls=%d, want true/2", got, calls)
 	}
 }
