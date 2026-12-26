@@ -143,15 +143,15 @@ func (a *runtimeApp) forwardRoomPhotos(ctx context.Context, id string) bool {
 	if roomStateTerminal(state.Room.State) {
 		return true // terminal room: stop retrying and drop the pending marker
 	}
-	if state.Room.State != "ready" || state.Room.SessionID == "" || state.Room.MachineID == "" {
-		return false
-	}
 	queued, withdraw, err := a.photosForRoom(ctx, id)
 	if err != nil {
 		return false
 	}
 	if len(queued) == 0 && len(withdraw) == 0 {
-		return true
+		return true // also while the room is not ready: a photo that comes queues the recording again
+	}
+	if state.Room.State != "ready" || state.Room.SessionID == "" || state.Room.MachineID == "" {
+		return false
 	}
 	target := sessionport.SessionRef{MachineID: state.Room.MachineID, SessionID: state.Room.SessionID}
 	retry := false

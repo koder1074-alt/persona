@@ -107,15 +107,18 @@ func (s *Service) handleActive(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		out = append(out, activeCaptureWire{
-			ID:         st.id,
-			Revision:   st.revision(),
-			StartedAt:  st.startedAt,
-			Duration:   st.duration,
-			Title:      st.title,
-			Device:     "lark",
-			Attendance: st.attendance,
-			Capture:    st.capture,
-			Segments:   toSegmentWires(st.live),
+			ID:            st.id,
+			Revision:      st.revision(),
+			StartedAt:     st.startedAt,
+			Duration:      st.duration,
+			Title:         st.title,
+			Language:      st.language,
+			Device:        "lark",
+			Calendar:      st.calendar,
+			Attendance:    st.attendance,
+			Transcription: st.transcription,
+			Capture:       st.capture,
+			Segments:      toSegmentWires(st.live),
 		})
 	}
 	s.recMu.RUnlock()

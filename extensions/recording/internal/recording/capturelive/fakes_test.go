@@ -246,7 +246,18 @@ func (d *fakeDocs) PutRecording(_ context.Context, req docwriter.PutRecordingReq
 	if out != nil {
 		return out, nil
 	}
-	return &docwriter.WriteOutcome{Status: "stored", Revision: 1, Changed: true, Next: req.Upload.Next}, nil
+	attendance := req.Attendance
+	if req.Room != nil {
+		attendance = req.Room.Attendance
+	}
+	return &docwriter.WriteOutcome{
+		Status: "stored", Revision: 1, Changed: true, Next: req.Upload.Next,
+		Attendance: attendance, Transcription: req.Transcription, Room: req.Room != nil,
+	}, nil
+}
+
+func (d *fakeDocs) MergeTranscriptionTimeline(context.Context, string, *docwriter.MeetingTimeline) error {
+	return nil
 }
 
 func (d *fakeDocs) Stop(_ context.Context, req docwriter.StopRequest) (*docwriter.WriteOutcome, error) {

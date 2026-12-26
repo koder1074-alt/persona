@@ -1314,11 +1314,10 @@ func (a *recordingAPI) handleKeep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kept := false
-	meta := state.Meta
-	if a.app.rooms != nil && meta != nil && !meta.Complete && meta.EndedAt.IsZero() && !meta.Stopped() && !meta.Trimmed() &&
-		state.AttendanceRole != "off" {
-		in := a.app.guardInput(r.Context(), id, state)
-		kept = a.app.rooms.KeepGuard(id, body.Reason, time.Now(), a.app.guardKeepOr(), in.EdgeSeconds)
+	if a.app.rooms != nil && guarded(state) {
+		if in, err := a.app.guardInput(r.Context(), id, state); err == nil {
+			kept = a.app.rooms.KeepGuard(id, body.Reason, time.Now(), a.app.guardKeepOr(), in.EdgeSeconds)
+		}
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Kept bool `json:"kept"`

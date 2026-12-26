@@ -142,10 +142,19 @@ func (a *runtimeApp) materialChanged(ctx context.Context, id string) {
 	}
 }
 
-// captureDocs is the document writer of a live capture: a document shared after the minutes has them made again.
+// captureDocs is the document writer of a live capture: an upload that leaves it recording has the reminders look at
+// it, and a document shared after the minutes has them made again.
 type captureDocs struct {
 	*docwriter.Service
 	app *runtimeApp
+}
+
+func (d captureDocs) PutRecording(ctx context.Context, req docwriter.PutRecordingRequest) (*docwriter.WriteOutcome, error) {
+	out, err := d.Service.PutRecording(ctx, req)
+	if err == nil {
+		d.app.trackGuard(out)
+	}
+	return out, err
 }
 
 func (d captureDocs) AddArtifact(ctx context.Context, id string, in docwriter.ArtifactInput) (*docwriter.ArtifactOutcome, error) {

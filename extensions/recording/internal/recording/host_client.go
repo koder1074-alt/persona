@@ -77,6 +77,12 @@ type runtimeApp struct {
 	privateAskMu      sync.Mutex
 	privateAskRunning map[privateAskRunKey]chan struct{}
 
+	// The recordings the reminders look at (maintenance.go): the ones an upload left recording, and after a start or a
+	// resume, until guardScanned, every stored one once.
+	guardMu      sync.Mutex
+	guardIDs     map[string]struct{}
+	guardScanned bool
+
 	// Photo forwarding retry bookkeeping.
 	photoMu      sync.Mutex
 	photoPending map[string]struct{}

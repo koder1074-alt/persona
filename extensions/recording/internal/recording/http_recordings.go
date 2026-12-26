@@ -188,6 +188,7 @@ func (a *recordingAPI) handlePut(w http.ResponseWriter, r *http.Request) {
 	} else if len(in.Segments) > 0 {
 		a.app.onLiveLines(r.PathValue("id"))
 	}
+	a.app.trackGuard(out)
 	if out.Room {
 		a.app.queuePhotoForward(r.PathValue("id"))
 	}

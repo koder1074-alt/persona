@@ -314,6 +314,23 @@ func (s *Service) emitEventSink(id string, ev feedEvent) {
 	}
 }
 
+// EndFeeds tells recording id's open feeds that they are over for code (recording_stopped: the hub ended it, so the
+// bot leaves) and closes them. No audio is taken from them after it.
+func (s *Service) EndFeeds(id, code string) {
+	s.feedMu.Lock()
+	var feeds []*feedConn
+	for f := range s.feeds {
+		if f.id == id {
+			feeds = append(feeds, f)
+		}
+	}
+	s.feedMu.Unlock()
+	for _, f := range feeds {
+		_ = f.writeEvent(feedEvent{Type: "error", Code: code, Fatal: true})
+		go func() { _ = f.conn.Close(websocket.StatusNormalClosure, code) }() // waits for the peer's close
+	}
+}
+
 // hasActiveFeed reports whether id has an open feed connection.
 func (s *Service) hasActiveFeed(id string) bool {
 	s.feedMu.Lock()

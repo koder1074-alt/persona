@@ -674,7 +674,8 @@ func audioStateRefusalCode(state *audioRecordState, err error, stoppedFirst bool
 
 // stopPhoneAudio closes the recording's current phone audio socket for a hub
 // stop and waits (through the per-recording guard) until any in-flight PCM
-// write finished, so no frame or live feed starts after stop returns.
+// write finished, so no frame or live feed starts after stop returns. A
+// meeting bot's feed is told the same, so the bot leaves.
 func (app *runtimeApp) stopPhoneAudio(id, code string) {
 	unlock := app.lockPhoneID(id)
 	app.phoneMu.Lock()
@@ -691,6 +692,7 @@ func (app *runtimeApp) stopPhoneAudio(id, code string) {
 	}
 	unlock()
 	if app.capture != nil {
+		app.capture.EndFeeds(id, code)
 		go func() {
 			closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()

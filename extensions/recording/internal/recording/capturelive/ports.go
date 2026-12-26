@@ -44,6 +44,7 @@ type AudioStore interface {
 // directly; tests inject fakes.
 type DocWriter interface {
 	PutRecording(ctx context.Context, req docwriter.PutRecordingRequest) (*docwriter.WriteOutcome, error)
+	MergeTranscriptionTimeline(ctx context.Context, id string, t *docwriter.MeetingTimeline) error
 	AddArtifact(ctx context.Context, id string, in docwriter.ArtifactInput) (*docwriter.ArtifactOutcome, error)
 }
 

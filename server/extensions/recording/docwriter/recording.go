@@ -111,7 +111,13 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 			m.AttendingSession = nil
 			attendanceProblem = roomProblem
 		}
-		_ = meetingParts
+		if u.Capture != nil && u.Kind == materialalgo.KindMeeting {
+			captureChanged, err := applyUploadCapture(meet, u.Capture)
+			if err != nil {
+				return kbdoc.Commit{}, err
+			}
+			meetingChanged = meetingChanged || captureChanged
+		}
 
 		// The hub stopped this record: whatever the recorder sends now is its
 		// last state and stays complete (stoppedUpload).

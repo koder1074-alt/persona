@@ -176,6 +176,51 @@ func applyUploadMeeting(meet *rawMeeting, req *PutRecordingRequest, u materialal
 	return changed, parts, room, roomProblem, transMode, transProblem
 }
 
+// applyUploadCapture stores what an upload says of the meeting's server-side capture. An upload fills in what it knows:
+// an empty value leaves the stored one, the participants are replaced whole, and the owner is kept once. The block is
+// the manager's own, so a change raises no part's revision.
+func applyUploadCapture(meet *rawMeeting, c *materialalgo.Capture) (bool, error) {
+	obj, _, err := rawObject(meet.meeting, "capture")
+	if err != nil {
+		return false, err
+	}
+	before, err := json.Marshal(obj)
+	if err != nil {
+		return false, err
+	}
+	for key, value := range map[string]string{
+		"kind": string(c.Kind), "meeting_id": string(c.MeetingID), "meeting_no": c.MeetingNo,
+		"bot_open_id": string(c.BotOpenID), "page_token": c.PageToken,
+		"card_message_id": string(c.CardMessageID), "card_chat_id": string(c.CardChatID),
+	} {
+		if value != "" {
+			setJSONString(obj, key, value)
+		}
+	}
+	if _, kept := obj["owner"]; !kept && c.Owner != "" {
+		setJSONString(obj, "owner", string(c.Owner))
+	}
+	for key, at := range map[string]time.Time{"joined_at": c.JoinedAt, "owner_asked_at": c.OwnerAskedAt} {
+		if !at.IsZero() {
+			if err := putRaw(obj, key, at); err != nil {
+				return false, err
+			}
+		}
+	}
+	delete(obj, "participants")
+	if len(c.Participants) > 0 {
+		if err := putRaw(obj, "participants", c.Participants); err != nil {
+			return false, err
+		}
+	}
+	after, err := json.Marshal(obj)
+	if err != nil || string(before) == string(after) {
+		return false, err
+	}
+	meet.meeting["capture"] = after
+	return true, nil
+}
+
 func applyUploadTranscription(meet *rawMeeting, req *PutRecordingRequest, u materialalgo.Upload, now time.Time, changed *bool, parts *[]string) (string, string) {
 	asked := normalizeTranscriptionMode(req.Transcription)
 	cur, _ := meet.transcription()
