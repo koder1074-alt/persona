@@ -72,7 +72,7 @@ func TestRelayAfterRemovalRefused(t *testing.T) {
 		code string // "" for one that is only not sent now
 	}{
 		"nothing takes its place":   {noSubstitute(i18n.Args{"launcher": "own", "machine": "server"}, true), proto.CodeLauncherMissing},
-		"a pinned model is gone":    {coded(proto.CodeModelNotOffered), proto.CodeLauncherMissing},
+		"a pinned model is gone":    {coded(proto.CodeModelNotOffered), proto.CodeModelNotOffered},
 		"a launcher sets its model": {i18n.Err("assistant-model_pick.err_locked", i18n.Args{"launcher": "shell"}), proto.CodeLauncherMissing},
 		"the pin's launcher":        {coded(proto.CodeLauncherOutOfScope), proto.CodeLauncherOutOfScope},
 		"an outdated computer":      {coded(proto.CodeNodeOutdated), proto.CodeNodeOutdated},

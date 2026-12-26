@@ -827,6 +827,7 @@ type RelayRefused struct {
 	Language                       string
 	Tool, ID, Title, Code, Excerpt string
 	Held                           bool // not refused for good: it waits there until what Code names is put right
+	Passing                        bool // and that is expected to pass by itself
 }
 
 func RenderRelayRefused(d RelayRefused) string {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -434,6 +435,7 @@ func (s *Service) promoteFanoutWake(ctx context.Context, sender, target string, 
 	}
 	prevLater := b.st.Later[target]
 	prevQueue, hadQueue := b.st.Queue[target]
+	supervisequeue.Left(b.holdsLocked(&b.st), target, prevQueue, b.sentByLocked(target), false)
 	rollback := func() {
 		b.st.Later[target] = prevLater
 		if hadQueue {

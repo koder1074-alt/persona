@@ -260,15 +260,16 @@ func (s *Service) admitDeploymentWake(ctx context.Context, cfg Settings, to, key
 	s.drainIfIdle(ctx, s.directionMachine(ctx, cfg, to), to)
 	return true, nil
 }
-func (s *Service) retireRelayHeadLocked(id string, msg relayMsg, replayOK bool) (taken bool, replay []superviseSignal, headChanged bool, err error) {
+func (s *Service) retireRelayHeadLocked(id string, msg relayMsg, replayOK, ended bool) (taken bool, replay []superviseSignal, headChanged bool, err error) {
 	b, bound := &s.relays, s.boundWriterLease()
 	ctx, cancel := s.relayWriteCtx()
 	defer cancel()
 	taken, err = relayrows.RetireOrFallback(ctx, &b.rows, &b.mu, &b.st, &b.persisted, &b.loaded, id, msg.Tool == superviseTool,
 		func(rs *relayState) bool {
-			var ok bool
-			replay, ok = takeRelayHeadInState(rs, id, msg, replayOK)
-			return ok
+			if replay, taken = takeRelayHeadInState(rs, id, msg, replayOK); taken {
+				supervisequeue.Left(b.holdsLocked(rs), id, rs.Queue[id], b.sentByLocked(id), ended)
+			}
+			return taken
 		}, func(base, target, cur relayState) relayState { return mergeRelayStateDelta(base, target, cur, nil) },
 		func() { delete(b.draining, id) }, s.saveRelayLocked,
 		func(rerr error) { s.observeStoreWriteErr(rerr); s.logf("save conversation relay rows: %v", rerr) },

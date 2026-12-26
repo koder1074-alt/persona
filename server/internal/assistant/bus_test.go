@@ -324,7 +324,7 @@ func TestBusUpdatedSourceConsumers(t *testing.T) {
 		t.Helper()
 		before, _ := s.mcpChanges.Snapshot()
 		s.relays.mu.Lock()
-		s.relays.setup.Record("held", "a", "no_launcher", time.Minute, time.Hour, time.Now())
+		s.relays.setup.Record("held", "a", "launcher_missing", time.Minute, time.Hour, time.Now())
 		s.relays.mu.Unlock()
 		deliver()
 		after, _ := s.mcpChanges.Snapshot()

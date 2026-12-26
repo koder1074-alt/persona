@@ -37,11 +37,17 @@ func RelayWaitUntil(err error) time.Time {
 func (c *Component) sendRelayPick(ctx context.Context, machine, sid, purpose string, params map[string]any, pick ModelPick) error {
 	next := maps.Clone(params)
 	if err := c.ApplySendOnPick(ctx, machine, sid, cmp.Or(purpose, "assistant"), next, pick, c.host.Lang(ctx)); err != nil {
-		return rpc.NotSent(err)
+		return rpc.NotSent(pickHeld{c.relayHeld(ctx, pick.Launcher, err), err})
 	}
 	maps.Copy(params, next)
 	return nil
 }
+
+// pickHeld is refusal, what a message that a pick keeps from being sent waits by, and its cause.
+type pickHeld struct{ refusal, cause error }
+
+func (e pickHeld) Error() string   { return e.refusal.Error() }
+func (e pickHeld) Unwrap() []error { return []error{e.refusal, e.cause} }
 
 func waitForModel(until, now time.Time) error {
 	if !until.After(now) || until.Sub(now) > HealthLimitMax {
@@ -157,6 +163,15 @@ func Relaying(ctx context.Context) bool {
 	return ok
 }
 
+// Asked is err, what came of asking a computer for a launcher's engine. When the computer did not answer, a relayed message
+// waits for it: nothing is known of its launchers.
+func Asked(ctx context.Context, err error) error {
+	if r, ok := ctx.Value(relayingKey{}).(*relaying); ok && err != nil && !definiteRefusal(err) {
+		r.unreachable = err
+	}
+	return err
+}
+
 // definiteRefusal reports whether err is an answer: of the hub, or of a computer that was reached.
 func definiteRefusal(err error) bool {
 	re, ok := errors.AsType[*rpc.Error](err)
@@ -192,17 +207,17 @@ func (c *Component) Relay(ctx context.Context, machine, sid, purpose string, sup
 	return c.ApplyRelay(ctx, machine, sid, purpose, supervision, followsDefault, params)
 }
 
-// relayHeld is why a message relayed to a conversation whose launcher was deleted is not sent. What its owner has to choose
-// first has the code of a missing launcher: the message waits as for any of those, and the owner and its sender are told.
+// relayHeld is why a message relayed to a conversation is not sent on launcher, or on what takes its place when it was deleted.
+// What its owner has to choose first has a code of its own, or that of a missing launcher: the message waits as for any of those, and the owner and its sender are told.
 // Anything else can pass by itself.
 func (c *Component) relayHeld(ctx context.Context, launcher string, err error) error {
 	refusal, worded := errors.AsType[*i18n.Message](err)
 	coded, ok := errors.AsType[*rpc.Error](err)
 	switch {
-	case ok && slices.Contains([]string{proto.CodeLauncherMissing, proto.CodeLauncherOutOfScope, proto.CodeLauncherOwnService, proto.CodeNodeOutdated, assistantwire.CodeLauncherOtherKind}, coded.Code):
+	case ok && slices.Contains([]string{proto.CodeLauncherMissing, proto.CodeLauncherOutOfScope, proto.CodeLauncherOwnService, proto.CodeNodeOutdated, proto.CodeModelNotOffered, assistantwire.CodeLauncherOtherKind}, coded.Code):
 		return err
 	case worded && slices.Contains([]string{"assistant-model_pick.err_unreadable", "assistant-start.model_quota_unavailable", "assistant-models.err_no_database", "assistant-models.err_read_config"}, refusal.Key),
-		!worded && !(ok && coded.Code == proto.CodeModelNotOffered):
+		!worded:
 		return rpc.NotSent(err)
 	}
 	message := err.Error()

@@ -42,7 +42,7 @@ func (s *Service) InputQueued(raw json.RawMessage) { s.nodeEvent(assistantwire.Q
 func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool {
 	if event == "launchers.changed" {
 		s.models().LaunchersChanged(machine)
-		s.resumeSetupRelays(context.Background(), machine, "", false)
+		s.resumeSetupRelays(context.Background(), machine, "")
 		return false
 	}
 	if event == proto.EventTaintPivot {

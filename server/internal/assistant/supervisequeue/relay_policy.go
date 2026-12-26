@@ -200,10 +200,23 @@ func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, m
 		return FailureNotNow
 	case slices.Contains(RelayBusyCodes, code):
 		return FailureBusy
-	case slices.Contains(RelaySetupCodes, code) || ToolSetupCode(code):
+	case slices.Contains(RelayWaitCodes, code):
+		return FailureNotNow
+	case slices.Contains(RelaySetupCodes, code) || ToolSetupCode(code), code == assistantwire.CodeBadRequest && refusalReason(err) == codeSwitchRequired:
 		return FailureSetup
 	}
 	return FailureRefused
+}
+
+// refusalReason is the reason in err's data.
+func refusalReason(err error) string {
+	var data struct {
+		Reason string `json:"reason"`
+	}
+	if re, ok := errors.AsType[*rpc.Error](err); ok {
+		_ = json.Unmarshal(re.Data, &data)
+	}
+	return data.Reason
 }
 
 // SendNotTaken reports whether a failed relay send provably did not reach its conversation.
@@ -232,6 +245,8 @@ func SendNotTaken(err error, failure int, code, machineOfflineCode string) bool 
 // RefusedBodyKey returns the i18n key for a permanent relay refusal notification body.
 func RefusedBodyKey(tool, superviseTool, code string, runtimeRefusal bool) string {
 	switch {
+	case code == CodeExpired:
+		return "assistant-conversations.relay_expired"
 	case code == proto.CodeAgyChannelRequired:
 		return "assistant-conversations.relay_sign_in_changed"
 	case code == proto.CodeOrchestratorOverrideUnsupported:

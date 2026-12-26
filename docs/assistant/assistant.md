@@ -2737,16 +2737,52 @@ operation then read as accepted and the bubble waited for the transcript and wen
 
   | Outcome | Errors | `conversation_send` | Every other path |
   | --- | --- | --- | --- |
-  | In doubt | the time ran out, or the link dropped while it went (`relayInDoubt`) | queued | looked for in the conversation, then tried again under the same `once_id` (#10690) |
-  | Not now | a node error with no code, `internal`, `machine_offline` (also in the shapes the bus and the manager's own computers give it), `node_closed` | queued | stays queued |
-  | Not now, by a code | `busy`, `adapter_busy`, `compacting`, `runtime_away`, `assistant_control_failed`, `adapter_timeout`, `adapter_unavailable`, `adapter_revision_mismatch`, `handover`, `node_restarting`, `deadline` | returned to the sender until decision 1 of #11393 is answered | stays queued |
-  | The owner fixes the setup | `claude_missing`, `launcher_missing`, `no_device`, `node_outdated` (the manager's devices layer answers it before the node is reached), the conversation's model pick that cannot run there (`launcher_out_of_scope`, `launcher_own_service`, `launcher_other_kind`, `assistant_launcher_profile_switch`), and every other refusal of an external launcher's connection (`adapter_disabled`, `adapter_credentials_missing`, `adapter_config_conflict` and the rest of `RelayAdapterSetupCodes`) | returned | stays queued and goes in once the setup is fixed; the owner, and each conversation that sent one, are told once (`recordSetupFailureLocked`) |
+  | In doubt | the time ran out, or the link dropped while it went (`relayInDoubt`), and any answer that does not say that nothing was taken (`delivered` other than `none`) in a conversation that was switched | queued | looked for in the conversation, then tried again under the same `once_id` (#10690) |
+  | Passes by itself | a node error with no code, `internal`, `node_closed`, a conversation or runtime that is busy, compacting, starting, restarting or away (`RelayBusyCodes`, `RelayWaitCodes`), `agy_mcp_unavailable`, `codex_writer_busy` | queued | stays queued for 24 hours, then ends as refused for good with `undelivered_24h` |
+  | The computer is offline | `machine_offline`, also in the shapes the bus and the manager's own computers give it | queued | stays queued until the computer is back |
+  | Somebody puts it right | a launcher that is missing, signed out, not allowed there or at its limit, an outdated computer, a pick or model that can't run, a refusal of an external launcher's connection (`RelaySetupCodes`) | queued | stays queued until that is done |
   | Gone | the conversation "is gone" | returned | dropped |
   | The manager's own | an error the manager raises without a code (a pick, model or connection that is gone or cannot be read) | returned | stays queued |
   | Refused for good | any other code, `assistant_supervision_runtime` included | returned | leaves delivery once, by its kind (below) |
 
-  The "not now" and setup codes were read from the refusals the node and the manager's devices layer give on
-  `assistant.send`, not observed: a code missing from both lists reads as refused for good. A message refused for good
+  A switched conversation notes the segment as used before it sends, which made every later refusal "may have arrived".
+  The computer's own `delivered: "none"` now stands there too (`managerhost.FinishLogicalError`), so such a refusal is
+  neither looked for nor sent again at once.
+
+  While messages wait, `supervisequeue.PaceOf` says how often they are tried and who hears of it (#42459):
+
+  | Waits for | Longest gap | The sending conversation is told | The owner is told |
+  | --- | --- | --- | --- |
+  | Something that passes | 10 minutes (30 seconds while the conversation is just busy, 5 minutes for a thread open elsewhere) | at the first refusal; after 5 minutes for what usually passes in minutes (busy, compacting, reconnecting) | after 1 hour |
+  | An offline computer | 5 minutes, and at once when it connects | after 5 minutes | no |
+  | Somebody to put it right | 1 hour | at the first refusal | at the first refusal, with what to do; of a usage limit by the limit's own notice |
+
+  What passes is waited out by each message on its own, since the next one may well be taken (#10194). The other holds,
+  tools that did not load and a thread open elsewhere are the whole conversation's: its messages wait out one gap.
+
+  Each is told once until a message goes in there, also with the result of a tool in a turn that the owner started, a
+  sender until none of its refused ones is left. When the last of a sender's messages leaves some other way (refused for
+  good, taken back), its next one is news to it again (`supervisequeue.Left`, noted with the change of the queue). The
+  owner still knows of the problem then. The answer of
+  `conversation_send` counts as telling its sender, also when the message only queues behind a held one. The owner gets
+  one notice for the same problem on the same computer, however many conversations it holds up. A sender that was told
+  also hears when its messages go in, with its next turn (`relay_resumed.md`). A notice that still waits in the sender's
+  own queue by then is dropped, and these notices have no sender of their own to tell: two conversations that both take
+  nothing do not go on telling each other. The hour and the day count refusals without a pause of more than three hours,
+  as nothing is refused while the conversation is at work. What was told, and since when, is kept in
+  `relayState.SetupNotified`: a restart neither repeats it nor, once the refusals have lasted five minutes, starts them
+  again. After a day without a refusal it no longer counts. What can't leave the queue (an approval result, an answer in
+  the main conversation) goes on at the same pace after its day.
+
+  The gap ends early when the default, the conversation's launcher or its pin is chosen again (`choiceChanged`), when a switch of the
+  conversation takes effect, when a computer's launchers change, and at the end of a turn the owner starts there
+  themselves. A conversation whose messages wait for something to be put right, or for an offline computer, can be
+  switched meanwhile, unless one of them may have arrived (`supervisequeue.OnlyChangeHelps`). Before, waiting messages kept every conversation from being
+  switched, also when a switch was the only thing that could let them in.
+
+  A runtime that takes the message and only then fails the turn (a signed-out Claude Code or Codex) is not a refusal and is
+  not covered. The codes were read from the refusals the node and the manager's devices layer give on `assistant.send`:
+  a code missing from the lists reads as refused for good. A message refused for good
   is handled in one place, `relayRefused`, by its kind, and is reported once:
 
   | Message | Then |

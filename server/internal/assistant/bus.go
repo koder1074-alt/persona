@@ -624,7 +624,7 @@ func (b *BusHub) markHelloed() { b.helloOnce.Do(func() { close(b.helloed) }) }
 
 func applySourceChanges(ctx context.Context, s *Service, changes settings.SourceChanges) {
 	if changes.SetupRelays() {
-		s.resumeSetupRelays(ctx, "", "", false)
+		s.resumeSetupRelays(ctx, "", "")
 	}
 	if changes.SupervisionPin() {
 		s.rescheduleSupervision()

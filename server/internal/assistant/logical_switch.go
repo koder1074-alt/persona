@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -75,7 +76,7 @@ func (s *Service) logicalTarget(ctx context.Context, machine, launcher string) (
 func (s *Service) segmentEngine(ctx context.Context, machine string) func(string) (string, error) {
 	return func(launcher string) (string, error) {
 		target, err := s.logicalTarget(ctx, machine, launcher)
-		return target.Engine, err
+		return target.Engine, models.Asked(ctx, err)
 	}
 }
 
@@ -287,10 +288,10 @@ func (s *Service) conversationExecutionViewWith(ctx context.Context, machine, id
 	if !loaded && (s.store() != nil || b.st.Queue == nil) {
 		loaded = s.relayLocked(ctx)
 	}
-	mq, known, draining := len(b.st.Queue[id]), loaded || b.st.Queue != nil, b.draining[id]
+	mq, known, draining, held := len(b.st.Queue[id]), loaded || b.st.Queue != nil, b.draining[id], supervisequeue.OnlyChangeHelps(b.holdsLocked(&b.st), id, b.st.Queue[id], b.sentByLocked(id), b.clock())
 	b.mu.Unlock()
 	rec, blocker := s.relays.patrol.Load().Status(id)
-	return reconcile.DeriveConversationState(reconcile.NewConversationSignals(row, hasPending, mq, known, draining, logicalSwitchPending, false, rec, blocker))
+	return reconcile.DeriveConversationState(reconcile.NewConversationSignals(row, hasPending, mq, known, draining, logicalSwitchPending, false, rec, blocker).Held(held && !draining))
 }
 func (s *Service) conversationExecutionView(machine, id string, row proto.Session, fresh bool, logicalSwitchPending ...bool) reconcile.ExecutionView {
 	return s.conversationExecutionViewWith(context.Background(), machine, id, row, fresh, s.pendingInteractions(), len(logicalSwitchPending) > 0 && logicalSwitchPending[0])
@@ -462,7 +463,7 @@ func (l logicalSwitches) updateSegmentPick(ctx context.Context, st logicalPickSt
 	}
 	l.s.logicalHistory().LogicalChanged()
 	l.s.publish(ctx)
-	l.s.resumeSetupRelays(ctx, "", session, true)
+	l.s.resumeSetupRelays(ctx, "", session)
 	return true, nil
 }
 
@@ -1357,7 +1358,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalhistory.Lo
 		if isMainSession(s.settings(ctx), c.MachineID, c.SessionID) {
 			s.retireOpenPlans(ctx, c.SessionID)
 		}
-		s.resumeSetupRelays(ctx, "", c.SessionID, true) // what waited there for another launcher goes in
+		s.resumeSetupRelays(ctx, "", c.SessionID) // what waited there for another launcher goes in
 		retiredEpoch := c.Epoch
 		source, hadSource := c.Active()
 		var err error

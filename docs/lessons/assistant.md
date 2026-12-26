@@ -2130,3 +2130,14 @@ A real sign-in attempt through ego lite ran into four walls in a row:
 - A reader that stops at a page limit has to say so. The part that was read looks the same as the whole, and here it
   said that nobody else was in the turn.
 - To reproduce it, hold the first send open in the test hub and check the other run meanwhile. Answering at once hides it.
+
+## What waits longer between two tries has to be woken by every way out (2026-12-26, #42459)
+
+- A held message is tried once an hour in the end, so each action that can free it must end the wait itself. The picks and
+  the profile did. Saving the default in Model configuration, alone or in a batch of settings, a direction's pin and a
+  switch did not, and nobody noticed while the gap was 30 seconds. The test stands the clock still and uses the route
+  that the app uses.
+- "Since when" needs to know what happened in between. Counted from the first refusal alone, a conversation that worked for a
+  day between two refusals would have lost the message at the second one. A stretch of refusals ends with a long pause.
+- A mark for "the owner was told" that is kept for a computer outlives the conversation it was told about, and hides the next
+  problem. It is kept with the conversations that wait, and counts while one of them does.

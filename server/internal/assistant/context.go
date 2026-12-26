@@ -592,7 +592,7 @@ func (s *Service) ProfileChanged(ctx context.Context) {
 		s.mcpChanges.Notify()
 	}
 	s.models().InvalidateLauncherListCache("")
-	s.resumeSetupRelays(ctx, "", "", false)
+	s.resumeSetupRelays(ctx, "", "")
 	// A manager.json pin may have changed the supervision interval even though the saved settings did not.
 	s.rescheduleSupervision()
 }

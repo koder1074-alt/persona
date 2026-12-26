@@ -604,9 +604,27 @@ func (c *Component) WriteModelRecord(ctx context.Context, id string, revision in
 	return c.writeModelRecordSwitch(ctx, id, revision, b, candidates, setCandidates, nil, false, poolPatch, nil)
 }
 
-// writeModelRecordSwitch is WriteModelRecord that, with setFallbacks set, also updates a launcher purpose's ordered
-// backup chain and, with disable set, switches purpose id off or back on in the same write (writeRecordAndSwitch).
+// writeModelRecordSwitch is writeRecordFields that lets messages waiting for a conversation on the default be tried again when
+// it writes that one.
 func (c *Component) writeModelRecordSwitch(ctx context.Context, id string, revision int64, b assistantwire.ModelBinding, candidates *CandidateSetting, setCandidates bool, fallbacks []assistantwire.PurposeFallbackBinding, setFallbacks bool, poolPatch *proto.ExecutionPoolID, disable *bool) error {
+	err := c.writeRecordFields(ctx, id, revision, b, candidates, setCandidates, fallbacks, setFallbacks, poolPatch, disable)
+	if err == nil && id == "assistant" {
+		c.choiceChanged(ctx, "")
+	}
+	return err
+}
+
+// choiceChanged says that what conversation sid runs on was chosen again, or the default (""): messages that wait there may go
+// in now. It doesn't wait, since its callers may hold models.Mu.
+func (c *Component) choiceChanged(ctx context.Context, sid string) {
+	if c.policy != nil {
+		go c.policy.ModelPickChanged(context.WithoutCancel(ctx), sid)
+	}
+}
+
+// writeRecordFields is WriteModelRecord that, with setFallbacks set, also updates a launcher purpose's ordered
+// backup chain and, with disable set, switches purpose id off or back on in the same write (writeRecordAndSwitch).
+func (c *Component) writeRecordFields(ctx context.Context, id string, revision int64, b assistantwire.ModelBinding, candidates *CandidateSetting, setCandidates bool, fallbacks []assistantwire.PurposeFallbackBinding, setFallbacks bool, poolPatch *proto.ExecutionPoolID, disable *bool) error {
 	if err := checkExternalPurpose(b); err != nil {
 		return err
 	}

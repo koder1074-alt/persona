@@ -428,7 +428,7 @@ func (s *Service) models() *models.Component {
 		PlacementHit:           s.placementHit,
 		PlacementReason:        s.placementReason,
 		ProfileChanged:         s.ProfileChanged,
-		ModelPickChanged:       func(ctx context.Context, sid string) { s.resumeSetupRelays(ctx, "", sid, true) },
+		ModelPickChanged:       func(ctx context.Context, sid string) { s.resumeSetupRelays(ctx, "", sid) },
 		SameMachine:            s.sameMachine,
 		SavedEffectiveLauncher: s.savedEffectiveLauncher,
 		SavedLauncher:          s.savedLauncher,
