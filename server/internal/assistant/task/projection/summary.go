@@ -100,6 +100,7 @@ func ShownTo[R any](extension bool, rows []R, idOf func(R) string) func(assistan
 		shown[assistantwire.TaskID(idOf(row))] = true
 	}
 	return func(summary assistantwire.TaskSummary) assistantwire.TaskSummary {
+		summary.StoryProgress = nil
 		if !shown[summary.PartOf] {
 			summary.PartOf = ""
 		}

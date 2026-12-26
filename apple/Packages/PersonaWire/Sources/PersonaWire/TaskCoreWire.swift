@@ -446,6 +446,70 @@ public nonisolated enum CoreTaskPriority: Codable, Hashable, Sendable {
     }
 }
 
+/// Whether an independent check supports this criterion or it was only reported met.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum TaskProgressVerification: Codable, Hashable, Sendable {
+    case verified
+    case reported
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [TaskProgressVerification] = [.verified, .reported]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "verified": self = .verified
+        case "reported": self = .reported
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .verified: "verified"
+        case .reported: "reported"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { TaskCoreWireDefects.unknownEnum?("TaskProgressVerification", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// The latest dated, in-scope criterion met in this round. No raw evidence or author identity is included.
+public nonisolated struct TaskStoryProgress: Codable, Hashable, Sendable {
+    public var at: String
+    public var criterion: String
+    public var verification: TaskProgressVerification
+
+    public init(at: String = "", criterion: String = "", verification: TaskProgressVerification = .unknown("")) {
+        self.at = at
+        self.criterion = criterion
+        self.verification = verification
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case at
+        case criterion
+        case verification
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.at = try c.decode(String.self, forKey: .at)
+        self.criterion = try c.decode(String.self, forKey: .criterion)
+        self.verification = try c.decode(TaskProgressVerification.self, forKey: .verification)
+    }
+}
+
 public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     public var id: TaskID
     public var manager: TaskManagerID
@@ -469,6 +533,9 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     public var freshness: String?
     /// Stable reason code behind freshness (needs_recheck_age, source_expired, lifecycle_state, aged).
     public var freshnessReason: String?
+    /// Owner-only progress for an open task, omitted when there is no dated claim or the manager predates Story
+    /// progress.
+    public var storyProgress: TaskStoryProgress?
     /// The collaboration-role pipeline projection while that Labs switch is on; absent while it is off.
     public var rolePipeline: RolePipelineSummary?
     /// When the task was created. Absent when the stored row does not carry a creation time.
@@ -514,7 +581,7 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     /// Server close blocker; absent when completion is allowed or the task is closed.
     public var closeGuard: TodoCloseGuard?
 
-    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, working: CoreTaskWorking? = nil, needs: CoreTaskNeeds? = nil, freshness: String? = nil, freshnessReason: String? = nil, rolePipeline: RolePipelineSummary? = nil, createdAt: String? = nil, doneAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, seenAt: String? = nil, partOf: TaskID? = nil, project: String? = nil, effectiveDirectionId: ConversationID? = nil, effectiveDirectionName: String? = nil, origin: ConversationID? = nil, supervisor: ConversationID? = nil, askPending: Bool? = nil, quiet: Bool? = nil, priority: CoreTaskPriority? = nil, failedStartSuperseded: Bool? = nil, closeGuard: TodoCloseGuard? = nil) {
+    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, working: CoreTaskWorking? = nil, needs: CoreTaskNeeds? = nil, freshness: String? = nil, freshnessReason: String? = nil, storyProgress: TaskStoryProgress? = nil, rolePipeline: RolePipelineSummary? = nil, createdAt: String? = nil, doneAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, seenAt: String? = nil, partOf: TaskID? = nil, project: String? = nil, effectiveDirectionId: ConversationID? = nil, effectiveDirectionName: String? = nil, origin: ConversationID? = nil, supervisor: ConversationID? = nil, askPending: Bool? = nil, quiet: Bool? = nil, priority: CoreTaskPriority? = nil, failedStartSuperseded: Bool? = nil, closeGuard: TodoCloseGuard? = nil) {
         self.id = id
         self.manager = manager
         self.title = title
@@ -526,6 +593,7 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.needs = needs
         self.freshness = freshness
         self.freshnessReason = freshnessReason
+        self.storyProgress = storyProgress
         self.rolePipeline = rolePipeline
         self.createdAt = createdAt
         self.doneAt = doneAt
@@ -557,6 +625,7 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         case needs
         case freshness
         case freshnessReason = "freshness_reason"
+        case storyProgress = "story_progress"
         case rolePipeline = "role_pipeline"
         case createdAt = "created_at"
         case doneAt = "done_at"
@@ -589,6 +658,7 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.needs = try c.decodeIfPresent(CoreTaskNeeds.self, forKey: .needs)
         self.freshness = try c.decodeIfPresent(String.self, forKey: .freshness)
         self.freshnessReason = try c.decodeIfPresent(String.self, forKey: .freshnessReason)
+        self.storyProgress = try c.decodeIfPresent(TaskStoryProgress.self, forKey: .storyProgress)
         self.rolePipeline = try c.decodeIfPresent(RolePipelineSummary.self, forKey: .rolePipeline)
         self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         self.doneAt = try c.decodeIfPresent(String.self, forKey: .doneAt)

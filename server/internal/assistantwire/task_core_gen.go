@@ -325,6 +325,48 @@ func (v *FailedStartSuperseded) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// TaskProgressVerification: whether an independent check supports this criterion or it was only reported met.
+// A value this side does not know keeps its raw string and is not Valid.
+type TaskProgressVerification string
+
+const (
+	TaskProgressVerificationVerified TaskProgressVerification = "verified"
+	TaskProgressVerificationReported TaskProgressVerification = "reported"
+)
+
+// TaskProgressVerifications are the values of TaskProgressVerification, in order.
+var TaskProgressVerifications = []TaskProgressVerification{TaskProgressVerificationVerified, TaskProgressVerificationReported}
+
+// Valid reports whether v is one of TaskProgressVerifications.
+func (v TaskProgressVerification) Valid() bool {
+	switch v {
+	case TaskProgressVerificationVerified, TaskProgressVerificationReported:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TaskCoreWireUnknownEnum.
+func (v *TaskProgressVerification) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = TaskProgressVerification(raw)
+	if !v.Valid() && TaskCoreWireUnknownEnum != nil {
+		TaskCoreWireUnknownEnum("TaskProgressVerification", raw)
+	}
+	return nil
+}
+
+// TaskStoryProgress: the latest dated, in-scope criterion met in this round. No raw evidence or author identity is
+// included.
+type TaskStoryProgress struct {
+	At           time.Time                `json:"at"`
+	Criterion    string                   `json:"criterion"`
+	Verification TaskProgressVerification `json:"verification"`
+}
+
 type TaskSummary struct {
 	ID        TaskID        `json:"id"`
 	Manager   TaskManagerID `json:"manager"`
@@ -348,6 +390,8 @@ type TaskSummary struct {
 	Freshness string `json:"freshness,omitempty"`
 	// Stable reason code behind freshness (needs_recheck_age, source_expired, lifecycle_state, aged).
 	FreshnessReason string `json:"freshness_reason,omitempty"`
+	// Owner-only progress for an open task, omitted when there is no dated claim or the manager predates Story progress.
+	StoryProgress *TaskStoryProgress `json:"story_progress,omitempty"`
 	// The collaboration-role pipeline projection while that Labs switch is on; absent while it is off.
 	RolePipeline *RolePipelineSummary `json:"role_pipeline,omitempty"`
 	// When the task was created. Absent when the stored row does not carry a creation time.
@@ -848,6 +892,7 @@ var taskCoreDefs = map[string]func() any{
 	"CoreTaskIdle":             func() any { return new(CoreTaskIdle) },
 	"CoreTaskWorking":          func() any { return new(CoreTaskWorking) },
 	"CoreTaskNeeds":            func() any { return new(CoreTaskNeeds) },
+	"TaskStoryProgress":        func() any { return new(TaskStoryProgress) },
 	"TaskSummary":              func() any { return new(TaskSummary) },
 	"TaskListCounts":           func() any { return new(TaskListCounts) },
 	"TaskList":                 func() any { return new(TaskList) },
