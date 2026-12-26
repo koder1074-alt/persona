@@ -13,6 +13,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/extterminal/socketflow"
+	"github.com/nwverse/persona/server/internal/hub/taskcaps"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -198,5 +200,55 @@ func TestModuleFeaturesFollowDefaultManagerHello(t *testing.T) {
 	h.bus.mu.Unlock()
 	if got := h.features(); slices.Contains(got, "modules") || slices.Contains(got, "module.briefing") {
 		t.Fatalf("module features remain after their manager disconnected: %v", got)
+	}
+}
+
+// Connected apps hear of what a new hello would say (over real sockets: taskcaps/livefeaturestest).
+func TestFeaturesChangedReachesConnectedApps(t *testing.T) {
+	h := newTestHub(t)
+	h.cfg.Security.AllowReadOnlySessions = true
+	h.bus.features.SetDelay(time.Millisecond)
+	h.bus.moduleHold.SetWindow(300 * time.Millisecond)
+	next := func(c *client, has, hasNot []string) (out wsHello) {
+		t.Helper()
+		for out.Type != taskcaps.FeaturesChanged {
+			select {
+			case b := <-c.out:
+				requireNoError(t, json.Unmarshal(b, &out))
+			case <-time.After(5 * time.Second):
+				t.Fatal("no features_changed")
+			}
+		}
+		wantFeatures(t, c.role, out.Features, has, hasNot)
+		return out
+	}
+	join := func(hello wsHello, role string, inURL bool, declared string) *client {
+		c := &client{role: role, urlFeatures: map[string]bool{taskcaps.FeaturesChanged: inURL}, out: make(chan []byte, 64), done: t.Context().Done(), expiresAt: time.Now().Add(time.Hour), bootstrap: socketflow.NewBootstrap(nil)}
+		requireThat(t, h.registerAndReplay(httptest.NewRequest("GET", "/api/v1/ws", nil), c, hello), "not registered")
+		if declared != "" {
+			h.onClientMessage(t.Context(), c, []byte(`{"type":"client_hello","features":["`+declared+`"]}`))
+		}
+		return c
+	}
+	hello, viewHello := h.helloFor(principal{Role: roleFull}), h.helloFor(principal{Role: roleReadOnly})
+	page, view, old := join(hello, roleFull, false, "features_changed"), join(viewHello, roleReadOnly, false, "features_changed"), join(hello, roleFull, false, "managers")
+	m := helloManager(t, h, assistantwire.AssistantID, "modules", "module.recording", "test-flag")
+	h.tellManagers()
+	online := []string{"module.recording", "test-flag"}
+	requireEqual(t, next(page, append(online, featureDevicePrefs), nil).UIPlacementsOwner, h.publicUIPlacementOwner(), "a full app's owner")
+	requireThat(t, next(view, online, []string{featureDevicePrefs}).UIPlacementsOwner == assistantwire.UIPlacementOwnerRef{}, "a read-only app was told the owner")
+	late := join(hello, roleFull, false, "")           // it asks only once the manager is there
+	next(join(hello, roleFull, true, ""), online, nil) // it asked, but its hello was written before the manager came
+	h.onClientMessage(t.Context(), late, []byte(`{"type":"client_hello","features":["features_changed"]}`))
+	next(late, online, nil)
+	h.busEnded(m)
+	next(page, []string{"module.recording"}, []string{"test-flag"})
+	next(page, nil, []string{"modules", "module.recording"}) // no longer held, which no bus event says
+	registerMachine(h, newMachine(h, MachineConfig{ID: "m1", Name: "m1"}))
+	page.told = taskcaps.ToldFeatures{} // as if the machine had made a difference
+	h.machineGone("m1")
+	next(page, nil, nil)
+	for len(old.out) > 0 {
+		requireThat(t, !strings.Contains(string(<-old.out), "features_changed"), "an app that did not ask was told")
 	}
 }

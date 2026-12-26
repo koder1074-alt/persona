@@ -277,7 +277,10 @@ function createPlacementStore(config: PlacementStoreConfig) {
       live = { owner, view, readView, credential: credentialOwner(), generation, lifetime: new AbortController(), observation: 0 };
       refresh(live);
     }
-    publish(owner && cache.get(ownerKey(owner) + readView), statusChanged);
+    // An owner that left names no view: keep showing what it last said, read-only.
+    const shown = config.parseOwner(snapshot?.layout.owner);
+    const kept = owner && !readable && shown && ownerKey(shown) === ownerKey(owner) ? snapshot : undefined;
+    publish(owner && (cache.get(ownerKey(owner) + readView) ?? kept), statusChanged);
   }
 
   function invalidate(rawOwner: unknown) {
@@ -375,19 +378,24 @@ function syncPrivateConnection(forceRefresh = false) {
 }
 
 onUIPlacementMessage((message) => {
-  if (message.type === "hello") {
+  if (message.type === "hello" || message.type === "features_changed") {
+    const hello = message.type === "hello";
     const { owner, readable, view } = publicPlacementSource(message);
     const features = Array.isArray(message.features) ? message.features : [];
     const readView = readable && view.startsWith(ENTRY_PRESENTATION_VIEW_PREFIX) && features.includes(RESOLVED_V1_FEATURE)
       ? `${view}&resolved=web`
       : view;
-    publicStore.activate(owner, readable, readable ? "not_ready" : owner ? "owner_unavailable" : "unsupported", 0, view, readView);
+    const live = publicStore.live;
+    // features_changed says every feature again: the same placements must not end an edit or be read once more.
+    const same = !hello && readable && owner && live && live.view === view && live.readView === readView
+      && ownerKey(live.owner) === ownerKey(owner) && publicStore.readOnly !== "owner_unavailable";
+    if (!same) publicStore.activate(owner, readable, readable ? "not_ready" : owner ? "owner_unavailable" : "unsupported", 0, view, readView);
     hubConnected = true;
     hubScope = owner?.hub_scope;
     hubReadable = readable;
     usageOwner = readable && features.includes("ui_placements_usage_v1") ? owner : undefined;
     usageSync?.();
-    syncPrivateConnection(true);
+    syncPrivateConnection(hello);
     return;
   }
   publicStore.invalidate(message.owner);

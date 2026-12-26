@@ -942,6 +942,37 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     }
   });
 
+  it("recovers without a reload when the assistant connects after the page, and says so while it is away", async () => {
+    const reads = vi.fn();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (!String(input).includes(PLACEMENTS_PATH)) return Response.json({});
+      reads();
+      return Response.json(makeSnapshot({ revision: "rev-1" }));
+    }));
+    setPairedToken("late-assistant");
+    connect();
+    FakeSocket.last.onopen!();
+    FakeSocket.last.push({ type: "hello", features: [], ui_placements_owner: OWNER });
+    await act(async () => { root.render(<InterfaceLayoutPage />); });
+    await flush();
+    const banner = () => host.querySelector<HTMLElement>('[data-testid="uil-readonly-banner"]');
+    const locked = () => host.querySelector<HTMLButtonElement>(`[data-vis-btn="${CONVERSATION_TASKS}:more"]`)?.disabled;
+    expect(banner()?.dataset.reason).toBe("owner_unavailable");
+    expect(banner()?.textContent).toContain("Editing resumes by itself"); // first: the notice is one cut line
+    expect(locked()).toBe(true);
+    expect(reads).not.toHaveBeenCalled();
+
+    await act(async () => { FakeSocket.last.push({ type: "features_changed", features: [UI_PLACEMENTS_FEATURE], ui_placements_owner: OWNER }); });
+    await flush();
+    expect(banner()).toBeNull();
+    expect(locked()).toBe(false);
+    expect(reads).toHaveBeenCalledTimes(1);
+
+    await act(async () => { FakeSocket.last.push({ type: "features_changed", features: [], ui_placements_owner: OWNER }); });
+    expect(banner()?.dataset.reason).toBe("owner_unavailable");
+    expect(locked()).toBe(true);
+  });
+
   it("handles legacy Hub (!ui_placements_v1), offline carrier (503), and 409 conflict without fake writes", async () => {
     // Legacy Hub without ui_placements_v1
     const legacyFetch = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) => Promise.resolve(Response.json({})));

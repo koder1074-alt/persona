@@ -217,6 +217,7 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 	if !wasCounts && c.wants(proto.FeatureCountsView) {
 		defer h.sendCountsViews(c) // the views kept so far; the new ones follow (counts_view.go)
 	}
+	h.featuresChanged() // it may listen only now
 	c.helloAck(hb)
 }
 

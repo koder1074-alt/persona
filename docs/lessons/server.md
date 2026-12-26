@@ -1025,6 +1025,14 @@ hub's event against manager broadcasts, and advertise its transport version in a
 old report merging cannot manufacture. Bind trust to the current authenticated connection and clear it on reconnect or
 credential changes; cached UI capabilities are not live socket proof. Test both old feature injection and old-socket frames.
 
+## A list computed at the upgrade is already old (#42743)
+
+The hello's features depend on which managers are connected, and a client's hello is written before the client is
+registered. A manager that connects in between reaches nobody. Compare again after registration, and keep what each
+connection was last told so that only a real difference is sent. Read the state inside the merged push, not when the
+change is noticed, and never let two pushes overlap: otherwise an older list can go out last. State that ends by a clock,
+such as the held module flags, needs its own trigger because no bus event marks its end.
+
 ## Authority handover must include the trusted keeper roster (#5228)
 
 A machine its manager keeps has moved out of hub.json, but its hub-owned keeper

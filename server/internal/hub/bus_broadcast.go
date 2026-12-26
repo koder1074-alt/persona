@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/taskcaps"
 	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/memtrim"
@@ -82,6 +83,7 @@ var hubMessageTypes = map[string]bool{
 	"assistant_surface_stream":                 true, // hub-validated stream protocol 2 relay (surface_stream.go)
 	string(extwire.EventWebBundleGrantRevoked): true,
 	string(proto.BroadcastResyncEventType):     true,
+	taskcaps.FeaturesChanged:                   true, // the hello's features again, when they change (hello.go)
 }
 
 type managerBroadcast struct {
