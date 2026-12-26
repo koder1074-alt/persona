@@ -144,22 +144,27 @@ func (h *Hub) featuresFor(role string, features []string) ([]string, assistantwi
 // written before that. Not in the event log: an app that reconnects gets a new hello.
 func (h *Hub) featuresChanged() { h.bus.features.Changed(h.pushFeatures) }
 
-// pushFeatures runs one at a time and after its clients' hellos, so it alone uses their told.
-func (h *Hub) pushFeatures() {
+// pushFeatures runs one at a time and after its clients' hellos, so it alone uses their told. False: the default manager
+// could not be read, the list would lack its features, and the clients keep the one they have until the next try.
+func (h *Hub) pushFeatures() bool {
 	h.mu.Lock()
 	to := slices.DeleteFunc(slices.Collect(maps.Keys(h.clients)), func(c *client) bool {
 		return c.role == roleScoped || c.role == roleExtension || !c.wants(taskcaps.FeaturesChanged) // no features in their hello
 	})
 	h.mu.Unlock()
 	if len(to) == 0 {
-		return
+		return true
 	}
-	features := h.features()
+	features := healthstatus.GoodList(h.defaultOwnerOrErr, h.features)
+	if features == nil {
+		return false
+	}
 	for _, c := range to {
 		if b := c.told.Update(h.featuresFor(c.role, features)); b != nil {
 			c.queue(b)
 		}
 	}
+	return true
 }
 
 // helloFor returns hello populated with optional read-only session metadata for roleReadOnly connections.

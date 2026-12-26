@@ -17,6 +17,9 @@ const FeaturesChanged = "features_changed"
 // featuresDelay merges changes that come close together, such as a manager's hello and its extension report.
 const featuresDelay = 250 * time.Millisecond
 
+// featuresRetry is how many delays (3 s) pass before a push that could not read the state is tried again.
+const featuresRetry = 12
+
 // ToldFeatures is what one connection was last told of the hub's features. The zero value was told nothing.
 type ToldFeatures struct {
 	features []string
@@ -53,27 +56,33 @@ func (n *FeatureNotifier) SetDelay(d time.Duration) {
 }
 
 // Changed runs push once the delay is over, for this change and those that follow within it. Pushes never overlap, and
-// a change made while one runs gets another, so the last push always sees the last state.
-func (n *FeatureNotifier) Changed(push func()) {
+// a change made while one runs gets another, so the last push always sees the last state. A push that says false could
+// not read it and is tried again until it can; at most one is ever due.
+func (n *FeatureNotifier) Changed(push func() bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.again = true
 	if !n.busy {
 		n.busy = true
-		n.scheduleLocked(push)
+		n.scheduleLocked(push, 1)
 	}
 }
 
-func (n *FeatureNotifier) scheduleLocked(push func()) {
-	time.AfterFunc(cmp.Or(n.delay, featuresDelay), func() {
+func (n *FeatureNotifier) scheduleLocked(push func() bool, delays time.Duration) {
+	time.AfterFunc(delays*cmp.Or(n.delay, featuresDelay), func() {
 		n.mu.Lock()
 		n.again = false // before push reads the state
 		n.mu.Unlock()
-		push()
+		pushed := push()
 		n.mu.Lock()
 		defer n.mu.Unlock()
-		if n.busy = n.again; n.busy {
-			n.scheduleLocked(push)
+		switch {
+		case n.again:
+			n.scheduleLocked(push, 1)
+		case !pushed:
+			n.scheduleLocked(push, featuresRetry)
+		default:
+			n.busy = false
 		}
 	})
 }

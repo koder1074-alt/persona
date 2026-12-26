@@ -17,7 +17,7 @@ func TestChangesCloseTogetherArePushedOnceWithTheLastState(t *testing.T) {
 		pushed := make(chan int64, 8)
 		for range 5 {
 			state.Add(1)
-			n.Changed(func() { pushed <- state.Load() })
+			n.Changed(func() bool { pushed <- state.Load(); return true })
 		}
 		if got := <-pushed; got != 5 {
 			t.Fatalf("pushed %d, want the last state", got)
@@ -28,7 +28,7 @@ func TestChangesCloseTogetherArePushedOnceWithTheLastState(t *testing.T) {
 		case <-time.After(10 * featuresDelay):
 		}
 		state.Add(1)
-		n.Changed(func() { pushed <- state.Load() })
+		n.Changed(func() bool { pushed <- state.Load(); return true })
 		if got := <-pushed; got != 6 {
 			t.Fatalf("pushed %d, want a later change on its own", got)
 		}
@@ -41,11 +41,12 @@ func TestAChangeDuringAPushGetsAnother(t *testing.T) {
 		var n FeatureNotifier
 		var state atomic.Int64
 		reading, finish, pushed := make(chan int64), make(chan bool), make(chan int64, 8)
-		push := func() {
+		push := func() bool {
 			read := state.Load()
 			reading <- read
 			<-finish // a slow database
 			pushed <- read
+			return true
 		}
 		state.Store(1)
 		n.Changed(push)
@@ -66,6 +67,37 @@ func TestAChangeDuringAPushGetsAnother(t *testing.T) {
 		finish <- true
 		if first, last := <-pushed, <-pushed; first != 1 || last != 2 {
 			t.Fatalf("pushed %d then %d, want 1 then 2", first, last)
+		}
+	})
+}
+
+// A push that cannot read the state is the only one due, however many changes come meanwhile, and ends once it can.
+func TestAPushThatFailsIsTriedAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var n FeatureNotifier
+		var readable atomic.Bool
+		tried := make(chan time.Time, 64)
+		push := func() bool { tried <- time.Now(); return readable.Load() }
+		n.Changed(push)
+		last := <-tried
+		synctest.Wait() // until that push is over, here and below: it reads readable after it says that it tries
+		for range 3 {
+			for range 5 {
+				n.Changed(push)
+			}
+			at := <-tried
+			if wait := at.Sub(last); wait != featuresRetry*featuresDelay {
+				t.Fatalf("tried again after %v, want %v", wait, featuresRetry*featuresDelay)
+			}
+			last = at
+			synctest.Wait()
+		}
+		readable.Store(true)
+		<-tried
+		select {
+		case <-tried:
+			t.Fatal("tried again after it went through")
+		case <-time.After(10 * featuresRetry * featuresDelay):
 		}
 	})
 }

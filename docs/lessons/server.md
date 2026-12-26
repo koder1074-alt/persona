@@ -1033,6 +1033,11 @@ connection was last told so that only a real difference is sent. Read the state 
 change is noticed, and never let two pushes overlap: otherwise an older list can go out last. State that ends by a clock,
 such as the held module flags, needs its own trigger because no bus event marks its end.
 
+Pushing a list also makes a bad one stick. `features()` cannot say that it failed: without the database it takes the
+built-in assistant for the default manager and leaves flags out. A client that only had its hello kept a good list through
+that. Push only a list `healthstatus.GoodList` trusts, and otherwise try again, since no event says that the database is
+back. List the inputs too: a machine's manager counts for the features every manager must have, so a move is a change.
+
 ## Authority handover must include the trusted keeper roster (#5228)
 
 A machine its manager keeps has moved out of hub.json, but its hub-owned keeper

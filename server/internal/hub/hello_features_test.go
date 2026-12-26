@@ -203,52 +203,88 @@ func TestModuleFeaturesFollowDefaultManagerHello(t *testing.T) {
 	}
 }
 
+// nextFeatures is what c hears of the features next.
+func nextFeatures(t *testing.T, c *client, has, hasNot []string) (out wsHello) {
+	t.Helper()
+	for out.Type != taskcaps.FeaturesChanged {
+		requireNoError(t, json.Unmarshal(receiveWithin(t, c.out, 5*time.Second, "no features_changed"), &out))
+	}
+	wantFeatures(t, c.role, out.Features, has, hasNot)
+	return out
+}
+
+// joinHub registers an app that was written hello and asks for features in its URL, its client_hello or neither.
+func joinHub(t *testing.T, h *Hub, hello wsHello, role string, inURL bool, declared string) *client {
+	t.Helper()
+	c := &client{role: role, urlFeatures: map[string]bool{taskcaps.FeaturesChanged: inURL}, out: make(chan []byte, 64), done: t.Context().Done(), expiresAt: time.Now().Add(time.Hour), bootstrap: socketflow.NewBootstrap(nil)}
+	requireThat(t, h.registerAndReplay(httptest.NewRequest("GET", "/api/v1/ws", nil), c, hello), "not registered")
+	if declared != "" {
+		h.onClientMessage(t.Context(), c, []byte(`{"type":"client_hello","features":["`+declared+`"]}`))
+	}
+	return c
+}
+
 // Connected apps hear of what a new hello would say (over real sockets: taskcaps/livefeaturestest).
 func TestFeaturesChangedReachesConnectedApps(t *testing.T) {
 	h := newTestHub(t)
 	h.cfg.Security.AllowReadOnlySessions = true
 	h.bus.features.SetDelay(time.Millisecond)
 	h.bus.moduleHold.SetWindow(300 * time.Millisecond)
-	next := func(c *client, has, hasNot []string) (out wsHello) {
-		t.Helper()
-		for out.Type != taskcaps.FeaturesChanged {
-			select {
-			case b := <-c.out:
-				requireNoError(t, json.Unmarshal(b, &out))
-			case <-time.After(5 * time.Second):
-				t.Fatal("no features_changed")
-			}
-		}
-		wantFeatures(t, c.role, out.Features, has, hasNot)
-		return out
-	}
-	join := func(hello wsHello, role string, inURL bool, declared string) *client {
-		c := &client{role: role, urlFeatures: map[string]bool{taskcaps.FeaturesChanged: inURL}, out: make(chan []byte, 64), done: t.Context().Done(), expiresAt: time.Now().Add(time.Hour), bootstrap: socketflow.NewBootstrap(nil)}
-		requireThat(t, h.registerAndReplay(httptest.NewRequest("GET", "/api/v1/ws", nil), c, hello), "not registered")
-		if declared != "" {
-			h.onClientMessage(t.Context(), c, []byte(`{"type":"client_hello","features":["`+declared+`"]}`))
-		}
-		return c
-	}
 	hello, viewHello := h.helloFor(principal{Role: roleFull}), h.helloFor(principal{Role: roleReadOnly})
-	page, view, old := join(hello, roleFull, false, "features_changed"), join(viewHello, roleReadOnly, false, "features_changed"), join(hello, roleFull, false, "managers")
+	page, view, old := joinHub(t, h, hello, roleFull, false, "features_changed"), joinHub(t, h, viewHello, roleReadOnly, false, "features_changed"), joinHub(t, h, hello, roleFull, false, "managers")
 	m := helloManager(t, h, assistantwire.AssistantID, "modules", "module.recording", "test-flag")
 	h.tellManagers()
 	online := []string{"module.recording", "test-flag"}
-	requireEqual(t, next(page, append(online, featureDevicePrefs), nil).UIPlacementsOwner, h.publicUIPlacementOwner(), "a full app's owner")
-	requireThat(t, next(view, online, []string{featureDevicePrefs}).UIPlacementsOwner == assistantwire.UIPlacementOwnerRef{}, "a read-only app was told the owner")
-	late := join(hello, roleFull, false, "")           // it asks only once the manager is there
-	next(join(hello, roleFull, true, ""), online, nil) // it asked, but its hello was written before the manager came
+	requireEqual(t, nextFeatures(t, page, append(online, featureDevicePrefs), nil).UIPlacementsOwner, h.publicUIPlacementOwner(), "a full app's owner")
+	requireThat(t, nextFeatures(t, view, online, []string{featureDevicePrefs}).UIPlacementsOwner == assistantwire.UIPlacementOwnerRef{}, "a read-only app was told the owner")
+	late := joinHub(t, h, hello, roleFull, false, "")                      // it asks only once the manager is there
+	nextFeatures(t, joinHub(t, h, hello, roleFull, true, ""), online, nil) // it asked, but its hello was written before the manager came
 	h.onClientMessage(t.Context(), late, []byte(`{"type":"client_hello","features":["features_changed"]}`))
-	next(late, online, nil)
+	nextFeatures(t, late, online, nil)
 	h.busEnded(m)
-	next(page, []string{"module.recording"}, []string{"test-flag"})
-	next(page, nil, []string{"modules", "module.recording"}) // no longer held, which no bus event says
-	registerMachine(h, newMachine(h, MachineConfig{ID: "m1", Name: "m1"}))
-	page.told = taskcaps.ToldFeatures{} // as if the machine had made a difference
-	h.machineGone("m1")
-	next(page, nil, nil)
+	nextFeatures(t, page, []string{"module.recording"}, []string{"test-flag"})
+	nextFeatures(t, page, nil, []string{"modules", "module.recording"}) // no longer held, which no bus event says
 	for len(old.out) > 0 {
 		requireThat(t, !strings.Contains(string(<-old.out), "features_changed"), "an app that did not ask was told")
 	}
+}
+
+// The features every manager must have go with a machine to a manager that is away, and return with it or without it.
+func TestFeaturesFollowAMachineToItsNewManager(t *testing.T) {
+	h, _ := newProfileTestHub(t, "away")
+	h.bus.features.SetDelay(time.Millisecond)
+	h.cfg.Machines = []MachineConfig{{ID: "m1"}}
+	registerMachine(h, newMachine(h, h.cfg.Machines[0]))
+	helloManager(t, h, assistantwire.AssistantID).presence.Capabilities = []string{assistantwire.CapabilityAgentSessionArchives, assistantwire.CapabilityAgentAutoname}
+	move := func(to string) {
+		h.devices.mu.Lock()
+		h.devices.assign = map[string]string{"m1": to} // moveMachineMoving commits it first too
+		h.devices.mu.Unlock()
+		h.machineHandedOver("m1", to)
+	}
+	move("away")
+	page, shared := joinHub(t, h, h.helloFor(principal{Role: roleFull}), roleFull, true, ""), []string{featureAgentSessionArchives, featureAgentAutoname}
+	move(assistantwire.AssistantID)
+	nextFeatures(t, page, shared, nil)
+	move("away")
+	nextFeatures(t, page, nil, shared)
+	h.machineGone("m1")
+	nextFeatures(t, page, shared, nil)
+}
+
+// While the default manager cannot be read, apps keep its features. They hear of the change once it can, by itself.
+func TestFeaturesChangedWaitsForTheDefaultManager(t *testing.T) {
+	h, store := newProfileTestHub(t, "work")
+	h.bus.features.SetDelay(time.Millisecond)
+	requireNoError(t, store.PutSetting(t.Context(), managerDefaultKey, 1)) // no id: reading it fails
+	requireThat(t, h.pushFeatures(), "it tries again with nobody to tell")
+	requireNoError(t, store.PutSetting(t.Context(), managerDefaultKey, "work"))
+	helloManager(t, h, "work", "test-flag")
+	page := joinHub(t, h, h.helloFor(principal{Role: roleFull}), roleFull, true, "")
+	requireNoError(t, store.PutSetting(t.Context(), managerDefaultKey, 1))
+	helloManager(t, h, "work", "test-flag", "test-new")
+	h.managersChanged()
+	<-time.After(200 * time.Millisecond) // many tries: a list without test-flag would be the next one read
+	requireNoError(t, store.PutSetting(t.Context(), managerDefaultKey, "work"))
+	nextFeatures(t, page, []string{"test-flag", "test-new"}, nil)
 }
