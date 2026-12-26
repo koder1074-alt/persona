@@ -4,7 +4,7 @@ import { BASE } from "./base";
 import { feedCacheScope, scopedKey } from "./feed-cache";
 import { LABS_CATALOG, type LabId } from "./labs-catalog";
 import { isUnseenLab } from "./labs-visible";
-import { subscribeTerminalLocalOutput, terminalLocalOutputEnabled } from "./labs";
+import { subscribeTerminalLocalOutput, terminalLocalOutputEnabled } from "./terminal-output-preference";
 import { useShownManager } from "./manager-choice";
 import { settledAdvancedFeatureIds } from "./settings/feature-targets";
 import { useStore } from "./store";

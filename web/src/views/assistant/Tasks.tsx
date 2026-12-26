@@ -89,8 +89,6 @@ const PlanHandoffs = lazyPage(() => import("./HandoffGroup").then((m) => m.PlanH
 const LoadedTodayCard = lazyPage(() => import("./TodayCard").then((m) => m.TodayCardView));
 import { hasDeferredPlanTasks, type TaskWorkspace } from "../../lib/feed";
 import {} from "../chat/Ultracode";
-export const ParkedTasks = lazyPage(() => import("./ParkedTaskRow").then((m) => m.ParkedTaskRows));
-export const FinishedTasks = lazyPage(() => import("./ParkedTaskRow").then((m) => m.FinishedTaskRows));
 import {} from "../../lib/times";
 import { useStoreRows } from "../../lib/store-rows";
 import { decisionKey, type DecisionCard } from "../../lib/decision-pager";

@@ -6,7 +6,7 @@
 // Forward, a link to a page and the sidebar's Persona row are left alone. A page that is not there (its extension
 // removed or turned off, Messages or the workflow board switched off) opens the main chat instead; the choice stays,
 // and Settings says so.
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect } from "react";
 import { api, ApiError } from "./api";
 import { stripBase } from "./base";
 import { hasSlots, useExtensionPlacesLoaded } from "./extension-slots";
@@ -61,16 +61,8 @@ export function noteStartPageSynced(e?: unknown) {
   if (synced !== was) changed();
 }
 
-const LEGACY_HEALTH_START_KEY = "health";
-const HEALTH_EXTENSION_START_KEY = "p:health/home";
-
-/** Resolve a saved start-page key against the currently listed sidebar keys: legacy built-in "health" maps onto
- *  standalone "p:health/home" once installed, without mutating the stored preference. */
-export function resolveStartPageKey(key: string, hasKey: (k: string) => boolean): string {
-  return key === LEGACY_HEALTH_START_KEY && !hasKey(LEGACY_HEALTH_START_KEY) && hasKey(HEALTH_EXTENSION_START_KEY)
-    ? HEALTH_EXTENSION_START_KEY
-    : key;
-}
+export const LEGACY_HEALTH_START_KEY = "health";
+export const HEALTH_EXTENSION_START_KEY = "p:health/home";
 
 /** The route a page's key opens; null for the main chat and for a key this version does not know. */
 export function startRoute(key: string): Route | null {
@@ -109,12 +101,10 @@ export function startPageGone(key: string, listed: boolean, known: { extensions:
   return (key.startsWith("p:") || key === LEGACY_HEALTH_START_KEY ? known.extensions : key !== "workspace-board" || known.board) ? true : undefined;
 }
 
-const subscribe = (l: () => void) => {
+export const subscribe = (l: () => void) => {
   listeners.add(l);
   return () => void listeners.delete(l);
 };
-export const useStartPage = () => useSyncExternalStore(subscribe, startPage);
-export const useStartPageSynced = () => useSyncExternalStore(subscribe, startPageSynced);
 
 /** Whether the hub has answered extension places for `manager` (defaulting to the currently shown assistant). */
 export function useExtensionPagesKnown(manager?: string): boolean {
@@ -135,25 +125,6 @@ export function useStartPageCheck(listed: (key: string) => boolean, boardKnown: 
     if (gone && location.pathname === opened.path) navigate({ name: "persona" }, true);
     opened = null;
   });
-}
-
-/** Saves `key` ("" for the main chat) locally, then to the hub. A hub without the route keeps it here; any other
- *  refusal restores the previous choice and is returned for the caller to report. Kept with the navigation state,
- *  not with the Settings page's larger UI graph or its error strings. */
-export async function saveStartPage(key: string): Promise<unknown | undefined> {
-  const was = startPage();
-  keepStartPage(key);
-  if (startPageSynced() === false) return; // this browser only
-  try {
-    const r = await api<{ start?: string }>("/navigation", { method: "PUT", json: { start: key } });
-    noteStartPageSynced();
-    if (startPage() === key) keepStartPage(r.start ?? key);
-  } catch (e) {
-    noteStartPageSynced(e);
-    if (startPageSynced() === false) return;
-    if (startPage() === key) keepStartPage(was);
-    return e;
-  }
 }
 
 export { hasSidebarVisibility };

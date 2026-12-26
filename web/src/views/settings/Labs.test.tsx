@@ -10,7 +10,7 @@ import { forgetModuleSwitches } from "../../core/module-switch";
 import { t } from "../../i18n";
 import { allTypes } from "../../lib/configuration/fixtures/shared";
 import type { ConfigurationUpdate } from "../../lib/configuration/contract";
-import { TERMINAL_LOCAL_OUTPUT_KEY, terminalLocalOutputEnabled } from "../../lib/labs";
+import { TERMINAL_LOCAL_OUTPUT_KEY, terminalLocalOutputEnabled } from "../../lib/terminal-output-preference";
 import { chooseManager, MANAGER_HEADER, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { currentRoster, managerOf, onRoster, resetRoster, setRoster } from "../../lib/managers";
 import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";

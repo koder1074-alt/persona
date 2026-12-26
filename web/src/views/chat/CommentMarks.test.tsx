@@ -9,7 +9,7 @@ import { anchorOf, jumpToComment } from "../../lib/comment-marks";
 import { textQuote } from "../../lib/comments-code";
 import { addQuote, getQuotes, removeQuote, setQuotes, storedQuotes } from "../../lib/drafts";
 import { setNote } from "../../lib/comment-draft-edits";
-import { SELECTION_AUTOFOCUS_KEY } from "../../lib/labs";
+import { SELECTION_AUTOFOCUS_KEY } from "../../lib/selection-autofocus";
 import * as viewport from "../../lib/viewport";
 import { LinkManager } from "../../lib/manager-choice";
 import { revealMarkdownRange } from "../session/files/markdown-anchor";

@@ -19,13 +19,8 @@ import { defaultReplyMode, setDefaultReplyMode, type ReplyTranslationMode } from
 import { ordered, useSidebarPrefs } from "../../lib/sidebar-pages";
 import { showTurnedOnPage } from "../../lib/sidebar-page-more";
 import { setStarredEnabled, useStarredSetting } from "../../lib/starred-summary";
-import {
-  resolveStartPageKey,
-  startPageGone,
-  useExtensionPagesKnown,
-  useStartPage,
-  useStartPageSynced,
-} from "../../lib/start-page";
+import { startPageGone, useExtensionPagesKnown } from "../../lib/start-page";
+import { resolveStartPageKey, useStartPage, useStartPageSynced } from "../../lib/start-page-choice";
 import { useLarkOn, useStore } from "../../lib/store";
 import {
   LANGUAGES,

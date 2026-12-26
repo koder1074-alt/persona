@@ -11,7 +11,7 @@ import { textQuote } from "../../lib/comments-code";
 import { addQuote, getQuotes, removeQuote, useQuotes, type CommentImage, type CommentImagePicker } from "../../lib/drafts";
 import { cancelNote, setCommentImages, setNote } from "../../lib/comment-draft-edits";
 import { focusComposer } from "../../lib/card-keys";
-import { selectionAutofocusLab } from "../../lib/labs";
+import { selectionAutofocusLab } from "../../lib/selection-autofocus";
 import { dataSaverEnabled } from "../../lib/lazy-page";
 import { uiLabPreference } from "../../lib/ui-lab-preferences";
 import { useLinkManager, useShownManager } from "../../lib/manager-choice";
