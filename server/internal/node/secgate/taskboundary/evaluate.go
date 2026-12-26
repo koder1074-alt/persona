@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -199,11 +200,18 @@ func extractShellCommand(raw json.RawMessage) (string, bool) {
 	if json.Unmarshal(raw, &fields) != nil {
 		return "", false
 	}
-	for _, key := range []string{"command", "cmd", "CommandLine", "script"} {
+	for _, key := range []string{"command", "cmd", "CommandLine", "command_line", "commandLine", "script"} {
 		if val, ok := fields[key]; ok {
 			var s string
 			if json.Unmarshal(val, &s) == nil && strings.TrimSpace(s) != "" {
 				return s, true
+			}
+			var argv []string
+			if json.Unmarshal(val, &argv) == nil && len(argv) == 3 && (argv[1] == "-c" || argv[1] == "-lc") && strings.TrimSpace(argv[2]) != "" {
+				switch path.Base(argv[0]) {
+				case "sh", "bash", "zsh":
+					return argv[2], true
+				}
 			}
 		}
 	}
@@ -376,7 +384,7 @@ func collectToolPaths(input map[string]json.RawMessage, paths *[]string, depth i
 		return false
 	}
 	for _, field := range []string{
-		"file_path", "filePath", "path", "notebook_path", "notebookPath",
+		"file_path", "filePath", "FilePath", "path", "Path", "notebook_path", "notebookPath", "NotebookPath",
 		"absolute_path", "absolutePath", "AbsolutePath", "target_file", "targetFile", "TargetFile",
 		"destination", "dest", "to", "source", "from",
 	} {

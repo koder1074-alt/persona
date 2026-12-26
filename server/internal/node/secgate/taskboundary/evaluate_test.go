@@ -359,3 +359,64 @@ func TestEvaluateSortAndUniqOutputOperands(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluatePascalCasePathsAndShellArgv(t *testing.T) {
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	allowed := filepath.Join(repo, "allowed")
+	outside := filepath.Join(home, "outside")
+	for _, dir := range []string{allowed, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rootBC := &proto.BoundaryConstraints{WritableRoots: []string{allowed}}
+	for _, tc := range []struct {
+		name  string
+		tool  string
+		input map[string]any
+	}{
+		{"write_file Path inside", "write_file", map[string]any{"Path": filepath.Join(allowed, "a.go")}},
+		{"edit_file FilePath inside", "edit_file", map[string]any{"FilePath": filepath.Join(allowed, "b.go")}},
+		{"notebook_edit NotebookPath inside", "notebook_edit", map[string]any{"NotebookPath": filepath.Join(allowed, "c.ipynb")}},
+		{"run_command command_line readonly", "run_command", map[string]any{"command_line": "git status"}},
+		{"run_command commandLine readonly", "run_command", map[string]any{"commandLine": "git diff"}},
+		{"shell bash -lc argv readonly", "shell", map[string]any{"command": []string{"bash", "-lc", "git status"}}},
+		{"shell /bin/sh -c argv in-root write", "shell", map[string]any{"command": []string{"/bin/sh", "-c", "echo ok > " + filepath.Join(allowed, "out.txt")}}},
+	} {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			dec := taskboundary.Evaluate(rootBC, home, repo, repo, tc.tool, "", mustJSON(t, tc.input), nil, nil)
+			if dec.Denied() {
+				t.Fatalf("%s unexpectedly denied: %s", tc.name, dec.Reason())
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		tool  string
+		input map[string]any
+	}{
+		{"write_file Path outside", "write_file", map[string]any{"Path": filepath.Join(outside, "a.go")}},
+		{"edit_file FilePath outside", "edit_file", map[string]any{"FilePath": filepath.Join(outside, "b.go")}},
+		{"notebook_edit NotebookPath outside", "notebook_edit", map[string]any{"NotebookPath": filepath.Join(outside, "c.ipynb")}},
+		{"shell bash -lc argv outside write", "shell", map[string]any{"command": []string{"bash", "-lc", "echo pwn > " + filepath.Join(outside, "pwn.txt")}}},
+		{"shell non-shell argv fails closed", "shell", map[string]any{"command": []string{"python3", "-c", "print(1)"}}},
+	} {
+		t.Run("deny_"+tc.name, func(t *testing.T) {
+			dec := taskboundary.Evaluate(rootBC, home, repo, repo, tc.tool, "", mustJSON(t, tc.input), nil, nil)
+			if !dec.Denied() || dec.Code() != "writable_roots" {
+				t.Fatalf("%s: got denied=%v code=%q, want denied/writable_roots", tc.name, dec.Denied(), dec.Code())
+			}
+		})
+	}
+
+	noWriteBC := &proto.BoundaryConstraints{NoFileWrites: true}
+	if dec := taskboundary.Evaluate(noWriteBC, home, repo, repo, "shell", "", mustJSON(t, map[string]any{"command": []string{"bash", "-lc", "git status"}}), nil, nil); dec.Denied() {
+		t.Fatalf("readonly shell argv under no_file_writes unexpectedly denied: %s", dec.Reason())
+	}
+	if dec := taskboundary.Evaluate(noWriteBC, home, repo, repo, "shell", "", mustJSON(t, map[string]any{"command": []string{"bash", "-lc", "touch x"}}), nil, nil); !dec.Denied() || dec.Code() != "no_file_writes" {
+		t.Fatalf("writing shell argv under no_file_writes: got denied=%v code=%q, want denied/no_file_writes", dec.Denied(), dec.Code())
+	}
+}
