@@ -910,10 +910,15 @@ func ContainerQuery(w []string) bool {
 }
 
 var (
-	kubeSortPathRe   = lazyre.New(`^\.[A-Za-z0-9_.\[\]-]+$`)
-	kubeLabelKeyRe   = lazyre.New(`^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,251}[A-Za-z0-9])?(?:/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?)?$`)
-	kubeAPIVersionRe = lazyre.New(`^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?:/[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)?$`)
+	kubeSortPathRe    = lazyre.New(`^\.[A-Za-z0-9_.\[\]-]+$`)
+	kubeLabelKeyRe    = lazyre.New(`^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,251}[A-Za-z0-9])?(?:/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?)?$`)
+	kubeAPIVersionRe  = lazyre.New(`^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?:/[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)?$`)
+	kubeContextNameRe = lazyre.New(`^[A-Za-z0-9._:@/+-]{1,256}$`)
 )
+
+func validKubeContext(v string) bool {
+	return kubeContextNameRe.MatchString(v)
+}
 
 func isKubeBoolFlag(arg, flag string) bool {
 	return arg == flag || arg == flag+"=true" || arg == flag+"=false"
@@ -959,9 +964,24 @@ func KubeQuery(w []string) bool {
 		}
 	}
 	subIdx := 1
+	hasNS, hasContext := false, false
 	for subIdx < len(w) && strings.HasPrefix(w[subIdx], "-") {
 		k, v, ok := optionValue(w, &subIdx)
-		if !ok || (k != "-n" && k != "--namespace") || !BareName(v) {
+		if !ok {
+			return false
+		}
+		switch k {
+		case "-n", "--namespace":
+			if !BareName(v) {
+				return false
+			}
+			hasNS = true
+		case "--context":
+			if !validKubeContext(v) {
+				return false
+			}
+			hasContext = true
+		default:
 			return false
 		}
 		subIdx++
@@ -969,11 +989,10 @@ func KubeQuery(w []string) bool {
 	if subIdx >= len(w) {
 		return false
 	}
-	hasNS := subIdx > 1
 	sub := w[subIdx]
 	switch sub {
 	case "config":
-		if hasNS || subIdx+1 >= len(w) {
+		if hasNS || hasContext || subIdx+1 >= len(w) {
 			return false
 		}
 		switch w[subIdx+1] {
@@ -999,8 +1018,90 @@ func KubeQuery(w []string) bool {
 		default:
 			return false
 		}
-	case "cluster-info":
-		return !hasNS && len(w) == subIdx+1
+	case "cluster-info", "api-versions":
+		if hasNS {
+			return false
+		}
+		for i := subIdx + 1; i < len(w); i++ {
+			if !strings.HasPrefix(w[i], "-") {
+				return false
+			}
+			k, v, ok := optionValue(w, &i)
+			if !ok || k != "--context" || !validKubeContext(v) {
+				return false
+			}
+		}
+		return true
+	case "auth":
+		if subIdx+1 >= len(w) {
+			return false
+		}
+		switch w[subIdx+1] {
+		case "whoami":
+			if hasNS {
+				return false
+			}
+			for i := subIdx + 2; i < len(w); i++ {
+				if !strings.HasPrefix(w[i], "-") {
+					return false
+				}
+				k, v, ok := optionValue(w, &i)
+				if !ok {
+					return false
+				}
+				switch k {
+				case "--context":
+					if !validKubeContext(v) {
+						return false
+					}
+				case "-o", "--output":
+					if v != "wide" && v != "yaml" && v != "json" {
+						return false
+					}
+				default:
+					return false
+				}
+			}
+			return true
+		case "can-i":
+			listMode := false
+			operands := 0
+			for i := subIdx + 2; i < len(w); i++ {
+				if !strings.HasPrefix(w[i], "-") {
+					operands++
+					continue
+				}
+				switch w[i] {
+				case "-A", "--all-namespaces", "--no-headers", "-q", "--quiet":
+					continue
+				case "--list":
+					listMode = true
+					continue
+				}
+				k, v, ok := optionValue(w, &i)
+				if !ok {
+					return false
+				}
+				switch k {
+				case "-n", "--namespace", "--subresource":
+					if !BareName(v) {
+						return false
+					}
+				case "--context":
+					if !validKubeContext(v) {
+						return false
+					}
+				default:
+					return false
+				}
+			}
+			if listMode {
+				return operands == 0
+			}
+			return operands == 2
+		default:
+			return false
+		}
 	case "rollout":
 		if subIdx+1 >= len(w) || w[subIdx+1] != "history" {
 			return false
@@ -1018,6 +1119,10 @@ func KubeQuery(w []string) bool {
 			switch k {
 			case "-n", "--namespace":
 				if !BareName(v) {
+					return false
+				}
+			case "--context":
+				if !validKubeContext(v) {
 					return false
 				}
 			case "--revision":
@@ -1090,6 +1195,10 @@ func KubeQuery(w []string) bool {
 		switch k {
 		case "-n", "--namespace", "-c", "--container":
 			if !BareName(v) {
+				return false
+			}
+		case "--context":
+			if !validKubeContext(v) {
 				return false
 			}
 		case "--tail":

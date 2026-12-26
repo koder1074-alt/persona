@@ -348,6 +348,9 @@ func isSafeGHAPIHeader(v string) bool {
 
 func apiRead(args []string) bool {
 	endpoint := false
+	isGraphQL := false
+	explicitReadMethod := false
+	hasRawField := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") {
@@ -357,6 +360,10 @@ func apiRead(args []string) bool {
 			u, err := url.Parse(a)
 			if err != nil || u.User != nil || u.IsAbs() && (u.Scheme != "https" || u.Host != "api.github.com" && u.Host != "github.com") {
 				return false
+			}
+			epPath := strings.TrimSuffix(strings.ToLower(strings.TrimPrefix(u.Path, "/")), "/")
+			if epPath == "graphql" || strings.HasSuffix(epPath, "/graphql") {
+				isGraphQL = true
 			}
 			endpoint = true
 			continue
@@ -368,7 +375,7 @@ func apiRead(args []string) bool {
 				return false
 			}
 			continue
-		case "-X", "--method", "--jq", "-q", "--preview", "-p", "--cache", "-H", "--header":
+		case "-X", "--method", "--jq", "-q", "-t", "--template", "-f", "--raw-field", "--preview", "-p", "--cache", "-H", "--header":
 		default:
 			return false
 		}
@@ -387,6 +394,7 @@ func apiRead(args []string) bool {
 			if !strings.EqualFold(v, "GET") && !strings.EqualFold(v, "HEAD") {
 				return false
 			}
+			explicitReadMethod = true
 		case "--cache":
 			d, err := time.ParseDuration(v)
 			if err != nil || d < 0 {
@@ -400,7 +408,23 @@ func apiRead(args []string) bool {
 			if !isSafeJqFilterExpr(v) {
 				return false
 			}
+		case "-t", "--template":
+			if strings.ContainsRune(v, '\x00') {
+				return false
+			}
+		case "-f", "--raw-field":
+			fieldKey, _, ok := strings.Cut(v, "=")
+			if !ok || fieldKey == "" || strings.ContainsAny(v, "\r\n\x00") {
+				return false
+			}
+			hasRawField = true
 		}
 	}
-	return endpoint
+	if !endpoint {
+		return false
+	}
+	if hasRawField && (!explicitReadMethod || isGraphQL) {
+		return false
+	}
+	return true
 }

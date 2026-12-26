@@ -636,3 +636,55 @@ func TestChecksumAndFreePlainReadersFalsePositives(t *testing.T) {
 		}
 	}
 }
+
+func TestKubeContextAuthAPIVersionsAndGHAPIFalsePositives(t *testing.T) {
+	for _, cmd := range []string{
+		`kubectl --context prod get pods -n web`,
+		`kubectl get pods --context staging -n web`,
+		`kubectl --context arn:aws:eks:us-east-1:123456789012:cluster/prod logs api-0 --tail 50`,
+		`kubectl rollout history deploy/api --context prod -n web`,
+		`kubectl cluster-info --context prod`,
+		`kubectl api-versions`,
+		`kubectl --context prod api-versions`,
+		`kubectl api-versions --context prod`,
+		`kubectl auth whoami`,
+		`kubectl auth whoami -o json --context prod`,
+		`kubectl auth can-i list pods`,
+		`kubectl auth can-i get deployments -n prod --context staging`,
+		`kubectl auth can-i --list -A --no-headers`,
+		`kubectl --context prod auth can-i list pods -q`,
+		`gh api repos/nwverse/persona/pulls/1 -t '{{.title}}'`,
+		`gh api repos/nwverse/persona/pulls/1 --template='{{.state}}'`,
+		`gh api -X GET search/issues -f q='repo:nwverse/persona is:open'`,
+		`gh api repos/nwverse/persona/pulls --method GET --raw-field state=open -f per_page=5`,
+		`gh api -X HEAD repos/nwverse/persona/pulls -f state=open`,
+	} {
+		if !Command(cmd) {
+			t.Errorf("Command(%q) = false, want true", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		`kubectl --kubeconfig /tmp/kube get pods`,
+		`kubectl --context ../evil get pods`,
+		`kubectl --context secret-cluster get pods`,
+		`kubectl -n prod api-versions`,
+		`kubectl auth can-i get secrets`,
+		`kubectl auth can-i list pods --as admin`,
+		`kubectl auth can-i list pods --as-group system:masters`,
+		`kubectl auth can-i`,
+		`kubectl auth can-i --list pods`,
+		`kubectl auth whoami -n prod`,
+		`kubectl auth reconcile -f rbac.yaml`,
+		`gh api repos/nwverse/persona/issues/1/comments -f body=hi`,
+		`gh api -X POST repos/nwverse/persona/issues -f title=hi`,
+		`gh api -X GET search/issues -F q=@.env`,
+		`gh api -X GET graphql -f query='mutation { x }'`,
+		`gh api -X GET https://api.github.com/graphql -f query='mutation { x }'`,
+		`gh api -X GET repos/nwverse/persona/pulls -f missingequals`,
+		`gh api repos/nwverse/persona/pulls --verbose`,
+	} {
+		if Command(cmd) {
+			t.Errorf("Command(%q) = true, want false", cmd)
+		}
+	}
+}
