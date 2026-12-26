@@ -37,10 +37,40 @@
 
   const KEY_ALIASES = {
     command: "meta", cmd: "meta", meta: "meta", "⌘": "meta",
-    control: "ctrl", ctrl: "ctrl", "⌃": "ctrl",
+    control: "ctrl", ctrl: "ctrl", macctrl: "ctrl", "⌃": "ctrl",
     option: "alt", alt: "alt", opt: "alt", "⌥": "alt",
     shift: "shift", "⇧": "shift",
   };
+
+  const NAMED_KEY_ALIASES = {
+    space: " ",
+    up: "arrowup", "↑": "arrowup",
+    down: "arrowdown", "↓": "arrowdown",
+    left: "arrowleft", "←": "arrowleft",
+    right: "arrowright", "→": "arrowright",
+    period: ".",
+    comma: ",",
+  };
+
+  function keyFromCode(code) {
+    const c = String(code || "");
+    if (/^Key[A-Z]$/.test(c)) return c.slice(3).toLowerCase();
+    if (/^Digit[0-9]$/.test(c)) return c.slice(5);
+    if (c === "Period") return ".";
+    if (c === "Comma") return ",";
+    return "";
+  }
+
+  function matchesKey(event, expectedKey) {
+    const key = String(event.key || "").toLowerCase();
+    if (key === expectedKey) return true;
+    // Fall back to event.code when modifiers (macOS Option or Shift on digits/punctuation)
+    // rewrite event.key to a dead key, diacritic, or shifted symbol, while preserving
+    // layout-aware matching whenever event.key is already an ASCII letter or digit.
+    if (/^[a-z0-9]$/.test(key)) return false;
+    const fromCode = keyFromCode(event.code);
+    return Boolean(fromCode && fromCode === expectedKey);
+  }
 
   /**
    * Parses a chrome.commands binding string ("⌘⇧E", "Ctrl+Shift+P", "Alt+Shift+A")
@@ -69,8 +99,8 @@
         out[KEY_ALIASES[tok]] = true;
       } else if (/^[a-z0-9]$/.test(tok)) {
         out.key = tok;
-      } else if (tok === "space") {
-        out.key = " ";
+      } else if (NAMED_KEY_ALIASES[tok]) {
+        out.key = NAMED_KEY_ALIASES[tok];
       } else {
         // Named keys (F keys, arrows) compared by lower-cased event.key.
         out.key = tok;
@@ -80,8 +110,7 @@
   }
 
   function matchesBinding(event, b) {
-    const key = String(event.key || "").toLowerCase();
-    if (!b || key !== b.key) return false;
+    if (!b || !matchesKey(event, b.key)) return false;
     for (const m of ["ctrl", "meta", "alt", "shift"]) {
       if (Boolean(event[`${m}Key`]) !== Boolean(b[m])) return false;
     }
@@ -128,7 +157,7 @@
       if (event.altKey || !event.shiftKey) continue;
       const primary = mac ? event.metaKey : event.ctrlKey;
       const otherPrimary = mac ? event.ctrlKey : event.metaKey;
-      if (primary && !otherPrimary && String(event.key || "").toLowerCase() === b.key) return action;
+      if (primary && !otherPrimary && matchesKey(event, b.key)) return action;
     }
     return null;
   }
