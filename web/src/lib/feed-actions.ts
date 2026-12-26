@@ -239,27 +239,42 @@ export async function sendMessage(card: FeedItem, text: string, selectedSender?:
     markDraftSent(card, text);
     return true;
   } catch (err) {
-    if (!draftStaleConflict(err)) throw err;
-    // Already filed/sent/dismissed elsewhere: converge silently instead of a send-failed toast and a retry loop.
-    if (alive()) await reconcileDraftStale(card, err, headers[MANAGER_HEADER]);
+    const conflict = replyDraftConflict(err);
+    if (!conflict) throw err;
+    // The task draft was dismissed or the Inbox item was filed/done elsewhere: converge silently instead of a
+    // send-failed toast and a retry loop. The reply route sends no projected item, so this re-reads the feed.
+    if (alive()) await reconcileConflict(card, conflict, headers[MANAGER_HEADER]);
     return false;
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
   }
 }
 
-/** The hub's `task_draft_stale` 409: the draft was filed, sent, dismissed or superseded elsewhere (#41321). New hubs
- *  return the latest projected card in `item`; older hubs omit it. `code` is the canonical field; `error_code` covers
- *  an older envelope spelling. Other 409s stay ordinary errors. */
-function draftStaleConflict(err: unknown): ApiError | undefined {
-  if (!(err instanceof ApiError) || err.status !== 409) return undefined;
+/** Reads the hub's business code from a 409 body; `code` is canonical, `error_code` covers an older envelope. */
+function conflictCode(err: ApiError): unknown {
   const body = err.body ?? {};
-  const code = typeof body.code === "string" ? body.code : body.error_code;
-  return code === "task_draft_stale" ? err : undefined;
+  return typeof body.code === "string" ? body.code : body.error_code;
 }
 
-/** The projected card a stale conflict carries, only when it is the very message card this action targeted. */
-function staleConflictItem(err: ApiError, card: FeedItem): FeedItem | undefined {
+/** The feed card Dismiss/Undo route's `task_draft_stale` 409 (#41321): the draft was filed, sent, dismissed or
+ *  superseded elsewhere. New hubs return the latest projected card in `item`; older hubs omit it. Other 409s stay
+ *  ordinary errors. */
+function draftStaleConflict(err: unknown): ApiError | undefined {
+  if (!(err instanceof ApiError) || err.status !== 409) return undefined;
+  return conflictCode(err) === "task_draft_stale" ? err : undefined;
+}
+
+/** POST /inbox/{ref}/reply terminal 409s: `task_draft_dismissed` (the task draft was dismissed) or
+ *  `inbox_item_done` (the Inbox item was filed/done elsewhere). The reply route never returns `task_draft_stale`;
+ *  sender/target-change conflicts are non-terminal and keep propagating to their existing handling. */
+function replyDraftConflict(err: unknown): ApiError | undefined {
+  if (!(err instanceof ApiError) || err.status !== 409) return undefined;
+  const code = conflictCode(err);
+  return code === "task_draft_dismissed" || code === "inbox_item_done" ? err : undefined;
+}
+
+/** The projected card a conflict carries, only when it is the very message card this action targeted. */
+function projectedConflictItem(err: ApiError, card: FeedItem): FeedItem | undefined {
   const raw = err.body?.item;
   if (!raw || typeof raw !== "object") return undefined;
   const it = raw as Record<string, unknown>;
@@ -268,13 +283,11 @@ function staleConflictItem(err: ApiError, card: FeedItem): FeedItem | undefined 
   return it as unknown as FeedItem;
 }
 
-/** Converge a task_draft_stale conflict into the feed store the same way an assistant_feed event does, so a card the
- *  hub already filed/sent/dismissed leaves Needs you instead of looping 409. An older hub that omits `item` gets one
- *  bounded feed re-read to pull the projection. */
-async function reconcileDraftStale(card: FeedItem, err: unknown, owner: string): Promise<void> {
-  const conflict = draftStaleConflict(err);
-  if (!conflict) return;
-  const item = staleConflictItem(conflict, card);
+/** Converge a terminal draft conflict into the feed store the same way an assistant_feed event does, so a card the
+ *  hub already filed/sent/dismissed leaves Needs you instead of looping 409. A conflict that carries the projected
+ *  card merges it directly; one without it (the reply route today, or older hubs) gets one bounded feed re-read. */
+async function reconcileConflict(card: FeedItem, conflict: ApiError, owner: string): Promise<void> {
+  const item = projectedConflictItem(conflict, card);
   if (item) {
     applyDraftReceipt(card, currentCard(card).body, item, owner);
   } else {
@@ -298,9 +311,10 @@ export async function dismissMessage(card: FeedItem): Promise<string | undefined
     applyDraftReceipt(card, beforeBody, result.item, headers[MANAGER_HEADER]);
     return result.dismissal_id;
   } catch (err) {
-    if (!draftStaleConflict(err)) throw err;
+    const conflict = draftStaleConflict(err);
+    if (!conflict) throw err;
     // Filed/sent elsewhere: merge the hub projection (or re-read on old hubs) and stay silent, no error toast/loop.
-    if (alive()) await reconcileDraftStale(card, err, headers[MANAGER_HEADER]);
+    if (alive()) await reconcileConflict(card, conflict, headers[MANAGER_HEADER]);
     return undefined;
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
@@ -321,8 +335,9 @@ export async function undoDismissMessage(card: FeedItem, dismissalId: string): P
     if (!alive()) return false;
     applyDraftReceipt(card, beforeBody, result.item, headers[MANAGER_HEADER]);
   } catch (err) {
-    if (!draftStaleConflict(err)) throw err;
-    if (alive()) await reconcileDraftStale(card, err, headers[MANAGER_HEADER]);
+    const conflict = draftStaleConflict(err);
+    if (!conflict) throw err;
+    if (alive()) await reconcileConflict(card, conflict, headers[MANAGER_HEADER]);
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
   }

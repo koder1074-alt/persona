@@ -194,14 +194,46 @@ describe("dismiss a task-progress reply draft", () => {
     expect(messageWaits(getFeedState().feeds[draft.conversation][0])).toBe(false);
   });
 
-  it("converges Send when its conflict carries the sent projection", async () => {
-    const sent = { ...draft, body: { ...draft.body, sent_at: "2026-11-10T08:03:00Z", sent: "Handled elsewhere" } };
-    api.mockResolvedValueOnce({ id: draft.ref })
-      .mockRejectedValueOnce(new ApiError(409, "Draft changed", { code: "task_draft_stale", item: sent }));
-    await expect(sendMessage(draft, "Send this once")).resolves.toBeFalsy();
-    expect(needs()).toHaveLength(0);
-    expect(getFeedState().feeds[draft.conversation][0]).toEqual(sent);
-  });
+  // #42824 follow-up: POST /inbox/{ref}/reply is the Send path. Its terminal 409s are task_draft_dismissed (the task
+  // draft was dismissed) and inbox_item_done (the Inbox item was filed elsewhere); the coded body carries no projected
+  // item, so the card converges through one bounded feed re-read. task_draft_stale belongs to the feed dismiss route.
+  it.each(["task_draft_dismissed", "inbox_item_done"])(
+    "converges Send on the real reply 409 %s and re-reads the feed",
+    async (code) => {
+      const filed = { ...draft, body: { ...draft.body, filed_at: "2026-11-10T08:03:00Z" } };
+      api.mockImplementation(async (path: string) => {
+        if (path === `/inbox/${draft.ref}`) return { id: draft.ref };
+        if (path.endsWith("/reply")) {
+          throw new ApiError(409, code, { code, error: code, retryable: false, delivered: "none" });
+        }
+        if (path.includes("/assistant/conversations/") && path.includes("/feed")) return { items: [filed] };
+        return {};
+      });
+      await expect(sendMessage(draft, "Send this once")).resolves.toBe(false);
+      expect(needs()).toHaveLength(0);
+      expect(getFeedState().feeds[draft.conversation][0]).toEqual(filed);
+      expect(api.mock.calls.filter(([path]) => path.endsWith("/reply"))).toHaveLength(1);
+      expect(api.mock.calls.filter(([path]) => path.includes("/assistant/conversations/") && path.includes("/feed"))).toHaveLength(1);
+      expect(toast).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["outbound_sender_changed", "mail_reply_target_changed"])(
+    "passes the non-terminal reply 409 %s through without re-reading the feed",
+    async (code) => {
+      api.mockImplementation(async (path: string) => {
+        if (path === `/inbox/${draft.ref}`) return { id: draft.ref };
+        if (path.endsWith("/reply")) {
+          throw new ApiError(409, "Changed", { code, error: "Changed" });
+        }
+        return {};
+      });
+      await expect(sendMessage(draft, "Send this once")).rejects.toBeInstanceOf(ApiError);
+      expect(getFeedState().feeds[draft.conversation][0]).toEqual(draft);
+      expect(api.mock.calls.some(([path]) => path.includes("/assistant/conversations/") && path.includes("/feed"))).toBe(false);
+      expect(getFeedState().busy[draft.id]).toBe(false);
+    },
+  );
 
   it("reconciles Undo on a stale conflict with the filed projection instead of failing", async () => {
     Object.assign(getFeedState(), { feeds: { [draft.conversation]: [dismissed] } });
