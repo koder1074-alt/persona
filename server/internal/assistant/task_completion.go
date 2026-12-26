@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
+	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -31,7 +32,7 @@ func freshTaskDoneReport(t Todo, items []proto.Item, since time.Time) (text stri
 	}
 	v, p := t.Supervision, t.Supervision.Progress
 	return taskapp.FreshTaskDoneReport(t.Title, t.Notes, t.CreatedAt, t.ReopenedAt, v.UpdatedAt, v.DoneWhen,
-		p.Kind, p.Text, p.At, items, since, workerReportArguments)
+		p.Kind, p.Text, p.At, items, since, turnread.SupervisorReport)
 }
 
 // History rows are addresses for proveStoppedRound. A missing or unreadable

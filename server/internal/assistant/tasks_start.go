@@ -2544,7 +2544,7 @@ func (s *Service) reconcileBeforeManualRetry(ctx context.Context, planID string,
 	var live []proto.Session
 	for _, c := range list {
 		if !liveWorkspaceSession(c) || startfailure.SessionBelongsToOtherTodo(c, cur.ID, linked) ||
-			!sessionMatchesTaskDir(dirKey, c, wsDir) || !startfailure.FreshForDedicatedReconcile(c, since) {
+			!taskapp.SessionInDir(dirKey, c, wsDir) || !startfailure.FreshForDedicatedReconcile(c, since) {
 			continue
 		}
 		if c.SourceKind != proto.SourceRuntime && !c.StartedByPersona {

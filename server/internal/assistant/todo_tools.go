@@ -724,7 +724,7 @@ func (s *Service) toolTodoUpdate(ctx context.Context, machine, self string, args
 	if !changed && !a.TransferSupervision && a.OutwardReply == nil {
 		return "", errors.New(tododir.NotSaved(tododir.UnknownArgs(args, a)) + "nothing to change: give title, notes, due, remind, priority, project, audience, direction_id, conversation_id, waiting_kind, waiting_on, part_of, after, transfer_supervision or outward_reply")
 	}
-	if err := validateTodoWaitingEdit(t.WaitingKind, t.WaitingOn, e); err != nil {
+	if err := taskapp.ValidateWaitingEdit(t.WaitingKind, t.WaitingOn, e); err != nil {
 		return "", err
 	}
 	if e.WaitingOn != nil && *e.WaitingOn != "" && (e.WaitingKind != nil && *e.WaitingKind == db.WaitingKindExternal || e.WaitingKind == nil && t.WaitingKind == db.WaitingKindExternal) && len(t.Agents) == 0 && t.Origin == "" && t.ConversationID == "" && e.ConversationID == nil {

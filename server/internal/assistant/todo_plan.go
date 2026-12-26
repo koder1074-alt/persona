@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/task/lifecycleapi"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
@@ -139,21 +140,6 @@ func todoAudience(a string) (string, error) {
 	return trimmed, nil
 }
 
-// validateTodoWaitingEdit validates the resulting (waiting_kind, waiting_on) pair after applying e onto cur.
-func validateTodoWaitingEdit(curKind, curOn string, e db.TodoEdit) error {
-	kind, on := curKind, curOn
-	if e.WaitingKind != nil {
-		kind = strings.TrimSpace(*e.WaitingKind)
-		if kind == "" && e.WaitingOn == nil {
-			on = ""
-		}
-	}
-	if e.WaitingOn != nil {
-		on = strings.TrimSpace(*e.WaitingOn)
-	}
-	return db.ValidateTodoWaiting(kind, on)
-}
-
 // createPlainTodo makes a todo of the user's (no conversation, no plan of tasks) with plan's due date, reminder and
 // priority, and tells the apps.
 func (s *Service) createPlainTodo(ctx context.Context, title, notes string, plan db.TodoEdit, bindings ...*repository.CreateBindings) (Todo, error) {
@@ -248,7 +234,7 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 	if !ok {
 		return Todo{}, db.ErrTodoNotFound
 	}
-	if err := validateTodoWaitingEdit(cur.WaitingKind, cur.WaitingOn, e); err != nil {
+	if err := taskapp.ValidateWaitingEdit(cur.WaitingKind, cur.WaitingOn, e); err != nil {
 		return Todo{}, err
 	}
 	if e.Done != nil && *e.Done && !cur.closedForGood() && !lifecycleapi.HasOwnerOutsideWithdraw(ctx) && s.outsideBackingPending(id) {

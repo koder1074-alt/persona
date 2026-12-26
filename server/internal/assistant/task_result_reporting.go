@@ -49,7 +49,7 @@ func (s *Service) saveDeferredTaskAction(ctx context.Context, todo string, work 
 	}
 	e.Signal = nil
 	e.Judged = &turnJudged{Check: c, Run: c.run, ReasonKey: c.reasonKey, Unlinked: c.unlinked, At: time.Now().UTC(), Deferred: &action}
-	e.JudgeFailures, e.JudgeError, e.restoreUnlinked = 0, "", false
+	e.JudgeFailures, e.JudgeError = 0, ""
 	b.doc.Turns[todo] = e
 	key := turnRecoveryKey{Todo: todo, Machine: e.Machine, Session: e.Session}
 	delete(b.looked, key)

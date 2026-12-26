@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistant/sidebar"
+	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -425,7 +426,7 @@ func (l *directionLook) sessionRows(ctx context.Context, placed []directionCandi
 			continue
 		}
 		if state == "" {
-			state = triageStateOf(live)
+			state = todoruntime.ShownState(live)
 		}
 		at := c.at.UTC()
 		row := directionSession{MachineID: c.machine, SessionID: c.session, Title: c.title, Source: c.source, At: &at, State: state}

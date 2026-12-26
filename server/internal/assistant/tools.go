@@ -1784,7 +1784,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				expectID, _, _ = s.checkStartStatus(ctx, am.ID, task.ID, st)
 			}
 			sess, ok := s.adoptStartedSession(ctx, am, launcher, finalCwd, expectID, nil)
-			if !ok || !sessionMatchesTaskDir(s.taskDirKey(ctx, am.ID), sess, finalCwd) {
+			if !ok || !taskapp.SessionInDir(s.taskDirKey(ctx, am.ID), sess, finalCwd) {
 				return s.pendingAgentStart(ctx, task, am, finalCwd, note) + dups, nil
 			}
 			res.Session, err = sess, nil

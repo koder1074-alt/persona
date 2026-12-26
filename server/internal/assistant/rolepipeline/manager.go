@@ -971,15 +971,18 @@ func CreateDocumentOnly(ctx context.Context, h ManagerHost, todoID, title string
 	return h.Save(ctx, p, expected, now)
 }
 
+// ReviewHeldUnread is why BlocksReviewOperation holds the review of a task whose pipeline could not be read just now.
+const ReviewHeldUnread = "Collaboration pipeline: review is on hold because its state could not be read."
+
 // BlocksReviewOperation reports whether a running pipeline has not passed its final contract.
-func BlocksReviewOperation(ctx context.Context, h ManagerHost, todoID string) (bool, string) {
+func BlocksReviewOperation(ctx context.Context, h ManagerHost, todoID string) (blocked bool, detail string) {
 	if !h.On(ctx) {
 		return false, ""
 	}
 	p, err := h.Load(ctx, todoID)
 	if err != nil {
 		h.Logf("task %s: check pipeline before review: %v", todoID, err)
-		return true, "Collaboration pipeline: review is on hold because its state could not be read."
+		return true, ReviewHeldUnread
 	}
 	return BlocksReview(p)
 }

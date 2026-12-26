@@ -1254,13 +1254,17 @@ func (s *Service) signalReplacing(old *superviseSignal, g superviseSignal) bool 
 		return false
 	}
 	b := &s.supervise
-	if turnSignalKind(g) && !g.Handoff && s.turnSignalled(g) {
-		// How its turn ended was told already, by this manager or by the one before a restart (task_turns.go).
-		b.mu.Lock()
-		b.init()
-		b.sent[g.id()] = g.Key
-		b.mu.Unlock()
-		return false
+	if turnSignalKind(g) && !g.Handoff {
+		if told, held := s.turnSignalled(g); told {
+			// How its turn ended was told already, by this manager or by the one before a restart (task_turns.go).
+			b.mu.Lock()
+			b.init()
+			b.sent[g.id()] = g.Key
+			b.mu.Unlock()
+			return false
+		} else if held {
+			return false // still owed: told once the ledger has it
+		}
 	}
 	return s.queueSignalReplacing(old, g)
 }
