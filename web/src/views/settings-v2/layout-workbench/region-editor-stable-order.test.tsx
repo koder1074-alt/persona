@@ -303,8 +303,8 @@ function makeStubController(overrides: {
       canWritePrivate: true,
       busy: false,
       canResetEntry: () => false,
-      privateConflictNotice: null,
-      dismissPrivateConflict: vi.fn(),
+      isSaving: () => false,
+      isPrivateSaving: () => false,
     },
     adoption: {
       plansByRegion: new Map(),
@@ -1130,10 +1130,11 @@ describe("Workbench anti-jump stable list, popover, floatbar & filter retention 
           canResetRegion: (res: ResolvedWorkbenchRegion) => res.modified,
           canResetEntry: () => false,
           canResetPrivate: privateResolved.modified,
-          privateConflictNotice: null,
-          dismissPrivateConflict: vi.fn(),
+          isSaving: () => false,
+          isPrivateSaving: () => false,
         },
         adoption: { plansByRegion: new Map(), expand: vi.fn() },
+        overallAdoption: { dismissed: false, dismiss: vi.fn() },
         edits: {
           handleVisibilityChange: (_region: unknown, entry: ResolvedWorkbenchItem, mode: UIPlacementVisibility) => {
             setPubSnap((prev) =>
@@ -1321,8 +1322,8 @@ describe("Workbench anti-jump stable list, popover, floatbar & filter retention 
           canResetRegion: (res: ResolvedWorkbenchRegion) => res.modified,
           canResetIndent: (res: ResolvedWorkbenchRegion) => Boolean(res.indentOverridden),
           canResetEntry: () => false,
-          privateConflictNotice: null,
-          dismissPrivateConflict: vi.fn(),
+          isSaving: () => false,
+          isPrivateSaving: () => false,
         },
         adoption: { plansByRegion: new Map(), expand: vi.fn() },
         overallAdoption: { dismissed: false, dismiss: vi.fn() },
@@ -1521,7 +1522,7 @@ describe("Workbench anti-jump stable list, popover, floatbar & filter retention 
 
     // Override-only (safeCount === 0, overrideCount === 1): neither overall banner nor region banner is shown!
     expect(host.querySelector('[data-testid="uil-overall-adopt-banner"]')).toBeNull();
-    expect(host.querySelector('[data-testid="uil-region-adopt-banner"]')).toBeNull();
+    expect(host.querySelector('[data-testid="uil-region-adopt-trigger"]')).toBeNull();
 
     // Server publishes a digest with safeCount > 0 (shareId binding) + override (tasksId visibility).
     currentSnap = withSafeSnap;
@@ -1530,18 +1531,16 @@ describe("Workbench anti-jump stable list, popover, floatbar & filter retention 
     });
     await vi.waitFor(() => {
       expect(host.querySelector('[data-testid="uil-overall-adopt-banner"]')).not.toBeNull();
-      expect(host.querySelector('[data-adopt-region="core/conversation.header"]')).not.toBeNull();
+      expect(host.querySelector('[data-adopt-trigger="core/conversation.header"]')).not.toBeNull();
     });
 
-    // Clicking dismiss inside the single-region banner hides BOTH the region banner and the overall banner.
-    const regionDismiss = host.querySelector<HTMLButtonElement>('[data-adopt-dismiss="core/conversation.header"]');
-    expect(regionDismiss).not.toBeNull();
+    // Dismissing the layout recommendation takes the region's header button away with it.
     await act(async () => {
-      regionDismiss!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-overall-adopt-dismiss"]')!.click();
     });
     await flush(6);
     expect(host.querySelector('[data-testid="uil-overall-adopt-banner"]')).toBeNull();
-    expect(host.querySelector('[data-testid="uil-region-adopt-banner"]')).toBeNull();
+    expect(host.querySelector('[data-testid="uil-region-adopt-trigger"]')).toBeNull();
 
     // New recommendation.digest with safe updates resurfaces BOTH banners!
     currentSnap = nextDigestSnap;
@@ -1550,7 +1549,7 @@ describe("Workbench anti-jump stable list, popover, floatbar & filter retention 
     });
     await vi.waitFor(() => {
       expect(host.querySelector('[data-testid="uil-overall-adopt-banner"]')).not.toBeNull();
-      expect(host.querySelector('[data-adopt-region="core/conversation.header"]')).not.toBeNull();
+      expect(host.querySelector('[data-adopt-trigger="core/conversation.header"]')).not.toBeNull();
     });
 
     // Open RegionAdoptionDialog -> shows both safe change and custom override, and clicking dialog dismiss hides everything!
@@ -1569,6 +1568,6 @@ describe("Workbench anti-jump stable list, popover, floatbar & filter retention 
     await flush(6);
     expect(document.body.querySelector('[data-testid="uil-adopt-dialog"]')).toBeNull();
     expect(host.querySelector('[data-testid="uil-overall-adopt-banner"]')).toBeNull();
-    expect(host.querySelector('[data-testid="uil-region-adopt-banner"]')).toBeNull();
+    expect(host.querySelector('[data-testid="uil-region-adopt-trigger"]')).toBeNull();
   });
 });

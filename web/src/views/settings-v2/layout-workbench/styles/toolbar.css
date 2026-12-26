@@ -87,8 +87,6 @@
   }
 
   .uil-search-wrap {
-    order: 4;
-    flex: 1 1 100%;
     max-width: none;
   }
 }

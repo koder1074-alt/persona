@@ -3769,9 +3769,9 @@ describe("InterfaceLayoutPage runtime behavior", () => {
 
     // 2. Both native-bound regions (conversation header & message footer) surface recommendation update banners;
     //    regions with no recommendation diff render NO banner.
-    const headerBanner = host.querySelector<HTMLElement>('[data-adopt-region="core/conversation.header"]');
-    const footerBanner = host.querySelector<HTMLElement>('[data-adopt-region="core/message.footer"]');
-    const composerBanner = host.querySelector<HTMLElement>('[data-adopt-region="core/composer.actions"]');
+    const headerBanner = host.querySelector<HTMLElement>('[data-adopt-trigger="core/conversation.header"]');
+    const footerBanner = host.querySelector<HTMLElement>('[data-adopt-trigger="core/message.footer"]');
+    const composerBanner = host.querySelector<HTMLElement>('[data-adopt-trigger="core/composer.actions"]');
     expect(headerBanner).not.toBeNull();
     expect(footerBanner).not.toBeNull();
     expect(composerBanner).toBeNull();
@@ -4181,8 +4181,10 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     expect(undoBanner).not.toBeNull();
     expect(undoBanner.dataset.protectedUndoPreset).toBe("compact_focus");
     expect(undoBanner.textContent).toContain("Compact Focus");
-    expect(undoBanner.querySelector('[data-protected-undo-scope="web:regular"]')).not.toBeNull();
-    expect(undoBanner.querySelector('[data-protected-undo-scope="global"]')).not.toBeNull();
+    await act(async () => undoBanner.querySelector<HTMLButtonElement>("[data-notice-expand]")!.click());
+    const undoItem = host.querySelector<HTMLElement>('[data-notice-item="undo"]')!;
+    expect(undoItem.querySelector('[data-protected-undo-scope="web:regular"]')).not.toBeNull();
+    expect(undoItem.querySelector('[data-protected-undo-scope="global"]')).not.toBeNull();
 
     // Re-opening preset dialog while already matched disables Apply and shows already-matched state.
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click());

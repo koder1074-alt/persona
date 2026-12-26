@@ -53,7 +53,7 @@ export interface LocateTargetOptions {
   isHidden?: boolean;
 }
 
-type ToolbarMenu = "locate" | "scene" | "previewHost" | "scope" | "tools" | "copy" | "history" | "restore";
+type ToolbarMenu = "locate" | "scene" | "previewHost" | "scope" | "tools" | "copy" | "history" | "restore" | "notices";
 
 function escapeAttrValue(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
@@ -160,6 +160,7 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
   const previewHostRef = useRef<HTMLDivElement>(null);
   const scopeRef = useRef<HTMLDivElement>(null);
   const toolsRef = useRef<HTMLDivElement>(null);
+  const noticesRef = useRef<HTMLDivElement>(null);
   const copyRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const restoreRef = useRef<HTMLDivElement>(null);
@@ -352,6 +353,7 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
         copy: toolsRef,
         history: toolsRef,
         restore: toolsRef,
+        notices: noticesRef,
       };
       const menuRef = menu && menuRefs[menu];
       if (menu && menuRef?.current && target && !menuRef.current.contains(target)) closeMenu(menu);
@@ -696,6 +698,8 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
       previewHostRef,
       scopeRef,
       toolsRef,
+      noticesRef,
+      noticesOpen: menu === "notices",
       copyRef,
       historyRef,
       restoreRef,

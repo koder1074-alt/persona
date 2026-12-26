@@ -7,6 +7,7 @@ import { WORKBENCH_DOMAINS } from "../interface-layout-catalog";
 import type { ResolvedWorkbenchRegion } from "../interface-layout-model";
 import { PrivateSavedPromptsEditor } from "./PrivateSavedPromptsEditor";
 import { visibleWorkbenchRegions } from "./projection";
+import { RegionAdoptButton } from "./RegionAdoptButton";
 import { RegionEditorBody } from "./RegionEditorBody";
 import { isRegionSelected } from "./selection";
 import type { WorkbenchController } from "./useWorkbenchController";
@@ -264,6 +265,7 @@ export function WorkbenchFeed({ controller }: WorkbenchFeedProps) {
                         </div>
 
                         <div className="uil-inspector-head-actions">
+                          {feedFilter !== "hidden" && <RegionAdoptButton regionId={region.id} controller={controller} />}
                           <button
                             type="button"
                             className="uil-subtle-btn uil-locate-canvas-btn"

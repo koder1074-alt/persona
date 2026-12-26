@@ -12,29 +12,39 @@ import {
   usePublicUIPlacementsReadOnly,
   type PublicPlacements,
 } from "../../../lib/ui-placements-client";
-import type { UIPlacementScope } from "../../../lib/ui-placements-wire";
-import { hasRecommendedPrivateSavedPrompts, resolvePrivateSavedPromptsRegion } from "../interface-layout-model";
+import type { UIPlacementEdit } from "../../../lib/ui-placements-edits";
+import { scopeLayers } from "../../../lib/ui-placements-projection";
+import type { UIPlacementRevision, UIPlacementScope } from "../../../lib/ui-placements-wire";
+import { applyOptimisticPlacementEdits, hasRecommendedPrivateSavedPrompts, resolvePrivateSavedPromptsRegion } from "../interface-layout-model";
 import { useWorkbenchEntryAvailability } from "./module-gating";
 import { createWorkbenchProjection, selectFeedDomains, withNavigationPreferences } from "./projection";
 import type { WorkbenchNavigation } from "./useWorkbenchNavigation";
 
+/** An edit shown before the canonical layout has it. */
 export interface PendingPublicPreview {
-  baseSnapshot: PublicPlacements;
   scope: UIPlacementScope;
-  snapshot: PublicPlacements;
+  operations: readonly UIPlacementEdit[];
+  /** The canonical snapshot when the save was acknowledged. The next one includes the edit and ends the preview. */
+  savedOver?: PublicPlacements;
+  /** Set while a single edit is being saved: the protected undo that was already available before it, if any. */
+  singleEdit?: { undoBefore: UIPlacementRevision | undefined };
 }
 
 export function useWorkbenchLayout(
   { formFactor, effectiveScope, activeRegionId, feedFilter }: WorkbenchNavigation,
-  pendingPreview: PendingPublicPreview | null = null,
+  pendingPreviews: readonly PendingPublicPreview[] = [],
 ) {
   const snapshot = usePublicUIPlacements();
-  const displaySnapshot =
-    pendingPreview &&
-    pendingPreview.baseSnapshot === snapshot &&
-    pendingPreview.scope === effectiveScope
-      ? pendingPreview.snapshot
-      : snapshot;
+  const displaySnapshot = useMemo(
+    () => snapshot && pendingPreviews.reduce(
+      (shown, { scope, operations, savedOver }) =>
+        operations.length > 0 && (!savedOver || savedOver === snapshot) && scopeLayers(effectiveScope).includes(scope)
+          ? applyOptimisticPlacementEdits(shown, scope, operations, effectiveScope)
+          : shown,
+      snapshot,
+    ),
+    [effectiveScope, pendingPreviews, snapshot],
+  );
   const readOnlyReason = usePublicUIPlacementsReadOnly();
   const privateSnapshot = usePrivateUIPlacements();
   const privateReadOnlyReason = usePrivateUIPlacementsReadOnly();

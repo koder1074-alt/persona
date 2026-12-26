@@ -2691,3 +2691,16 @@ history from IndexedDB, or a reader without the hub has nothing to scroll throug
   the group and click its `data-row` action; selecting the first button only opens the group and never calls the bridge.
 - Give each synthetic desktop run an empty Persona home as well as a fresh Electron profile. An installed local
   Link service must not control the absent-Link assertion or be probed by the smoke driver.
+
+## The layout workbench: notices take no space, single edits undo through the adoption (#42754)
+
+- A notice in the document flow above a canvas moves it, and in fullscreen its `ResizeObserver` turns the lost height into
+  another zoom. Workbench notices live in one fixed place in the toolbar row (`WorkbenchNotices.tsx`). Add new ones there.
+  `useStageScale` ignores a height change that comes without a window resize.
+- The first edit of a recommended control also adopts it. Clearing the edited setting leaves the control adopted, so only
+  `undo_grouped_adoption` at the revision that edit returned restores it. Once another write voids that marker, say so.
+- A protected undo marker does not say whether one edit or a bulk adoption made it, and native clients show both. The
+  page hides only the markers its own single edits made, which the call site declares with `singleEdit`. The layout can
+  be reread before the PATCH answers, so a new marker is not judged while a single edit is in flight.
+- Never disable every control for the length of a save. `usePlacementSaveQueue` sends edits one at a time, moves each
+  adoption to the revision the previous save returned, and marks only the control being saved.
