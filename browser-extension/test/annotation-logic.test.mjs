@@ -228,3 +228,48 @@ test("annotationGate blocks only on its own switch or URL rules, with a reason",
   // URL block wins only when the annotate switch itself is on.
   assert.equal(A.annotationGate({ annotateEnabled: false, urlAllowed: false }).reason, "disabled");
 });
+
+test("dotted CSS classes stay intact across cssSelectorFor, elementPath, and elementBadge", () => {
+  const prevCSS = globalThis.CSS;
+  globalThis.CSS = { escape: (v) => String(v).replace(/([.:])/g, "\\$1") };
+  try {
+    const child = tree("div");
+    child.classList = ["gap-3.5", "sm:px-2.5"];
+    const parent = tree("section", {}, [child]);
+    parent.classList = ["py-0.5"];
+    assert.equal(A.cssSelectorFor(child), "section.py-0\\.5 > div.gap-3\\.5.sm\\:px-2\\.5");
+    assert.equal(A.elementPath(child), "section.py-0\\.5 > div.gap-3\\.5");
+    assert.equal(A.elementBadge(child, { width: 100, height: 24 }), "div.gap-3.5 · 100×24");
+  } finally {
+    if (prevCSS === undefined) delete globalThis.CSS;
+    else globalThis.CSS = prevCSS;
+  }
+});
+
+test("formatAnnotationMessage keeps Viewport rect for single-entry targets[], cleanText preserves surrogate pairs, and normalizeRect guards non-finite bounds", () => {
+  const text = A.formatAnnotationMessage({
+    title: "T",
+    url: "https://example.com",
+    comment: "one target via array",
+    targets: [
+      { tag: "button", path: "main > button.cta", selector: "button.cta", text: "Save", rect: { x: 12, y: 34, width: 88, height: 32 } },
+    ],
+    kind: "element",
+  });
+  assert.match(text, /Viewport rect: x=12, y=34, width=88, height=32/);
+
+  // Surrogate pair at truncation boundary must not produce an unpaired lone surrogate.
+  const truncated = A.cleanText("ab🚀cd", 3);
+  assert.equal(truncated, "ab🚀…");
+  assert.equal(truncated.isWellFormed(), true);
+
+  // Non-finite coordinates or viewport bounds must never produce NaN or Infinity.
+  assert.deepEqual(
+    A.normalizeRect({ x: Number.POSITIVE_INFINITY, y: -5 }, { x: 10, y: Number.NaN }, Number.NaN, 100),
+    { x: 0, y: 0, width: 0, height: 0 },
+  );
+  assert.deepEqual(
+    A.normalizeRect({ x: 5, y: 10 }, { x: 25, y: 40 }, 100, 100),
+    { x: 5, y: 10, width: 20, height: 30 },
+  );
+});
