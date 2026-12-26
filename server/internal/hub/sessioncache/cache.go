@@ -726,7 +726,7 @@ func mergeItems(existing, incoming []proto.Item, replaceThrough int) []proto.Ite
 	}
 	for _, it := range incoming {
 		if i, ok := index[it.ID]; ok && it.ID != "" {
-			if it.Seq > replaceThrough && out[i].Seq <= replaceThrough {
+			if out[i].Seq > replaceThrough && it.Seq < out[i].Seq {
 				// An item beyond the replaced range is kept when the incoming copy is older.
 				continue
 			}
@@ -1191,7 +1191,7 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			if reread {
 				e.items = dropProjectedTail(e.items, floor, to)
 			}
-			e.items = mergeItems(e.items, itemsAfter(items, e.coveredFrom), intOf(p.span.toSeq))
+			e.items = mergeItems(e.items, itemsAfter(items, e.coveredFrom), to)
 			if to >= e.coveredTo {
 				e.coveredTo = to
 				e.atEnd = atEnd
@@ -1247,7 +1247,7 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			if reread {
 				e.items = dropProjectedTail(e.items, floor, to)
 			}
-			e.items = mergeItems(e.items, itemsAfter(items, from), e.coveredTo)
+			e.items = mergeItems(e.items, itemsAfter(items, from), to)
 			e.coveredFrom = from
 			e.older = e.older || older
 			if to >= e.coveredTo {
@@ -1356,7 +1356,7 @@ func (c *Cache) ApplyPushFrame(key Key, session Session, span Span, moreAfter, b
 		newer = to
 	}
 	oldCoveredTo := e.coveredTo
-	e.items = mergeItems(e.items, itemsAfter(raw, min(from, e.coveredFrom)), e.coveredTo)
+	e.items = mergeItems(e.items, itemsAfter(raw, min(from, e.coveredFrom)), newer)
 	if newer > e.coveredTo {
 		e.coveredTo = newer
 	}
