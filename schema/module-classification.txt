@@ -230,6 +230,7 @@ go server/internal/assistant/codexq core
 go server/internal/assistant/codexq/codexqtest core
 go server/internal/assistant/commandgate core
 go server/internal/assistant/convattention core
+go server/internal/assistant/conversation/mainchat core
 go server/internal/assistant/conversationhistory core
 go server/internal/assistant/conversationtopics core
 go server/internal/assistant/conversationtopics/conversationtopicsadapt core

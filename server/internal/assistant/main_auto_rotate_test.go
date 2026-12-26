@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/mainchat"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -155,7 +156,7 @@ func TestMainAutoRotateGates(t *testing.T) {
 				}
 				return proto.UserInputIndex{Total: tc.turns}, nil
 			})
-			old, err := ft.s.rotateMainIfIdle(t.Context(), now, &mainRotationHistory{})
+			old, err := ft.s.mainConversation().RotateIfIdle(t.Context(), now, &mainchat.RotationHistory{})
 			if err != nil || (old == "conv1") != tc.want || ft.s.isArchived("conv1") != tc.want {
 				t.Fatalf("rotation = %q, archived = %v, err = %v, want rotated %v", old, ft.s.isArchived("conv1"), err, tc.want)
 			}
@@ -195,7 +196,7 @@ func TestMainAutoRotateCarriesSummaryTasksAndGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 	readBack := probeProfileWrite(t, st)
-	old, err := s.rotateMainIfIdle(ctx, now, &mainRotationHistory{})
+	old, err := s.mainConversation().RotateIfIdle(ctx, now, &mainchat.RotationHistory{})
 	if err != nil || old != row.SessionID || !s.isArchived(old) || s.settings(ctx).Main != "" {
 		t.Fatalf("rotation: %q, %v, active main = %q", old, err, s.settings(ctx).Main)
 	}
@@ -203,7 +204,7 @@ func TestMainAutoRotateCarriesSummaryTasksAndGrants(t *testing.T) {
 		t.Fatal("rotation did not persist the former main")
 	}
 	checkProjection("idle rotation")
-	if _, _, err := s.newMain(ctx, true, old); rotationErrorCode(err) != "main_changed" {
+	if _, _, err := s.mainConversation().Renew(ctx, true, old); rotationErrorCode(err) != "main_changed" {
 		t.Fatalf("stale manual replacement: %v", err)
 	}
 	sess, err := s.start(ctx, StartParams{Main: true, Text: "Continue reviewing"})
@@ -226,7 +227,7 @@ func TestMainAutoRotateCarriesSummaryTasksAndGrants(t *testing.T) {
 	if from := s.view(ctx, false).MainRotatedFrom; from == nil || from.SessionID != old || from.MachineID != "server" {
 		t.Fatalf("archive link missing from new main: %+v", from)
 	}
-	if _, err := s.clearMain(ctx, sess.SessionID); err != nil || s.view(ctx, false).MainRotatedFrom != nil || s.loadHandoff(ctx).From != "" {
+	if _, err := s.mainConversation().Clear(ctx, sess.SessionID); err != nil || s.view(ctx, false).MainRotatedFrom != nil || leftMainHandoff(t, s).From != "" {
 		t.Fatalf("manual clear kept automatic rotation context: %v", err)
 	}
 	checkProjection("manual clear")
@@ -250,7 +251,10 @@ func TestMainAutoRotateYieldsToInputDuringHistoryRead(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	result := make(chan error, 1)
-	go func() { _, err := s.rotateMainIfIdle(ctx, now, &mainRotationHistory{}); result <- err }()
+	go func() {
+		_, err := s.mainConversation().RotateIfIdle(ctx, now, &mainchat.RotationHistory{})
+		result <- err
+	}()
 	select {
 	case <-read:
 	case <-ctx.Done():
@@ -291,8 +295,12 @@ func TestMainAutoRotateCommitRefusesInputWithNoDelivery(t *testing.T) {
 	f.setSessions("server", row)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	mustDo(t, leaveMainHandoff(ctx, s, mainHandoff{From: "older"}))
 	result := make(chan error, 1)
-	go func() { _, err := s.rotateMainIfIdle(ctx, now, &mainRotationHistory{}); result <- err }()
+	go func() {
+		_, err := s.mainConversation().RotateIfIdle(ctx, now, &mainchat.RotationHistory{})
+		result <- err
+	}()
 	select {
 	case <-committing:
 	case <-ctx.Done():
@@ -309,7 +317,7 @@ func TestMainAutoRotateCommitRefusesInputWithNoDelivery(t *testing.T) {
 			t.Errorf("input refusal = %d %s", rec.Code, rec.Body)
 		}
 	}
-	if err := <-result; !errors.Is(err, writeErr) || s.settings(ctx).Main != row.SessionID || s.isArchived(row.SessionID) || s.loadHandoff(ctx).From != "" {
+	if err := <-result; !errors.Is(err, writeErr) || s.settings(ctx).Main != row.SessionID || s.isArchived(row.SessionID) || leftMainHandoff(t, s).From != "older" {
 		t.Fatalf("failed transaction left a partial rotation: %v", err)
 	}
 	if p, err := s.SendParams(ctx, message); err != nil || p["text"] != "Retry me" {

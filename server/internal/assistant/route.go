@@ -580,7 +580,16 @@ func (h directionHandoffHost) ValidateSource(ctx context.Context, oldID string) 
 }
 
 func (h directionHandoffHost) ReadContext(ctx context.Context, machine, oldID string) (string, []prompts.HandoffTurn, error) {
-	raw, err := h.s.prepareMainHandoff(ctx, machine, oldID)
+	s := h.s
+	read, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	params := map[string]any{"session_id": oldID}
+	if s.settings(ctx).MainHandoffSkipsBackground {
+		params["skip_background"] = true // a node from before it ignores the flag and hands over every round
+	}
+	var raw mainHandoff
+	err := s.call(read, machine, DeviceAssistantHandoff, params, &raw)
+	raw = boundLogicalHandoff(raw, true)
 	return raw.Summary, convpins.HandoffTurns(len(raw.Recent), func(i int) (string, string) { return raw.Recent[i].Role, raw.Recent[i].Text }), err
 }
 

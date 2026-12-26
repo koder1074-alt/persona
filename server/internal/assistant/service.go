@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/clubagentread"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
 	"github.com/nwverse/persona/server/internal/assistant/convattention"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/mainchat"
 	"github.com/nwverse/persona/server/internal/assistant/convorganize"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convproject"
@@ -439,7 +440,7 @@ type Service struct {
 	spawnedDone      spawnedDoneBook                       // tasks_spawned_close.go: completed task_spawn sessions on open to-dos
 	prefs            settingsBook                          // profile.go
 	guard            dispatchGuardBook                     // dispatch_guard.go
-	main             mainBook                              // start.go
+	main             atomic.Pointer[mainchat.Chat]         // main_chat.go, made at first use
 	mainAutoCompact  maincompact.Book                      // main_auto_compact.go
 	archived         archiveBook                           // conversations.go
 	tags             convtags.Book[storedSettings]         // conversation_tags.go
@@ -744,7 +745,7 @@ func newMachineHandoffPorts(s *Service) assembly.MachineHandoffPorts {
 			})
 			return hd, code, err
 		},
-		Main: s.handoffMain,
+		Main: s.mainConversation().ReserveMain,
 	}
 }
 

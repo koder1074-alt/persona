@@ -48,6 +48,32 @@ type logicalInput struct {
 	Wake      *routedWake          `json:"card_wake,omitempty"`
 }
 
+// mainHandoff is a conversation's handoff as its node answers it (assistant.handoff), for a segment switch and a
+// direction's replacement. What the main conversation left is mainchat's record of the same shape.
+type mainHandoff struct {
+	From              string                     `json:"from"`
+	MachineID         string                     `json:"machine_id"`
+	Until             time.Time                  `json:"until"`
+	For               string                     `json:"for,omitempty"`
+	FromEngine        string                     `json:"from_engine,omitempty"`
+	NativeSessionID   string                     `json:"native_session_id,omitempty"`
+	TranscriptPath    string                     `json:"transcript_path,omitempty"`
+	FromLauncher      string                     `json:"from_launcher,omitempty"`
+	FromModel         string                     `json:"from_model,omitempty"`
+	Summary           string                     `json:"summary,omitempty"`
+	SummarySource     proto.HandoffSummarySource `json:"summary_source,omitempty"`
+	SummaryFallback   string                     `json:"summary_fallback,omitempty"`
+	OpenTodos         string                     `json:"open_todos,omitempty"`
+	WorkflowProtocols string                     `json:"workflow_protocols,omitempty"`
+	Partial           bool                       `json:"partial,omitempty"`
+	Recent            []struct {
+		Role string `json:"role"`
+		Text string `json:"text"`
+	} `json:"recent,omitempty"`
+	Older []prompts.EngineHandoffTranscript `json:"older,omitempty"`
+	Pick  *models.ModelPick                 `json:"pick,omitempty"`
+}
+
 // segmentHandoff adds preparation metadata to the private first-input handoff, which is dropped on delivery.
 type segmentHandoff struct {
 	mainHandoff

@@ -637,16 +637,14 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		*v = s.profileDefaults(ctx, *v)
 		v.MachineID, v.Launcher = machine, cmp.Or(in.Launcher, launcher)
 		if in.Main == "-" {
-			v.Main, v.MainMachineID = "", ""
-			v.MainRotatedFrom = nil
+			v.setMain(v.mainSelection().Cleared())
 		} else if in.Main != "" && in.Main != before.Main {
 			if err := checkNotRouterRole(ctx, s, in.Main, "the main conversation"); err != nil {
 				return err
 			}
-			v.Main, v.MainMachineID = in.Main, mainMachine
-			v.MainRotatedFrom = nil
-		} else if v.Main == before.Main && v.MainMachineID == "" {
-			v.MainMachineID = mainMachine
+			v.setMain(v.mainSelection().Chosen(in.Main, mainMachine))
+		} else {
+			v.setMain(v.mainSelection().Bound(before.Main, mainMachine))
 		}
 		v.Timezone = settings.ZoneWritten(v.Timezone, v.TimezonePicked, in.Timezone, in.TimezonePicked)
 		v.TimezonePicked = cmp.Or(in.TimezonePicked, v.TimezonePicked)

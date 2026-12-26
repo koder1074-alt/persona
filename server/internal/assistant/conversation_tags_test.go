@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/mainchat"
 	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -235,12 +236,12 @@ func TestProfileGroupWritersDirectionAndRotation(t *testing.T) {
 				sides = []string{archivedKey, mainHandoffKey}
 				writes = []string{settings.ProfileKey, archivedKey, mainHandoffKey}
 				lose = func(p *g.Trace) {
-					if old, err := s.rotateMainIfIdle(p.Context(t.Context()), now, &mainRotationHistory{}); old != "" || !errors.Is(err, settings.ErrProfileConflict) {
+					if old, err := s.mainConversation().RotateIfIdle(p.Context(t.Context()), now, &mainchat.RotationHistory{}); old != "" || !errors.Is(err, settings.ErrProfileConflict) {
 						t.Fatalf("rotation returned %q,%v", old, err)
 					}
 				}
 				privateCheck = func() {
-					if s.isArchived(row.SessionID) || s.loadHandoff(t.Context()).From != "older" {
+					if s.isArchived(row.SessionID) || leftMainHandoff(t, s).From != "older" {
 						t.Fatal("refused rotation archived the active main or replaced its handoff")
 					}
 				}

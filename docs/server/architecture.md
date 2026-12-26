@@ -2006,6 +2006,19 @@ stop ([Control-plane evolution](../architecture/control-plane-evolution.md), "Do
   `conversation_fanout.go` stays in the root: it reaches the relay book's types. The root's tests that run the scan
   through the session lists stay in the root and read a revision's verdict through `hooks.go`; the cache's, the
   scan's and the row decoration's own tests, which need no root production code, are the component's.
+- **The main conversation** is `assistant/conversation/mainchat` (#42495). `Selection` is a value: the main conversation
+  and its machine, the former ones, the rotated predecessor and the revision, with every change to it as a method,
+  the revision check included. `Chat` owns the lock, the handoff kept for the next main conversation (its own copy
+  without a database) and the last execution observation, and runs the start, clear and idle-rotation flows. The lock
+  is never handed out: a deletion and the inbox's hand-off keep the main conversation still through `Chat.Hold`. The
+  settings keep storing the selection under the same fields and own its commit; `main_chat.go` has the one conversion
+  (`setMain`, `mainSelection`), and archguard's `TestMainSelectionHasOneWriter` lists who may write those fields. The
+  same file adapts the root's providers to the package's narrow ports. A rotation still commits the profile, the
+  archive and the handoff in one write, in the adapter's `CommitArchived`, because the archive's book is the root's.
+  What stays in the root is not the main conversation's: the conversation start, the session lookup, the machine a
+  legacy selection is confirmed on (`confirmedMainMachine`, which many readers share), the rename and archive, and
+  the transfer of to-dos, schedules and grants (`main_handover.go`), which writes the to-do table. The start op
+  receipts serve every conversation's start and live in `sessionauth.Starts`.
 - **The idle fresh_segment rotation** is `assistant/autofresh` (#7891): the minute loop over the main conversation and
   the direction leaders the policy names, the fences a conversation passes before it rotates (idle long enough, no
   turn, card, queued input, compaction or switch), the probe of its active segment's compactions and items, the
@@ -2706,7 +2719,7 @@ stop ([Control-plane evolution](../architecture/control-plane-evolution.md), "Do
   `machineHandoffRoutes` and `machineHandoffsLoop` (which keep `service.go` and `service_run.go` unchanged), and the
   alias `machineHandoffStore` for `profile.go`. What stays in the root is the to-do an agent works on
   (`machineHandoffOwnsAgent` in `agent_control.go`, which `todo_continuation.go` calls too) and the main conversation's
-  reservation under the main book's lock (`handoffMain` in `start.go`, the name archguard's start paths opt out). Its
+  reservation (`ReserveMain` in `conversation/mainchat`, the name archguard's start paths opt out). Its
   `Host` embeds nothing: it names
   the `platform.Base` methods it uses rather than the whole base, the routes, a session row, the main conversation's
   feed, and the to-do handoff's run and record. The root's machine handoff tests move agents through a whole

@@ -323,8 +323,8 @@ func (s *Service) handoffMainConversation(ctx context.Context, firstText string,
 	if to := mainHandoffTarget(s.settings(ctx)); to != (SessionRef{}) {
 		return to, false, nil
 	}
-	s.main.mu.Lock()
-	defer s.main.mu.Unlock()
+	held := s.mainConversation().Hold()
+	defer held.Release()
 	if to := mainHandoffTarget(s.settings(ctx)); to != (SessionRef{}) {
 		return to, false, nil
 	}
@@ -332,7 +332,7 @@ func (s *Service) handoffMainConversation(ctx context.Context, firstText string,
 	if firstText != "" {
 		params.Text = s.withWorkspaces(ctx, firstText) // as SendParams does for follow-up messages
 	}
-	sess, err := s.startUserWith(ctx, params, s.startMainLocked)
+	sess, err := s.startUserWith(ctx, params, held.Start)
 	return SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}, err == nil, err
 }
 
