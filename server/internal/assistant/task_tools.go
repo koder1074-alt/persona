@@ -94,8 +94,7 @@ func (s *Service) toolTaskList(ctx context.Context, args json.RawMessage) (strin
 			result.Tasks = append(result.Tasks, summary)
 		}
 	}
-	result.Tasks, result.NextCursor = page.Slice(result.Tasks, false)
-	return taskview.ReplyJSON(result, nil)
+	return taskview.TaskListReply(page, result)
 }
 
 func (s *Service) toolTaskGet(ctx context.Context, self string, args json.RawMessage) (string, error) {
