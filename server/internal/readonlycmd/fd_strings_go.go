@@ -329,6 +329,8 @@ func (policy scope) safeReadonlyGo(args []string, cwd string) bool {
 			}
 		}
 		return true
+	case "mod":
+		return len(args) == 2 && args[1] == "verify" && policy.readPath(".", cwd, false)
 	case "list":
 		if !policy.readPath(".", cwd, false) {
 			return false

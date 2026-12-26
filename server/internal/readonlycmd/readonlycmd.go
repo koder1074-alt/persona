@@ -446,6 +446,7 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 	rest := args[i+1:]
 	afterDashDash := false
 	grepHasPattern := false
+	grepPathSep := false
 	grepLongValueFlags := map[string]bool{
 		"--after-context": true, "--before-context": true, "--context": true,
 		"--max-count": true, "--max-depth": true, "--threads": true,
@@ -749,8 +750,14 @@ func (policy scope) safeReadonlyGit(args []string, cwd string) bool {
 				}
 				continue
 			}
-			if sub == "grep" && !grepHasPattern {
+		}
+		if sub == "grep" {
+			if !grepHasPattern {
 				grepHasPattern = true
+				continue
+			}
+			if afterDashDash && !grepPathSep && a == "--" {
+				grepPathSep = true
 				continue
 			}
 		}
