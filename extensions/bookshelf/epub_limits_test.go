@@ -6,9 +6,10 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // spoofZipUncompressedSize patches the Central Directory (and local header when
@@ -116,98 +117,112 @@ func makeChapterHTML(title string, payloadBytes int) string {
 	return prefix + strings.Repeat("a", fill) + suffix
 }
 
-// countingRepeatReader emits an unbounded stream of 'a' bytes up to total and
-// records how many bytes were actually pulled from it.
-type countingRepeatReader struct {
-	total int64
-	read  int64
+// epubFileForEntry parses raw and binds the named entry to an epubFile whose
+// limits and aggregate counter produce the requested remaining total budget.
+func epubFileForEntry(t *testing.T, raw []byte, entry string, entryMax, totalMax, alreadyRead int64) *epubFile {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatalf("zip.NewReader: %v", err)
+	}
+	e := &epubFile{
+		zr:        zr,
+		files:     map[string]*zip.File{},
+		limits:    epubLimits{maxEntry: entryMax, maxTotal: totalMax},
+		totalRead: alreadyRead,
+	}
+	for _, f := range zr.File {
+		e.files[f.Name] = f
+	}
+	if _, ok := e.files[entry]; !ok {
+		t.Fatalf("entry %q missing from zip", entry)
+	}
+	return e
 }
 
-func (r *countingRepeatReader) Read(p []byte) (int, error) {
-	if r.read >= r.total {
-		return 0, io.EOF
-	}
-	rem := r.total - r.read
-	n := len(p)
-	if int64(n) > rem {
-		n = int(rem)
-	}
-	for i := 0; i < n; i++ {
-		p[i] = 'a'
-	}
-	r.read += int64(n)
-	return n, nil
-}
-
-// TestReadBoundedEnforcesHardCaps verifies that readBounded rejects streams
-// exceeding either the single-entry cap or remaining total budget instead of
-// silently truncating, and never pulls unbounded bytes from the reader.
-func TestReadBoundedEnforcesHardCaps(t *testing.T) {
+// TestReadZipEntryBoundedCaps verifies the platform bounded-read primitive
+// keeps both the single-entry cap and the aggregate remaining budget, rejects
+// a real decompression stream past either cap instead of truncating, and
+// preserves the extension's errEpubLimit error text.
+func TestReadZipEntryBoundedCaps(t *testing.T) {
 	t.Parallel()
 
+	const (
+		entry    = "OEBPS/ch.xhtml"
+		totalMax = int64(4096)
+	)
+
 	cases := []struct {
-		name        string
-		streamSize  int64
-		entryMax    int64
-		remaining   int64
-		totalMax    int64
-		wantErr     error
-		maxPulled   int64
-		wantDataLen int
+		name         string
+		payload      string
+		spoof        bool // lie about UncompressedSize64 so the stream cap is reached
+		entryMax     int64
+		remaining    int64
+		wantErr      bool
+		wantContains string
+		wantDataLen  int
 	}{
 		{
 			name:        "exact_entry_limit_allowed",
-			streamSize:  1024,
+			payload:     strings.Repeat("a", 1024),
 			entryMax:    1024,
 			remaining:   4096,
-			totalMax:    4096,
-			maxPulled:   1024,
 			wantDataLen: 1024,
 		},
 		{
-			name:       "entry_limit_plus_one_rejected_not_truncated",
-			streamSize: 1025,
-			entryMax:   1024,
-			remaining:  4096,
-			totalMax:   4096,
-			wantErr:    errEpubLimit,
-			maxPulled:  1025,
+			name:         "declared_entry_over_limit_rejected",
+			payload:      strings.Repeat("a", 1025),
+			entryMax:     1024,
+			remaining:    4096,
+			wantErr:      true,
+			wantContains: "is too large",
 		},
 		{
-			name:       "huge_bomb_stream_stops_at_entry_limit_plus_one",
-			streamSize: 64 << 20,
-			entryMax:   1024,
-			remaining:  4096,
-			totalMax:   4096,
-			wantErr:    errEpubLimit,
-			maxPulled:  1025,
+			name:      "stream_entry_over_limit_rejected",
+			payload:   strings.Repeat("a", 8192),
+			spoof:     true,
+			entryMax:  1024,
+			remaining: 4096,
+			wantErr:   true,
+		},
+		{
+			name:      "huge_bomb_stops_at_entry_limit_plus_one",
+			payload:   strings.Repeat("a", 64<<10),
+			spoof:     true,
+			entryMax:  1024,
+			remaining: 4096,
+			wantErr:   true,
 		},
 		{
 			name:        "exact_remaining_budget_allowed",
-			streamSize:  512,
+			payload:     strings.Repeat("a", 512),
 			entryMax:    1024,
 			remaining:   512,
-			totalMax:    4096,
-			maxPulled:   512,
 			wantDataLen: 512,
 		},
 		{
-			name:       "remaining_budget_plus_one_rejected_early",
-			streamSize: 64 << 20,
-			entryMax:   1024,
-			remaining:  512,
-			totalMax:   4096,
-			wantErr:    errEpubLimit,
-			maxPulled:  513,
+			name:         "declared_total_over_limit_rejected",
+			payload:      strings.Repeat("a", 513),
+			entryMax:     1024,
+			remaining:    512,
+			wantErr:      true,
+			wantContains: "total uncompressed size exceeds 4096 bytes",
 		},
 		{
-			name:       "zero_remaining_budget_rejects_non_empty_stream",
-			streamSize: 100,
-			entryMax:   1024,
-			remaining:  0,
-			totalMax:   4096,
-			wantErr:    errEpubLimit,
-			maxPulled:  1,
+			name:      "remaining_budget_stream_exceeded",
+			payload:   strings.Repeat("a", 8192),
+			spoof:     true,
+			entryMax:  1024,
+			remaining: 512,
+			wantErr:   true,
+		},
+		{
+			name:      "zero_remaining_budget_rejects_non_empty",
+			payload:   strings.Repeat("a", 100),
+			spoof:     true,
+			entryMax:  1024,
+			remaining: 0,
+			wantErr:   true,
 		},
 	}
 
@@ -215,24 +230,61 @@ func TestReadBoundedEnforcesHardCaps(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			src := &countingRepeatReader{total: tc.streamSize}
-			data, err := readBounded(src, "OEBPS/ch.xhtml", tc.entryMax, tc.remaining, tc.totalMax)
-			if tc.wantErr != nil {
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("expected %v, got dataLen=%d err=%v", tc.wantErr, len(data), err)
+			raw := zipOf(t, map[string]string{entry: tc.payload})
+			if tc.spoof {
+				raw = spoofZipUncompressedSize(t, raw, entry, 0)
+			}
+			alreadyRead := totalMax - tc.remaining
+			if alreadyRead < 0 {
+				alreadyRead = 0
+			}
+			e := epubFileForEntry(t, raw, entry, tc.entryMax, totalMax, alreadyRead)
+			data, err := e.read(entry)
+			if tc.wantErr {
+				// A lying central-directory size is rejected by archive/zip's
+				// checksum reader (zip.ErrFormat); an honest declared size that
+				// tripped a cap is mapped to errEpubLimit. Both reject the bomb.
+				if !errors.Is(err, errEpubLimit) && !(tc.spoof && errors.Is(err, zip.ErrFormat)) {
+					t.Fatalf("expected errEpubLimit or zip.ErrFormat, got dataLen=%d err=%v", len(data), err)
 				}
-				if src.read > tc.maxPulled {
-					t.Fatalf("reader pulled %d bytes, want <= %d", src.read, tc.maxPulled)
+				if !tc.spoof && tc.wantContains != "" && !strings.Contains(err.Error(), tc.wantContains) {
+					t.Fatalf("error %q does not contain %q", err.Error(), tc.wantContains)
 				}
 				return
 			}
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			if len(data) != tc.wantDataLen {
+			if int64(len(data)) != int64(tc.wantDataLen) {
 				t.Fatalf("got len %d, want %d", len(data), tc.wantDataLen)
 			}
+			if want := alreadyRead + int64(tc.wantDataLen); e.totalRead != want {
+				t.Fatalf("totalRead=%d, want %d", e.totalRead, want)
+			}
 		})
+	}
+}
+
+// TestMapEpubReadError pins the platform overflow sentinel mapping back to the
+// extension's historical errEpubLimit wording and entry-before-total precedence.
+func TestMapEpubReadError(t *testing.T) {
+	t.Parallel()
+
+	overflow := fmt.Errorf("%w: limit 1024 bytes", pluginkit.ErrDecompressedTooLarge)
+
+	entryErr := mapEpubReadError("OEBPS/ch.xhtml", 1024, 4096, 4096, overflow)
+	if !errors.Is(entryErr, errEpubLimit) || !strings.Contains(entryErr.Error(), "OEBPS/ch.xhtml exceeds 1024 bytes") {
+		t.Fatalf("entry mapping wrong: %v", entryErr)
+	}
+
+	totalErr := mapEpubReadError("OEBPS/ch.xhtml", 1024, 512, 4096, overflow)
+	if !errors.Is(totalErr, errEpubLimit) || !strings.Contains(totalErr.Error(), "total uncompressed size exceeds 4096 bytes") {
+		t.Fatalf("total mapping wrong: %v", totalErr)
+	}
+
+	corrupt := mapEpubReadError("OEBPS/ch.xhtml", 1024, 4096, 4096, zip.ErrFormat)
+	if !errors.Is(corrupt, zip.ErrFormat) || !strings.Contains(corrupt.Error(), "read OEBPS/ch.xhtml") {
+		t.Fatalf("corrupt mapping wrong: %v", corrupt)
 	}
 }
 

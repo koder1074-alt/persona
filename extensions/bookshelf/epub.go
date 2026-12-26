@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 const (
@@ -72,38 +74,27 @@ func (e *epubFile) read(name string) ([]byte, error) {
 	if f.UncompressedSize64 > uint64(remaining) {
 		return nil, fmt.Errorf("%w: total uncompressed size exceeds %d bytes", errEpubLimit, e.limits.maxTotal)
 	}
-	rc, err := f.Open()
+	limit := min(e.limits.maxEntry, remaining)
+	data, err := pluginkit.ReadZipFileBounded(f, limit)
 	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", name, err)
-	}
-	defer rc.Close()
-
-	data, err := readBounded(rc, name, e.limits.maxEntry, remaining, e.limits.maxTotal)
-	if err != nil {
-		return nil, err
+		return nil, mapEpubReadError(name, e.limits.maxEntry, remaining, e.limits.maxTotal, err)
 	}
 	e.totalRead += int64(len(data))
 	return data, nil
 }
 
-// readBounded reads up to min(entryMax, remaining) bytes from rc, returning
-// errEpubLimit if the stream exceeds either cap instead of silently truncating.
-func readBounded(rc io.Reader, name string, entryMax, remaining, totalMax int64) ([]byte, error) {
-	if remaining < 0 {
-		remaining = 0
+// mapEpubReadError translates the platform bounded-read result into the
+// epub's historical errors: an oversized member keeps the errEpubLimit
+// wording, choosing the single-entry message before the aggregate budget;
+// other open/read/close failures name the entry.
+func mapEpubReadError(name string, entryMax, remaining, totalMax int64, err error) error {
+	if errors.Is(err, pluginkit.ErrDecompressedTooLarge) {
+		if entryMax <= remaining {
+			return fmt.Errorf("%w: %s exceeds %d bytes", errEpubLimit, name, entryMax)
+		}
+		return fmt.Errorf("%w: total uncompressed size exceeds %d bytes", errEpubLimit, totalMax)
 	}
-	limit := min(entryMax, remaining)
-	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
-	if int64(len(data)) > entryMax {
-		return nil, fmt.Errorf("%w: %s exceeds %d bytes", errEpubLimit, name, entryMax)
-	}
-	if int64(len(data)) > remaining {
-		return nil, fmt.Errorf("%w: total uncompressed size exceeds %d bytes", errEpubLimit, totalMax)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", name, err)
-	}
-	return data, nil
+	return fmt.Errorf("read %s: %w", name, err)
 }
 
 type opfPackage struct {
