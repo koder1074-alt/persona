@@ -71,6 +71,8 @@ type RevokeBook struct {
 	syncMu              sync.Mutex
 	syncVer             syncVersion
 	directUnrevokeFloor map[wireids.MachineID]syncVersion
+	directUIDFloor      map[devicewire.NodeUID]syncVersion
+	pinnedUIDsByMachine map[wireids.MachineID]map[devicewire.NodeUID]bool
 }
 
 // Load replaces the in-memory blacklist from persisted rows. If loadErr is non-nil, the book enters
@@ -217,6 +219,37 @@ func (b *RevokeBook) noteDirectRevokeLocked(id wireids.MachineID) {
 
 func (b *RevokeBook) clearDirectFloorLocked(id wireids.MachineID) {
 	delete(b.directUnrevokeFloor, id)
+}
+
+func (b *RevokeBook) noteDirectUIDFloorLocked(uid devicewire.NodeUID) {
+	if uid == "" {
+		return
+	}
+	if b.directUIDFloor == nil {
+		b.directUIDFloor = map[devicewire.NodeUID]syncVersion{}
+	}
+	b.directUIDFloor[uid] = b.syncVer
+}
+
+func (b *RevokeBook) clearDirectUIDFloorLocked(uid devicewire.NodeUID) {
+	delete(b.directUIDFloor, uid)
+}
+
+func (b *RevokeBook) notePinnedUIDLocked(id wireids.MachineID, uid devicewire.NodeUID) {
+	if id == "" || uid == "" {
+		return
+	}
+	if b.pinnedUIDsByMachine == nil {
+		b.pinnedUIDsByMachine = map[wireids.MachineID]map[devicewire.NodeUID]bool{}
+	}
+	if b.pinnedUIDsByMachine[id] == nil {
+		b.pinnedUIDsByMachine[id] = map[devicewire.NodeUID]bool{}
+	}
+	b.pinnedUIDsByMachine[id][uid] = true
+}
+
+func (b *RevokeBook) clearPinnedUIDsLocked(id wireids.MachineID) {
+	delete(b.pinnedUIDsByMachine, id)
 }
 
 // AddUID records a revoked node UID even when no local machine ID matches yet.
@@ -765,15 +798,22 @@ func ServeUnrevoke(ctx context.Context, p RevokePort, from wireids.HubID, params
 		return nil, err
 	}
 	book.clearDirectFloorLocked(id)
+	book.clearPinnedUIDsLocked(id)
 	for _, aliasID := range idAliases {
 		if _, stillRevoked := book.Lookup(aliasID); !stillRevoked {
 			book.clearDirectFloorLocked(aliasID)
+			book.clearPinnedUIDsLocked(aliasID)
+		} else if idUID != "" {
+			book.notePinnedUIDLocked(aliasID, idUID)
+			book.noteDirectUIDFloorLocked(idUID)
 		}
 	}
 	unrevoked := res.Unrevoked
+	republish := false
 	originFailed := false
+	var originUID devicewire.NodeUID
 	if c.OriginID != "" && c.OriginID != id {
-		originUID := c.MachineUID
+		originUID = c.MachineUID
 		if existing, ok := book.Lookup(c.OriginID); ok && existing.MachineUID != "" {
 			originUID = existing.MachineUID
 		}
@@ -784,40 +824,68 @@ func ServeUnrevoke(ctx context.Context, p RevokePort, from wireids.HubID, params
 		if oRes, oErr := UnrevokeMachine(ctx, p, c.OriginID, viaCenter, viaCenter); oErr != nil {
 			originFailed = true
 			p.Logf("machines: member unrevoke origin %q: %v", c.OriginID, oErr)
+			if originUID != "" {
+				book.notePinnedUIDLocked(c.OriginID, originUID)
+				book.noteDirectUIDFloorLocked(originUID)
+				if !book.IsRevoked("", originUID) {
+					book.AddUID(originUID, "")
+					republish = true
+				}
+			}
 		} else {
 			if oRes.Unrevoked {
 				unrevoked = true
 			}
 			book.clearDirectFloorLocked(c.OriginID)
+			book.clearPinnedUIDsLocked(c.OriginID)
 			for _, aliasID := range originAliases {
 				if _, stillRevoked := book.Lookup(aliasID); !stillRevoked {
 					book.clearDirectFloorLocked(aliasID)
+					book.clearPinnedUIDsLocked(aliasID)
+				} else if originUID != "" {
+					book.notePinnedUIDLocked(aliasID, originUID)
+					book.noteDirectUIDFloorLocked(originUID)
 				}
 			}
 		}
 	}
 	if c.MachineUID != "" {
-		uidAliasFailed := false
+		var failedUIDAliases []wireids.MachineID
 		for _, aliasID := range revokedAliasesForUID(book, p, c.MachineUID, id, c.OriginID) {
 			if aRes, aErr := UnrevokeMachine(ctx, p, aliasID, viaCenter, viaCenter); aErr != nil {
-				uidAliasFailed = true
+				failedUIDAliases = append(failedUIDAliases, aliasID)
 				p.Logf("machines: member unrevoke uid alias %q: %v", aliasID, aErr)
 			} else {
 				if aRes.Unrevoked {
 					unrevoked = true
 				}
 				book.clearDirectFloorLocked(aliasID)
+				book.clearPinnedUIDsLocked(aliasID)
 			}
 		}
-		if originFailed || uidAliasFailed || hasRevokedUIDAlias(book, p, c.MachineUID) {
+		if originFailed || len(failedUIDAliases) > 0 || hasRevokedUIDAlias(book, p, c.MachineUID) {
+			if originFailed {
+				book.notePinnedUIDLocked(c.OriginID, c.MachineUID)
+			}
+			for _, aliasID := range failedUIDAliases {
+				book.notePinnedUIDLocked(aliasID, c.MachineUID)
+			}
+			book.noteDirectUIDFloorLocked(c.MachineUID)
 			if !book.IsRevoked("", c.MachineUID) {
 				book.AddUID(c.MachineUID, "")
+				republish = true
 			}
-		} else if book.RemoveStandaloneUID(c.MachineUID) {
-			unrevoked = true
-			p.PushDevicesConfig()
-			p.BroadcastChanged()
+		} else {
+			book.clearDirectUIDFloorLocked(c.MachineUID)
+			if book.RemoveStandaloneUID(c.MachineUID) {
+				unrevoked = true
+				republish = true
+			}
 		}
+	}
+	if republish {
+		p.PushDevicesConfig()
+		p.BroadcastChanged()
 	}
 	return meshUnrevokeAnswer{Unrevoked: unrevoked}, nil
 }
@@ -947,13 +1015,45 @@ func SyncFromCenter(ctx context.Context, p RevokePort, epoch, rev int64, entries
 				p.Logf("machines: sync unrevoke %q from center: %v", existing.MachineID, err)
 			} else {
 				book.clearDirectFloorLocked(existing.MachineID)
+				book.clearPinnedUIDsLocked(existing.MachineID)
 				changed = true
 			}
 		}
 	}
-	for _, rem := range book.List() {
-		if uid := p.ResolveUID(rem.MachineID); uid != "" {
+	remaining := book.List()
+	remainingIDs := make(map[wireids.MachineID]bool, len(remaining))
+	for _, rem := range remaining {
+		remainingIDs[rem.MachineID] = true
+		keepUID := func(uid devicewire.NodeUID) {
+			if uid == "" {
+				return
+			}
 			wantUIDs[uid] = true
+			if !book.IsRevoked("", uid) {
+				book.AddUID(uid, "")
+				changed = true
+			}
+		}
+		keepUID(rem.MachineUID)
+		keepUID(p.ResolveUID(rem.MachineID))
+		for uid := range book.pinnedUIDsByMachine[rem.MachineID] {
+			keepUID(uid)
+		}
+	}
+	for id := range book.pinnedUIDsByMachine {
+		if !remainingIDs[id] {
+			delete(book.pinnedUIDsByMachine, id)
+		}
+	}
+	for uid, floor := range book.directUIDFloor {
+		if !book.IsRevoked("", uid) {
+			delete(book.directUIDFloor, uid)
+			continue
+		}
+		if versioned && !ver.newerThan(floor) {
+			wantUIDs[uid] = true
+		} else {
+			delete(book.directUIDFloor, uid)
 		}
 	}
 	if book.PruneStandaloneUIDs(wantUIDs) {
