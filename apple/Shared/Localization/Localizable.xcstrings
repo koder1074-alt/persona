@@ -329376,6 +329376,29 @@
         }
       }
     },
+    "Finish Feishu calendar setup in Feishu app settings [Lark Calendar Grant]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Finish Feishu calendar setup in Feishu app settings"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Feishu アプリ設定でカレンダー連携の設定を完了してください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在飞书应用后台完成日历授权设置"
+          }
+        }
+      }
+    },
     "Persona can't add the return address automatically. Add the address below under Redirect URLs in Feishu app settings, then continue. [Lark Calendar Grant]": {
       "extractionState": "manual",
       "localizations": {
@@ -329395,6 +329418,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "Persona 无法自动添加回调地址。请先在飞书应用设置的「重定向 URL」中添加下面的地址，再继续。"
+          }
+        }
+      }
+    },
+    "Persona can't add the return address automatically. Complete the remaining steps in Feishu, then retry. [Lark Calendar Grant]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona can't add the return address automatically. Complete the remaining steps in Feishu, then retry."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona は戻り先アドレスを自動追加できません。Feishu で残りの手順を完了し、もう一度お試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona 无法自动添加回调地址。请在飞书完成剩余设置后重试。"
           }
         }
       }

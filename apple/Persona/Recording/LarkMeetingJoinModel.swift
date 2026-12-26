@@ -27,6 +27,8 @@ nonisolated enum LarkMeetingJoinRules {
     static let waitingPollInterval: Duration = .seconds(15)
     static let grantPollInterval: Duration = .seconds(5)
     static let grantPollWindow: TimeInterval = 10 * 60
+    /// The hub's one-time manual authorize state is valid for the same window as the grant poll.
+    static let manualAuthorizeLinkValidity: TimeInterval = 10 * 60
     static let cachePrefix = "lark-meeting-join"
 
     private static let allowedHosts = ["feishu.cn", "larksuite.com", "larkoffice.com"]
@@ -162,6 +164,24 @@ nonisolated enum LarkMeetingJoinRules {
             authorizeURL: safeHTTPURL(refusal.authorizeUrl)
         )
         return grant.hasContent ? grant : nil
+    }
+
+    /// Which manual-grant instructions apply. The callback-address variant assumes a copyable redirect URI is shown.
+    enum ManualGrantGuidance: Equatable {
+        case callbackAddress
+        case generic
+    }
+
+    /// Picks the instruction copy for a manual grant based on whether a valid callback address is available to copy.
+    static func manualGrantGuidance(redirectURI: String?) -> ManualGrantGuidance {
+        validCallbackAddress(redirectURI) != nil ? .callbackAddress : .generic
+    }
+
+    /// Whether a one-time manual authorize link has passed its validity window. A grant without a recorded issue
+    /// time is treated as fresh so older hub payloads keep working.
+    static func authorizeLinkExpired(issuedAt: Date?, now: Date) -> Bool {
+        guard let issuedAt else { return false }
+        return now.timeIntervalSince(issuedAt) >= manualAuthorizeLinkValidity
     }
 
     /// A browser OAuth authorize URL carries the hub's own `/lark-oauth` address as its `redirect_uri`; the
@@ -306,6 +326,8 @@ nonisolated struct LarkManualCalendarGrant: Equatable, Sendable, CustomStringCon
     var consoleURL: URL?
     /// Browser OAuth URL opened after registering `redirectURI`; carries a one-time state.
     var authorizeURL: URL?
+    /// When the hub issued `authorizeURL`; used to drop it once its one-time state expires.
+    var issuedAt: Date?
 
     var hasContent: Bool {
         if let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
@@ -603,7 +625,7 @@ final class LarkMeetingJoinModel {
                                              timeout: LarkMeetingJoinRules.requestTimeout)
             let response = try JSON.decoder.decode(LarkUpcomingMeetings.self, from: data)
             guard isCurrent(ctx), calendarGeneration == calGen, !calendarState.isAskingGrant else { return }
-            applyUpcomingResponse(response)
+            applyUpcomingResponse(response, quiet: quiet)
         } catch {
             guard isCurrent(ctx), calendarGeneration == calGen else { return }
             if let refusal = LarkMeetingJoinRules.decodeError(from: error),
@@ -620,7 +642,7 @@ final class LarkMeetingJoinModel {
         }
     }
 
-    private func applyUpcomingResponse(_ response: LarkUpcomingMeetings) {
+    private func applyUpcomingResponse(_ response: LarkUpcomingMeetings, quiet: Bool) {
         switch response.calendar {
         case .ready:
             grantError = nil
@@ -632,8 +654,22 @@ final class LarkMeetingJoinModel {
         case .needsGrant:
             // Only enter `grantPending` when a valid HTTPS `grant_link` is present so the card never
             // ends up with neither "Open Feishu" nor "Allow".
-            let link = response.grantPending == true ? LarkMeetingJoinRules.safeExternalURL(response.grantLink) : nil
+            let hubPending = response.grantPending == true
+            let link = hubPending ? LarkMeetingJoinRules.safeExternalURL(response.grantLink) : nil
             let pending = link != nil
+            // A quiet refresh (for example returning from Feishu app settings) must not discard the manual
+            // setup card while the hub still reports the grant unfinished and offers no new pending link.
+            // An expired one-time authorize link is dropped here so the card offers a fresh request.
+            if quiet, !hubPending, case .manualGrant(let existing) = calendarState {
+                var kept = existing
+                if LarkMeetingJoinRules.authorizeLinkExpired(issuedAt: kept.issuedAt, now: deps.now()) {
+                    kept.authorizeURL = nil
+                }
+                if kept != existing {
+                    calendarState = .manualGrant(kept)
+                }
+                return
+            }
             let alreadyOpened: Bool
             if pending, case .needsGrant(true, let oldLink, _, let opened) = calendarState, oldLink == link {
                 alreadyOpened = opened
@@ -693,7 +729,8 @@ final class LarkMeetingJoinModel {
                     return
                 }
                 if refusal.code == .larkCalendarGrantUnavailable {
-                    if let manual = LarkMeetingJoinRules.manualCalendarGrant(from: refusal) {
+                    if var manual = LarkMeetingJoinRules.manualCalendarGrant(from: refusal) {
+                        manual.issuedAt = deps.now()
                         grantError = nil
                         calendarState = .manualGrant(manual)
                         return
@@ -774,6 +811,15 @@ final class LarkMeetingJoinModel {
     func continueManualGrant() async {
         syncHubState()
         guard case .manualGrant(let grant) = calendarState else { return }
+        if grant.authorizeURL != nil,
+           LarkMeetingJoinRules.authorizeLinkExpired(issuedAt: grant.issuedAt, now: deps.now()) {
+            // The one-time state has expired: drop the dead link and re-request before opening a browser.
+            var expired = grant
+            expired.authorizeURL = nil
+            calendarState = .manualGrant(expired)
+            await requestCalendarGrant()
+            return
+        }
         guard let authorize = grant.authorizeURL, let redirect = oauthRedirectURI else {
             await requestCalendarGrant()
             return
@@ -836,7 +882,11 @@ final class LarkMeetingJoinModel {
               case .manualGrant = calendarState else { return }
         calendarGeneration &+= 1
         grantError = message
-        calendarState = .manualGrant(grant)
+        // The callback code/state was consumed or rejected, so the one-time authorize URL can never be reused.
+        // Drop it while keeping the callback address, console page and explanation; the card then offers a new link.
+        var failed = grant
+        failed.authorizeURL = nil
+        calendarState = .manualGrant(failed)
     }
 
     /// Ends the browser grant with a friendly message and returns to the Allow state so the card is never stuck.

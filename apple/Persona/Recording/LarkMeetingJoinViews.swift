@@ -209,8 +209,24 @@ struct LarkMeetingJoinSheet: View {
         }
     }
 
+    /// Manual-card heading and body. When no valid callback address is available to copy, the wording must not
+    /// point at an address shown below; the owner finishes the setup in Feishu and retries.
+    private func manualGrantCopy(for grant: LarkManualCalendarGrant) -> (title: String, detail: String) {
+        guard LarkMeetingJoinRules.manualGrantGuidance(redirectURI: grant.redirectURI) == .callbackAddress else {
+            return (
+                String(localized: "Finish Feishu calendar setup in Feishu app settings [Lark Calendar Grant]"),
+                String(localized: "Persona can't add the return address automatically. Complete the remaining steps in Feishu, then retry. [Lark Calendar Grant]")
+            )
+        }
+        return (
+            String(localized: "Add this callback address in Feishu first [Lark Calendar Grant]"),
+            String(localized: "Persona can't add the return address automatically. Add the address below under Redirect URLs in Feishu app settings, then continue. [Lark Calendar Grant]")
+        )
+    }
+
     @ViewBuilder private func grantRow(pending: Bool, link: URL?, asking: Bool, opened: Bool,
                                        manual: LarkManualCalendarGrant? = nil) -> some View {
+        let manualCopy = manual.map { manualGrantCopy(for: $0) }
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             HStack(alignment: .top, spacing: Theme.Space.m) {
                 Group {
@@ -224,16 +240,14 @@ struct LarkMeetingJoinSheet: View {
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                    Text(manual != nil
-                         ? String(localized: "Add this callback address in Feishu first [Lark Calendar Grant]")
-                         : (pending
+                    Text(manualCopy?.title
+                         ?? (pending
                             ? String(localized: "Waiting for Feishu authorization…")
                             : String(localized: "See your Feishu meetings")))
                         .font(Theme.Font.bodyStrong)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(manual != nil
-                         ? String(localized: "Persona can't add the return address automatically. Add the address below under Redirect URLs in Feishu app settings, then continue. [Lark Calendar Grant]")
-                         : (pending
+                    Text(manualCopy?.detail
+                         ?? (pending
                             ? String(localized: "Allow calendar access in Feishu. Your meetings will appear here automatically.")
                             : String(localized: "Allow Persona to read your Feishu calendar so you can pick an upcoming meeting.")))
                         .font(Theme.Font.caption)

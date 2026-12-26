@@ -808,6 +808,304 @@ import PersonaWire
         #expect(model.grantError == nil)
     }
 
+    // MARK: Manual grant survival through quiet refreshes and link recovery
+
+    @Test func quietUpcomingRefreshPreservesManualGrantWithCallbackAndLink() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/meetings/lark/upcoming", json: try fixtureString("upcoming_needs_grant"))
+        registerManualGrant(hub: hub)
+        let model = makeModel(hub: hub)
+        await model.loadUpcoming()
+        await model.requestCalendarGrant()
+        guard case .manualGrant(let before) = model.calendarState else {
+            Issue.record("Expected manualGrant, got \(model.calendarState)")
+            return
+        }
+
+        // Returning from Feishu app settings triggers a quiet refresh; the hub still reports the grant unfinished.
+        await model.loadUpcoming(quiet: true)
+
+        guard case .manualGrant(let grant) = model.calendarState else {
+            Issue.record("Quiet refresh must preserve the manual grant, got \(model.calendarState)")
+            return
+        }
+        #expect(grant.message == before.message)
+        #expect(grant.redirectURI == before.redirectURI)
+        #expect(grant.consoleURL == before.consoleURL)
+        #expect(grant.authorizeURL == before.authorizeURL)
+        #expect(model.grantError == nil)
+    }
+
+    @Test func quietUpcomingRefreshSwitchesManualGrantToReady() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/meetings/lark/upcoming", json: try fixtureString("upcoming_needs_grant"))
+        registerManualGrant(hub: hub)
+        let model = makeModel(hub: hub)
+        await model.loadUpcoming()
+        await model.requestCalendarGrant()
+
+        hub.on("GET", "/api/v1/meetings/lark/upcoming", json: try fixtureString("upcoming"))
+        await model.loadUpcoming(quiet: true)
+
+        guard case .ready = model.calendarState else {
+            Issue.record("Completed grant must switch the manual card to ready, got \(model.calendarState)")
+            return
+        }
+    }
+
+    @Test func quietUpcomingRefreshSwitchesManualGrantToPendingLink() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/meetings/lark/upcoming", json: try fixtureString("upcoming_needs_grant"))
+        registerManualGrant(hub: hub)
+        let model = makeModel(hub: hub)
+        await model.loadUpcoming()
+        await model.requestCalendarGrant()
+
+        let pendingJSON = #"{"calendar":"needs_grant","events":[],"grant_pending":true,"grant_link":"https://accounts.example.com/oauth/v1/device/verify?user_code=ABCD-EFGH"}"#
+        hub.on("GET", "/api/v1/meetings/lark/upcoming", json: pendingJSON)
+        await model.loadUpcoming(quiet: true)
+
+        guard case .needsGrant(true, let link?, false, false) = model.calendarState else {
+            Issue.record("A pending grant link must replace the manual card, got \(model.calendarState)")
+            return
+        }
+        #expect(link.absoluteString == "https://accounts.example.com/oauth/v1/device/verify?user_code=ABCD-EFGH")
+    }
+
+    @Test func nonQuietUpcomingRefreshReplacesManualGrant() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/meetings/lark/upcoming", json: try fixtureString("upcoming_needs_grant"))
+        registerManualGrant(hub: hub)
+        let model = makeModel(hub: hub)
+        await model.loadUpcoming()
+        await model.requestCalendarGrant()
+
+        await model.loadUpcoming(quiet: false)
+
+        guard case .needsGrant(false, nil, false, false) = model.calendarState else {
+            Issue.record("An explicit refresh must replace the manual card, got \(model.calendarState)")
+            return
+        }
+    }
+
+    @Test func manualGrantDeclineDropsConsumedAuthorizeURLButKeepsGuidanceAndReissuesLink() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/meetings/lark/upcoming", json: try fixtureString("upcoming_needs_grant"))
+        var grantCalls = 0
+        hub.on("POST", Self.calendarGrantPath) { _ in
+            grantCalls += 1
+            if grantCalls == 1 {
+                let data = manualGrantData([
+                    "error": "Add the callback address in the app settings first.",
+                    "code": "lark_calendar_grant_unavailable",
+                    "manual": true,
+                    "redirect_uri": "\(Self.hubOrigin)/lark-oauth",
+                    "console_url": "https://console.example.com/app",
+                    "authorize_url": "https://accounts.example.com/open-apis/authen/v1/authorize?state=one-time-state"
+                ])
+                throw APIError(status: 503, message: "Add the callback address in the app settings first.",
+                               fields: ["code": "lark_calendar_grant_unavailable"], rawBody: data)
+            }
+            return grantLinkJSON(browserAuthorizeLink())
+        }
+        let model = makeModel(hub: hub, browserSession: { _, _ in
+            larkCallback("error=access_denied&state=one-time-state")
+        })
+        await model.loadUpcoming()
+        await model.requestCalendarGrant()
+        await model.continueManualGrant()
+
+        #expect(model.grantError != nil)
+        guard case .manualGrant(let grant) = model.calendarState else {
+            Issue.record("Declined authorization must keep the manual card, got \(model.calendarState)")
+            return
+        }
+        #expect(grant.authorizeURL == nil, "The consumed authorize URL must be cleared so a new link can be requested")
+        #expect(grant.redirectURI == "\(Self.hubOrigin)/lark-oauth")
+        #expect(grant.consoleURL?.absoluteString == "https://console.example.com/app")
+        #expect(grant.message == "Add the callback address in the app settings first.")
+
+        // The card now offers a fresh link; continuing re-requests instead of opening the dead URL.
+        await model.continueManualGrant()
+        #expect(grantCalls == 2)
+        guard case .needsGrant(true, let link?, false, false) = model.calendarState else {
+            Issue.record("A fresh grant link should be pending after retry, got \(model.calendarState)")
+            return
+        }
+        #expect(link.absoluteString == browserAuthorizeLink())
+    }
+
+    @Test func manualGrantExchangeFailureDropsAuthorizeURL() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/meetings/lark/upcoming", json: try fixtureString("upcoming_needs_grant"))
+        registerManualGrant(hub: hub)
+        hub.on("POST", Self.syncOAuthPath) { _ in
+            throw APIError(status: 500, message: "The authorization state was rejected.",
+                           fields: ["code": "lark_oauth_state_invalid"], rawBody: Data())
+        }
+        let model = makeModel(hub: hub, browserSession: { _, _ in
+            larkCallback("code=cd&state=st")
+        })
+        await model.loadUpcoming()
+        await model.requestCalendarGrant()
+        await model.continueManualGrant()
+
+        #expect(model.grantError != nil)
+        guard case .manualGrant(let grant) = model.calendarState else {
+            Issue.record("Failed exchange must keep the manual card, got \(model.calendarState)")
+            return
+        }
+        #expect(grant.authorizeURL == nil, "A rejected exchange consumes the one-time state; the link must not be reused")
+        #expect(grant.redirectURI == "\(Self.hubOrigin)/lark-oauth")
+        #expect(grant.consoleURL != nil)
+    }
+
+    @Test func canceledManualBrowserKeepsUnconsumedAuthorizeURL() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/meetings/lark/upcoming", json: try fixtureString("upcoming_needs_grant"))
+        registerManualGrant(hub: hub)
+        let model = makeModel(hub: hub, browserSession: { _, _ in
+            throw ASWebAuthenticationSessionError(.canceledLogin)
+        })
+        await model.loadUpcoming()
+        await model.requestCalendarGrant()
+        await model.continueManualGrant()
+
+        #expect(model.grantError == nil)
+        guard case .manualGrant(let grant) = model.calendarState else {
+            Issue.record("Cancellation must keep the manual card, got \(model.calendarState)")
+            return
+        }
+        #expect(grant.authorizeURL?.query == "state=one-time-state",
+                "Closing the browser sends no callback, so the unconsumed state stays usable")
+    }
+
+    @Test func expiredManualAuthorizeLinkIsDroppedOnQuietRefreshAndReissued() async throws {
+        let clock = FakeClock()
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/meetings/lark/upcoming", json: try fixtureString("upcoming_needs_grant"))
+        var grantCalls = 0
+        hub.on("POST", Self.calendarGrantPath) { _ in
+            grantCalls += 1
+            if grantCalls == 1 {
+                let data = manualGrantData([
+                    "error": "Add the callback address in the app settings first.",
+                    "code": "lark_calendar_grant_unavailable",
+                    "manual": true,
+                    "redirect_uri": "\(Self.hubOrigin)/lark-oauth",
+                    "console_url": "https://console.example.com/app",
+                    "authorize_url": "https://accounts.example.com/open-apis/authen/v1/authorize?state=expiring"
+                ])
+                throw APIError(status: 503, message: "Add the callback address in the app settings first.",
+                               fields: ["code": "lark_calendar_grant_unavailable"], rawBody: data)
+            }
+            return grantLinkJSON(browserAuthorizeLink())
+        }
+        var browserOpened = false
+        let model = makeModel(hub: hub, clock: clock, browserSession: { _, _ in
+            browserOpened = true
+            return larkCallback("code=cd&state=st")
+        })
+        await model.loadUpcoming()
+        await model.requestCalendarGrant()
+
+        // The hub's one-time authorize state outlives its 10-minute window.
+        clock.now = clock.now.addingTimeInterval(LarkMeetingJoinRules.grantPollWindow + 1)
+        await model.loadUpcoming(quiet: true)
+
+        guard case .manualGrant(let grant) = model.calendarState else {
+            Issue.record("Quiet refresh must keep the manual card, got \(model.calendarState)")
+            return
+        }
+        #expect(grant.authorizeURL == nil, "An expired link must be dropped while the callback guidance stays")
+        #expect(grant.redirectURI == "\(Self.hubOrigin)/lark-oauth")
+
+        await model.continueManualGrant()
+        #expect(browserOpened == false, "Must not open the expired link")
+        #expect(grantCalls == 2)
+        guard case .needsGrant(true, let link?, false, false) = model.calendarState else {
+            Issue.record("A fresh link should be issued after expiry, got \(model.calendarState)")
+            return
+        }
+        #expect(link.absoluteString == browserAuthorizeLink())
+    }
+
+    @Test func expiredManualAuthorizeLinkOnContinueRequestsFreshLink() async throws {
+        let clock = FakeClock()
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/meetings/lark/upcoming", json: try fixtureString("upcoming_needs_grant"))
+        var grantCalls = 0
+        hub.on("POST", Self.calendarGrantPath) { _ in
+            grantCalls += 1
+            if grantCalls == 1 {
+                let data = manualGrantData([
+                    "error": "Add the callback address first.",
+                    "code": "lark_calendar_grant_unavailable",
+                    "manual": true,
+                    "redirect_uri": "\(Self.hubOrigin)/lark-oauth",
+                    "authorize_url": "https://accounts.example.com/open-apis/authen/v1/authorize?state=expiring"
+                ])
+                throw APIError(status: 503, message: "Add the callback address first.",
+                               fields: ["code": "lark_calendar_grant_unavailable"], rawBody: data)
+            }
+            return grantLinkJSON(browserAuthorizeLink())
+        }
+        var browserOpened = false
+        let model = makeModel(hub: hub, clock: clock, browserSession: { _, _ in
+            browserOpened = true
+            return larkCallback("code=cd&state=st")
+        })
+        await model.loadUpcoming()
+        await model.requestCalendarGrant()
+
+        clock.now = clock.now.addingTimeInterval(LarkMeetingJoinRules.grantPollWindow + 1)
+        await model.continueManualGrant()
+
+        #expect(browserOpened == false)
+        #expect(grantCalls == 2)
+        guard case .needsGrant(true, let link?, false, false) = model.calendarState else {
+            Issue.record("Expired link must be replaced with a fresh request, got \(model.calendarState)")
+            return
+        }
+        #expect(link.absoluteString == browserAuthorizeLink())
+    }
+
+    @Test func manualGrantGuidanceDependsOnAValidCallbackAddress() {
+        #expect(LarkMeetingJoinRules.manualGrantGuidance(
+            redirectURI: "https://fake.invalid/lark-oauth") == .callbackAddress)
+        #expect(LarkMeetingJoinRules.manualGrantGuidance(redirectURI: nil) == .generic)
+        #expect(LarkMeetingJoinRules.manualGrantGuidance(redirectURI: "   ") == .generic)
+        #expect(LarkMeetingJoinRules.manualGrantGuidance(
+            redirectURI: "javascript:alert(1)") == .generic)
+    }
+
+    @Test func messageOnlyManualGrantEntersStateWithoutCallbackAddress() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/meetings/lark/upcoming", json: try fixtureString("upcoming_needs_grant"))
+        hub.on("POST", Self.calendarGrantPath) { _ in
+            let data = manualGrantData([
+                "error": "Set it in the console.",
+                "code": "lark_calendar_grant_unavailable",
+                "manual": true
+            ])
+            throw APIError(status: 503, message: "Set it in the console.",
+                           fields: ["code": "lark_calendar_grant_unavailable"], rawBody: data)
+        }
+        let model = makeModel(hub: hub)
+        await model.loadUpcoming()
+        await model.requestCalendarGrant()
+
+        guard case .manualGrant(let grant) = model.calendarState else {
+            Issue.record("A message-only manual refusal must still show guidance, got \(model.calendarState)")
+            return
+        }
+        #expect(grant.redirectURI == nil)
+        #expect(grant.consoleURL == nil)
+        #expect(grant.authorizeURL == nil)
+        #expect(grant.message == "Set it in the console.")
+        #expect(LarkMeetingJoinRules.manualGrantGuidance(redirectURI: grant.redirectURI) == .generic)
+    }
+
     // MARK: State mapping from retryable and action (never reason)
 
     @Test func failureAffordancesComeStrictlyFromRetryableAndAction() async throws {
