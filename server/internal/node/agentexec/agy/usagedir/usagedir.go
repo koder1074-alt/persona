@@ -19,8 +19,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // A quota read (`agy usage --json`) starts agy's whole backend, and on the data directory of an account's
@@ -73,11 +71,6 @@ var Tokens = []string{legacyToken, unifiedToken}
 // dirFlags are agy's flags that choose a data directory: an agy process started with one of them does not use the
 // HOME of its environment.
 var dirFlags = []string{"--gemini_dir", "--gemini-dir", "--app_data_dir", "--app-data-dir", "--cli_dir_name"}
-
-var (
-	configDirRe = lazyre.New(`(?:^|[\x00\s])ANTIGRAVITY_CLI_CONFIG_DIR=([^\x00\s]+)`)
-	homeRe      = lazyre.New(`(?:^|[\x00\s])HOME=([^\x00\s]+)`)
-)
 
 // Seams for tests.
 var (
@@ -315,14 +308,101 @@ func GeminiOfProc(args, env []byte) string {
 			}
 		}
 	}
-	if len(env) == 0 || configDirRe.Match(env) {
+	if len(env) == 0 {
 		return ""
 	}
-	m := homeRe.FindSubmatch(env)
-	if m == nil || !filepath.IsAbs(string(m[1])) {
+	cfgDir, home := envConfigAndHome(env)
+	if cfgDir != "" || home == "" || !filepath.IsAbs(home) {
 		return ""
 	}
-	return filepath.Join(filepath.Clean(string(m[1])), ".gemini")
+	return filepath.Join(filepath.Clean(home), ".gemini")
+}
+
+func envConfigAndHome(env []byte) (cfgDir, home string) {
+	if bytes.IndexByte(env, 0) >= 0 {
+		for _, entry := range bytes.Split(env, []byte{0}) {
+			k, v, ok := bytes.Cut(entry, []byte{'='})
+			if !ok {
+				continue
+			}
+			val := string(v)
+			if strings.TrimSpace(val) == "" {
+				continue
+			}
+			switch string(k) {
+			case "ANTIGRAVITY_CLI_CONFIG_DIR":
+				if cfgDir == "" {
+					cfgDir = val
+				}
+			case "HOME":
+				if home == "" {
+					home = val
+				}
+			}
+		}
+		return cfgDir, home
+	}
+	s := string(env)
+	cfgDir = psEnvValue(s, "ANTIGRAVITY_CLI_CONFIG_DIR")
+	if cfgDir != "" {
+		return cfgDir, ""
+	}
+	return "", psEnvValue(s, "HOME")
+}
+
+func psEnvValue(s, key string) string {
+	prefix := key + "="
+	for off := 0; off < len(s); {
+		rel := strings.Index(s[off:], prefix)
+		if rel < 0 {
+			return ""
+		}
+		idx := off + rel
+		if idx > 0 {
+			prev := s[idx-1]
+			if prev != ' ' && prev != '\n' && prev != '\r' && prev != '\t' {
+				off = idx + len(prefix)
+				continue
+			}
+		}
+		valStart := idx + len(prefix)
+		end := valStart
+		for end < len(s) {
+			if s[end] == '\n' || s[end] == '\r' {
+				break
+			}
+			if s[end] == ' ' && startsEnvAssign(s[end+1:]) {
+				break
+			}
+			end++
+		}
+		val := strings.TrimRight(s[valStart:end], " \t")
+		if strings.TrimSpace(val) != "" {
+			return val
+		}
+		off = end
+	}
+	return ""
+}
+
+func startsEnvAssign(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if c == '=' {
+			return true
+		}
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return false
 }
 
 // Read runs read on the usage-only directory for source under root (read's gemini is that directory), or on the

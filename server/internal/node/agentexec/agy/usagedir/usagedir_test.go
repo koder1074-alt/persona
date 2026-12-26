@@ -271,6 +271,7 @@ func TestTokenDue(t *testing.T) {
 
 func TestGeminiOfProc(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "work")
+	spacedHome := filepath.Join(t.TempDir(), "Jane Doe", "agy work")
 	env := func(kv ...string) []byte { return []byte(strings.Join(kv, "\x00")) }
 	for _, c := range []struct {
 		name      string
@@ -278,12 +279,18 @@ func TestGeminiOfProc(t *testing.T) {
 		want      string
 	}{
 		{"HOME", nil, env("PATH=/bin", "HOME="+home), filepath.Join(home, ".gemini")},
+		{"HOME with spaces", nil, env("PATH=/bin", "HOME="+spacedHome), filepath.Join(spacedHome, ".gemini")},
+		{"embedded HOME in other var", nil, env("CMD=env HOME=/tmp/wrong agy", "HOME="+home), filepath.Join(home, ".gemini")},
+		{"embedded config dir in other var", nil, env("NOTE=unset ANTIGRAVITY_CLI_CONFIG_DIR=/old", "HOME="+home), filepath.Join(home, ".gemini")},
+		{"empty config dir variable", nil, env("ANTIGRAVITY_CLI_CONFIG_DIR=", "HOME="+home), filepath.Join(home, ".gemini")},
 		{"no HOME", nil, env("PATH=/bin"), ""},
 		{"relative HOME", nil, env("HOME=work"), ""},
 		{"config dir variable", nil, env("HOME="+home, "ANTIGRAVITY_CLI_CONFIG_DIR=/elsewhere"), ""},
 		{"gemini_dir flag", env("agy", "--gemini_dir", "/elsewhere", "acp"), env("HOME=" + home), ""},
 		{"app-data-dir flag", env("agy", "acp", "--app-data-dir=x"), env("HOME=" + home), ""},
 		{"ps -E listing", nil, []byte("agy acp --log-file /tmp/x/native.log PATH=/bin HOME=" + home), filepath.Join(home, ".gemini")},
+		{"ps -E listing with spaces", nil, []byte("agy acp --log-file /tmp/x/native.log PATH=/bin HOME=" + spacedHome + " TERM=xterm\n"), filepath.Join(spacedHome, ".gemini")},
+		{"ps -E config dir variable", nil, []byte("agy acp ANTIGRAVITY_CLI_CONFIG_DIR=/elsewhere HOME=" + home + "\n"), ""},
 		{"no environment", nil, nil, ""},
 	} {
 		if got := GeminiOfProc(c.args, c.env); got != c.want {
