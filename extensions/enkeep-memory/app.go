@@ -162,6 +162,7 @@ type app struct {
 	warmWG                 sync.WaitGroup        // tracks standalone warmMemoryPoolAsync worker
 	onPublishRefreshHook   func(st *store.State) // optional test observer invoked inside runPublishWorker
 	onPublishWorkerStart   func()                // optional test hook invoked when runPublishWorker starts
+	onCfgPublishSnap       func()                // optional test observer invoked under pubMu before config refresh reads Live.Snapshot
 	onWarmMemoryPoolDone   func()                // optional test hook invoked when warmMemoryPoolForSnapshot returns
 	idleReclaimMu          sync.Mutex            // protects one-shot idle memguard.Reclaim timer & shutdown flag
 	idleReclaimTimer       *time.Timer           // single-shot timer fired once after idleReclaimDelay of inactivity
@@ -1450,11 +1451,8 @@ func (a *app) UpdateConfig(raw json.RawMessage) error {
 		a.invalidateMemoryCaches("config")
 	}
 	publishRefresh := false
-	if refreshCfgChanged && a.c != nil && a.c.Live != nil && a.c.OnPublish != nil {
-		if snap := a.c.Live.Snapshot(); snap != nil && snap.State != nil {
-			a.onPublish(snap.State)
-			publishRefresh = true
-		}
+	if refreshCfgChanged {
+		publishRefresh = a.scheduleConfigPublishRefresh()
 	}
 	if modelRouteChanged {
 		log.Printf("enkeep-memory: model route updated (mode=%s, primary=%d, fallback=%d)",

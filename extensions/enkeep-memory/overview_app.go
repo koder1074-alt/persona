@@ -119,7 +119,61 @@ func (a *app) onPublish(st *store.State) {
 		a.pubMu.Unlock()
 		return
 	}
-	if a.pubNextStartup {
+	launch := a.enqueuePublishLocked(st, true)
+	a.pubMu.Unlock()
+	if launch {
+		go a.runPublishWorker()
+	}
+}
+
+// scheduleConfigPublishRefresh queues the newest published state for an overview/portrait
+// refresh after a refresh-relevant config change. Live.Snapshot is read while holding pubMu:
+// Publish swaps Live.mu before calling onPublish, so a concurrent publish is either observed
+// here or queues its newer callback after this critical section. An older snapshot can never
+// overwrite a newer pubLatest through this path. Lock order is pubMu -> Live.mu; Live.Snapshot
+// only takes and releases Live.mu and never calls back into pubMu.
+func (a *app) scheduleConfigPublishRefresh() bool {
+	if a == nil || a.c == nil || a.c.Live == nil || a.c.OnPublish == nil {
+		return false
+	}
+	a.cancelIdleReclaim()
+	a.pubMu.Lock()
+	if a.pubClosed {
+		a.pubNextStartup = false
+		a.pubStartupState = nil
+		a.pubMu.Unlock()
+		return false
+	}
+	if hook := a.onCfgPublishSnap; hook != nil {
+		hook()
+	}
+	snap := a.c.Live.Snapshot()
+	if snap == nil || snap.State == nil {
+		a.pubMu.Unlock()
+		return false
+	}
+	launch := a.enqueuePublishLocked(snap.State, false)
+	a.pubMu.Unlock()
+	if launch {
+		go a.runPublishWorker()
+	}
+	return true
+}
+
+// enqueuePublishLocked performs the common coalescing, debounce and singleflight
+// worker-launch tail for onPublish and config-triggered refreshes. pubMu must be
+// held. The returned bool tells the caller to launch runPublishWorker after unlocking.
+func (a *app) enqueuePublishLocked(st *store.State, fromPublish bool) bool {
+	// A late callback from an older publish must not roll the pending state back
+	// after a newer Publish already swapped Live. Reading Live under pubMu pins the
+	// queue to at least the newest published snapshot; if Publish swaps after this
+	// read, its onPublish callback is the next owner of pubMu and queues the newer state.
+	if a.c != nil && a.c.Live != nil {
+		if snap := a.c.Live.Snapshot(); snap != nil && snap.State != nil {
+			st = snap.State
+		}
+	}
+	if fromPublish && a.pubNextStartup {
 		a.pubNextStartup = false
 		a.pubStartupState = st
 		a.pubStartupCfgGen = a.pubCfgGen
@@ -130,8 +184,7 @@ func (a *app) onPublish(st *store.State) {
 	a.pubDirty = true
 	a.pubGenQueued++
 	if a.isDraining() {
-		a.pubMu.Unlock()
-		return
+		return false
 	}
 	if !a.pubRunning && a.pubTimer == nil {
 		delay := a.pubDebounce
@@ -144,12 +197,10 @@ func (a *app) onPublish(st *store.State) {
 			a.pubRunning = true
 			a.pubWG.Add(1)
 			a.drain.activePub.Add(1)
-			a.pubMu.Unlock()
-			go a.runPublishWorker()
-			return
+			return true
 		}
 	}
-	a.pubMu.Unlock()
+	return false
 }
 
 func (a *app) notifyPubWaitersLocked() {
