@@ -28,6 +28,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"os"
 	"path"
 	"path/filepath"
@@ -846,11 +847,14 @@ func rcCheckInputSchemaField(ext rcExt, item map[string]any, field string) []rcF
 	}
 	locator := fmt.Sprintf("contributes.mcp_tools %q.%s", id, field)
 	var findings []rcFinding
-	if !rcSchemaTypeIncludes(schema["type"], "object") {
+	// The hub decodes root type as a raw JSON string and requires exactly "object"
+	// (server/internal/extension/mcp_tools.go checkMCPTool); an array such as
+	// ["object", "null"] is refused even though JSON Schema otherwise allows type arrays.
+	if rootType, isString := schema["type"].(string); !isString || rootType != "object" {
 		findings = append(findings, rcFinding{
 			Rule:   "rc_input_schema_root_type",
 			Path:   ext.relManifest,
-			Detail: locator + " must declare type object",
+			Detail: locator + " must declare type object as the string \"object\"",
 		})
 	}
 	findings = append(findings, rcCheckSchemaNode(ext.relManifest, locator, "$", schema)...)
@@ -896,46 +900,52 @@ func rcCheckSchemaNode(manifestRel, locator, jsonPath string, node map[string]an
 		}
 	}
 
-	// Integer bounds use a three-state int64 decode so an out-of-range literal is reported instead of silently
-	// skipped by an overflowing int conversion.
-	if rcSchemaTypeIncludes(node["type"], "integer") {
-		var minimum, maximum int64
+	// Numeric constraints are decoded with exact rationals so fractional and scientific literals
+	// (0.5, 1e3) are accepted. A present but non-numeric value is invalid; an absent key is ignored.
+	if rcSchemaTypeIncludes(node["type"], "integer") || rcSchemaTypeIncludes(node["type"], "number") {
+		var minimum, maximum *big.Rat
 		haveMin, haveMax := false, false
-		for _, keyword := range []string{"minimum", "exclusiveMinimum"} {
-			if bound, present := rcInt64Bound(node[keyword]); present {
-				if !bound.ok {
-					findings = append(findings, rcFinding{
-						Rule:   "rc_input_schema_bound_invalid",
-						Path:   manifestRel,
-						Detail: fmt.Sprintf("%s%s %s is not a representable int64 bound", locator, jsonPath, keyword),
-					})
-					continue
-				}
-				if keyword == "minimum" {
-					minimum, haveMin = bound.value, true
-				}
+		for _, keyword := range []string{"minimum", "exclusiveMinimum", "maximum", "exclusiveMaximum"} {
+			bound := rcNumericKeyword(node, keyword)
+			if !bound.present {
+				continue
+			}
+			if !bound.valid {
+				findings = append(findings, rcFinding{
+					Rule:   "rc_input_schema_bound_invalid",
+					Path:   manifestRel,
+					Detail: fmt.Sprintf("%s%s %s must be a JSON number", locator, jsonPath, keyword),
+				})
+				continue
+			}
+			switch keyword {
+			case "minimum":
+				minimum, haveMin = bound.rat, true
+			case "maximum":
+				maximum, haveMax = bound.rat, true
 			}
 		}
-		for _, keyword := range []string{"maximum", "exclusiveMaximum"} {
-			if bound, present := rcInt64Bound(node[keyword]); present {
-				if !bound.ok {
-					findings = append(findings, rcFinding{
-						Rule:   "rc_input_schema_bound_invalid",
-						Path:   manifestRel,
-						Detail: fmt.Sprintf("%s%s %s is not a representable int64 bound", locator, jsonPath, keyword),
-					})
-					continue
-				}
-				if keyword == "maximum" {
-					maximum, haveMax = bound.value, true
-				}
-			}
-		}
-		if haveMin && haveMax && minimum > maximum {
+		if haveMin && haveMax && minimum.Cmp(maximum) > 0 {
 			findings = append(findings, rcFinding{
 				Rule:   "rc_input_schema_bounds_order",
 				Path:   manifestRel,
-				Detail: fmt.Sprintf("%s%s minimum %d exceeds maximum %d", locator, jsonPath, minimum, maximum),
+				Detail: fmt.Sprintf("%s%s minimum %s exceeds maximum %s", locator, jsonPath, minimum.RatString(), maximum.RatString()),
+			})
+		}
+	}
+
+	// Length and item-count keywords are non-negative integers. A scientific literal such as 1e3 is
+	// integral and valid (1000); fractions, negatives, overflow and non-numeric values are invalid.
+	for _, keyword := range []string{"minLength", "maxLength", "minItems", "maxItems"} {
+		bound := rcNumericKeyword(node, keyword)
+		if !bound.present {
+			continue
+		}
+		if detail, ok := rcNonNegativeInteger(bound); !ok {
+			findings = append(findings, rcFinding{
+				Rule:   "rc_input_schema_bound_invalid",
+				Path:   manifestRel,
+				Detail: fmt.Sprintf("%s%s %s %s", locator, jsonPath, keyword, detail),
 			})
 		}
 	}
@@ -976,29 +986,71 @@ func rcSchemaTypeIncludes(raw any, want string) bool {
 	return false
 }
 
-type rcIntBound struct {
-	value int64
-	ok    bool
+// rcNumericValue is the tri-state decode of a numeric schema keyword. A zero value means the keyword is
+// absent; present distinguishes an explicit value (including null or a non-number) from absence; valid says
+// whether the present value parsed as a JSON number.
+type rcNumericValue struct {
+	rat     *big.Rat
+	present bool
+	valid   bool
 }
 
-// rcInt64Bound decodes a numeric schema bound as int64. present is false when the keyword is absent; ok is false when
-// the literal is present but is not an integer representable in int64 (including overflow).
-func rcInt64Bound(raw any) (rcIntBound, bool) {
-	number, ok := raw.(json.Number)
+// rcNumericKeyword reads keyword from node and decodes it as an exact rational. An absent key yields
+// present=false; a present non-number (string, object, null) yields present=true, valid=false.
+func rcNumericKeyword(node map[string]any, keyword string) rcNumericValue {
+	raw, exists := node[keyword]
+	if !exists {
+		return rcNumericValue{}
+	}
+	rat, ok := rcRat(raw)
 	if !ok {
-		return rcIntBound{}, false
+		return rcNumericValue{present: true, valid: false}
 	}
-	literal := number.String()
-	if strings.ContainsAny(literal, ".eE") {
-		// Fractional/exponential bounds are valid JSON Schema numbers but are not integer bounds; leave them for the
-		// caller's number handling rather than overflowing int64.
-		return rcIntBound{}, true
+	return rcNumericValue{rat: rat, present: true, valid: true}
+}
+
+// rcRat parses a JSON number (json.Number under UseNumber, or a decoded float/int) as an exact rational. It
+// mirrors the package's ccRat so decimals and exponent notation are handled without float drift or overflow.
+func rcRat(value any) (*big.Rat, bool) {
+	switch n := value.(type) {
+	case json.Number:
+		if rat, ok := new(big.Rat).SetString(string(n)); ok {
+			return rat, true
+		}
+		if f, err := strconv.ParseFloat(string(n), 64); err == nil {
+			if rat := new(big.Rat).SetFloat64(f); rat != nil {
+				return rat, true
+			}
+		}
+	case float64:
+		if rat := new(big.Rat).SetFloat64(n); rat != nil {
+			return rat, true
+		}
+	case int:
+		return big.NewRat(int64(n), 1), true
+	case int64:
+		return big.NewRat(n, 1), true
 	}
-	value, err := strconv.ParseInt(literal, 10, 64)
-	if err != nil {
-		return rcIntBound{ok: false}, true
+	return nil, false
+}
+
+// rcNonNegativeInteger validates a length/item-count keyword: it must be a non-negative integer that fits
+// int64. It returns a human-readable reason when invalid.
+func rcNonNegativeInteger(bound rcNumericValue) (string, bool) {
+	if !bound.valid || bound.rat == nil {
+		return "must be a non-negative integer", false
 	}
-	return rcIntBound{value: value, ok: true}, true
+	if !bound.rat.IsInt() {
+		return "must be an integer; a fractional value is not allowed", false
+	}
+	number := bound.rat.Num()
+	if number.Sign() < 0 {
+		return "must not be negative", false
+	}
+	if !number.IsInt64() {
+		return "is outside the supported integer range", false
+	}
+	return "", true
 }
 
 func rcCanonicalJSON(value any) string {
@@ -1675,7 +1727,7 @@ func TestRcInputSchemaViolations(t *testing.T) {
 					"properties": map[string]any{
 						"n": map[string]any{
 							"type":    "integer",
-							"minimum": json.RawMessage("99999999999999999999999"),
+							"minimum": "10", // a present non-number must be reported, not silently ignored
 							"maximum": 1,
 						},
 						"mode": map[string]any{"type": "string", "enum": []any{"x", "x"}},
@@ -1725,6 +1777,119 @@ func TestRcInputSchemaBoundOrder(t *testing.T) {
 	})
 	findings := rcCheckContributes(tr.load(), nil)
 	rcAssertRule(t, findings, "rc_input_schema_bounds_order")
+}
+
+// rcSchemaTree writes one extension whose mcp_tools input_schema is schema and returns the findings.
+func rcSchemaTree(t *testing.T, schema map[string]any) []rcFinding {
+	t.Helper()
+	tr := rcNewTree(t)
+	tr.manifest("alpha", map[string]any{
+		"manifest_version": 1, "id": "alpha", "name": "Alpha", "version": "1.0.0",
+		"contributes": map[string]any{
+			"mcp_tools": []any{map[string]any{
+				"id":           "alpha_do",
+				"input_schema": schema,
+			}},
+		},
+	})
+	return rcCheckContributes(tr.load(), nil)
+}
+
+func TestRcInputSchemaNumericBoundsAcceptDecimalsAndExponents(t *testing.T) {
+	findings := rcSchemaTree(t, map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"ratio": map[string]any{"type": "number", "minimum": json.RawMessage("0.5"), "maximum": json.RawMessage("1e3")},
+			"count": map[string]any{"type": "integer", "minimum": json.RawMessage("1.0"), "maximum": json.RawMessage("2.5e1")},
+		},
+	})
+	rcAssertNoFindings(t, findings)
+}
+
+func TestRcInputSchemaNumericBoundMissingAndInvalidAreDistinct(t *testing.T) {
+	// Absent keyword is ignored.
+	absent := rcSchemaTree(t, map[string]any{
+		"type":       "object",
+		"properties": map[string]any{"n": map[string]any{"type": "integer"}},
+	})
+	rcAssertNoFindings(t, absent)
+
+	// A present non-number is invalid, and null is a present invalid value rather than absence.
+	for _, raw := range []any{"10", nil} {
+		findings := rcSchemaTree(t, map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"n": map[string]any{"type": "integer", "minimum": raw},
+			},
+		})
+		rcAssertRule(t, findings, "rc_input_schema_bound_invalid")
+	}
+}
+
+func TestRcInputSchemaNumericBoundsOrderUsesRationalValues(t *testing.T) {
+	findings := rcSchemaTree(t, map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"n": map[string]any{"type": "number", "minimum": json.RawMessage("1.5"), "maximum": json.RawMessage("1.25")},
+		},
+	})
+	rcAssertRule(t, findings, "rc_input_schema_bounds_order")
+}
+
+func TestRcLengthItemBoundsAcceptIntegralCountLiterals(t *testing.T) {
+	findings := rcSchemaTree(t, map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"text": map[string]any{
+				"type":      "string",
+				"minLength": 1,
+				"maxLength": json.RawMessage("1e3"), // exponent notation of the integer 1000
+			},
+			"items": map[string]any{
+				"type":     "array",
+				"minItems": 0,
+				"maxItems": 12,
+			},
+		},
+	})
+	rcAssertNoFindings(t, findings)
+}
+
+func TestRcLengthItemBoundsRejectFractionsNegativesOverflowAndStrings(t *testing.T) {
+	cases := []struct {
+		name    string
+		keyword string
+		value   any
+	}{
+		{"fraction length", "maxLength", json.RawMessage("0.5")},
+		{"fraction items", "minItems", json.RawMessage("1.5")},
+		{"negative length", "minLength", -1},
+		{"negative items", "maxItems", -2},
+		{"overflow length", "maxLength", json.RawMessage("99999999999999999999999")},
+		{"string items", "minItems", "3"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			findings := rcSchemaTree(t, map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"field": map[string]any{"type": "string", tc.keyword: tc.value},
+				},
+			})
+			rcAssertRule(t, findings, "rc_input_schema_bound_invalid")
+		})
+	}
+}
+
+func TestRcInputSchemaRootTypeRejectsArrayOrMissing(t *testing.T) {
+	for _, schema := range []map[string]any{
+		{"type": []any{"object", "null"}},
+		{"type": "string"},
+		{},
+	} {
+		findings := rcSchemaTree(t, schema)
+		rcAssertRule(t, findings, "rc_input_schema_root_type")
+	}
 }
 
 // ---------------------------------------------------------------------------
