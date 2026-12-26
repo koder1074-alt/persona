@@ -1255,7 +1255,7 @@ func TestAllNonFrozenConstructorsFailFast(t *testing.T) {
 			Tool:             func(context.Context, assistantwire.ToolCall) proto.ToolResult { return proto.ToolResult{} },
 			ModuleRuntime:    func() *modruntime.Runtime { return nil },
 			Models:           func() *models.Component { return nil },
-			Schedule:         func() *schedule.Component { return nil },
+			WakeSchedule:     func() {},
 			ActiveSupervisor: func(context.Context, string) (supervisionstore.Record, bool) { return supervisionstore.Record{}, false },
 			SupervisionRoleOf: func(context.Context, string) supervisionrole.Role {
 				var zero supervisionrole.Role
@@ -1350,7 +1350,7 @@ func TestAllNonFrozenConstructorsFailFast(t *testing.T) {
 			{"Tool", func(p *LogicalHistoryPorts) { p.Tool = nil }},
 			{"ModuleRuntime", func(p *LogicalHistoryPorts) { p.ModuleRuntime = nil }},
 			{"Models", func(p *LogicalHistoryPorts) { p.Models = nil }},
-			{"Schedule", func(p *LogicalHistoryPorts) { p.Schedule = nil }},
+			{"WakeSchedule", func(p *LogicalHistoryPorts) { p.WakeSchedule = nil }},
 			{"ActiveSupervisor", func(p *LogicalHistoryPorts) { p.ActiveSupervisor = nil }},
 			{"SupervisionRoleOf", func(p *LogicalHistoryPorts) { p.SupervisionRoleOf = nil }},
 			{"SupervisionRuntimeRefusal", func(p *LogicalHistoryPorts) { p.SupervisionRuntimeRefusal = nil }},

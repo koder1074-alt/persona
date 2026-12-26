@@ -599,7 +599,7 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 		Tool:                      s.tool,
 		ModuleRuntime:             func() *modruntime.Runtime { return &s.moduleRuntime },
 		Models:                    s.models,
-		Schedule:                  s.schedule,
+		WakeSchedule:              func() { s.schedule().WakeSchedule() },
 		ActiveSupervisor:          s.activeSupervisor,
 		SupervisionRoleOf:         s.supervisionRoleOf,
 		SupervisionRuntimeRefusal: s.supervisionRuntimeRefusal,
