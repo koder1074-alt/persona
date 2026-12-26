@@ -75,6 +75,7 @@ type fileCloseGuardAlloc struct {
 	closed      bool // direct/deferred close observed on every joined path
 	transferred bool // returned or passed to an ownership-taking function
 	escaped     bool // currently held in a host slot/global on the current path
+	orphaned    bool // overwritten/unreachable on some surviving branch path
 	reported    bool
 }
 
@@ -97,32 +98,68 @@ type fileCloseGuardFlow struct {
 	findings     []FileCloseGuardFinding
 	reported     map[token.Pos]bool
 	namedResults map[string]bool
+	paramNames   map[string]bool
 	scopes       []fileCloseGuardScope
 	slots        map[string][]token.Pos
 	allocs       map[token.Pos]*fileCloseGuardAlloc
-	// fileErr maps a producer allocation to the name of its paired error
-	// result (for example "err" in f, err := os.Open(...)).
-	fileErr map[token.Pos]string
+	// fileErr maps a paired error variable name to the latest producer
+	// allocation bound to it (for example "err" -> f in f, err := os.Open).
+	// Reusing one err name for several opens keeps only the newest allocation,
+	// so an error guard mutes just the handle from the failed open.
+	fileErr map[string]token.Pos
 	// suppressed is branch-local: an allocation whose open error is known
 	// non-nil on this path is nil there and must not be reported.
 	suppressed map[token.Pos]bool
 	// outerIDs are allocations owned by an enclosing function flow when this
 	// flow analyzes a function literal; the child never reports them itself.
-	outerIDs  map[token.Pos]bool
-	types     map[string]string // local name -> declared/base type name
-	nextSynth int
+	outerIDs map[token.Pos]bool
+	// captureDepth is the scope depth at which a function literal's body starts;
+	// resolve() records bindings owned below it as real outer captures.
+	captureDepth int
+	captured     map[token.Pos]bool
+	capturedName map[string]bool
+	// hostNames are local names that alias an escaping host (parameter, global,
+	// or another host alias). Slots rooted at these names escape; slots rooted
+	// at ordinary local variables do not. hostDepth records the scope depth at
+	// which each alias was declared so an inner shadow cannot reuse the mark.
+	hostNames map[string]bool
+	hostDepth map[string]int
+	// paramDepth records the scope depth of parameter/named-result bindings.
+	paramDepth map[string]int
+	// closureCaptures maps a function literal position to the outer handles it
+	// actually references.
+	closureCaptures map[token.Pos][]token.Pos
+	// closureVars maps a local variable bound to a function literal to the
+	// outer handles that literal captures, so returning/calling the variable
+	// can propagate ownership.
+	closureVars map[string][]token.Pos
+	types       map[string]string // local name -> declared/base type name
+	nextSynth   int
+}
+
+// fileCloseGuardOwnerSig records which parameter positions an owner function
+// closes and which receiver paths it closes. variadic is the variadic parameter
+// index (-1 when none). receiver is true for a direct recv.Close() call;
+// recvFields holds dotted receiver field paths closed through
+// recv.field.Close() (for example "f" or "inner.f").
+type fileCloseGuardOwnerSig struct {
+	closed     map[int]bool
+	variadic   int
+	receiver   bool
+	recvFields map[string]bool
 }
 
 // fileCloseGuardIndex is the package-wide ownership index built from every
 // non-test Go file under extensions/. It lets a call to a same-package or
-// imported function that takes and closes an *os.File count as ownership
-// transfer. It is intentionally conservative: only functions that visibly
-// close a file-like parameter are registered.
+// imported function that takes and closes a file parameter count as ownership
+// transfer, matching only the arguments the function actually closes. It is
+// intentionally conservative: only functions that visibly Close a file
+// parameter are registered.
 type fileCloseGuardIndex struct {
 	// owners keyed by import path, then function name.
-	owners map[string]map[string]bool
+	owners map[string]map[string]fileCloseGuardOwnerSig
 	// methods keyed by import path, receiver type name, method name.
-	methods map[string]map[string]map[string]bool
+	methods map[string]map[string]map[string]fileCloseGuardOwnerSig
 	// globals keyed by import path, then package-level variable name.
 	globals map[string]map[string]bool
 }
@@ -340,8 +377,8 @@ func fileCloseGuardImportPaths(file *ast.File) map[string]string {
 
 func fileCloseGuardNewIndex() *fileCloseGuardIndex {
 	return &fileCloseGuardIndex{
-		owners:  map[string]map[string]bool{},
-		methods: map[string]map[string]map[string]bool{},
+		owners:  map[string]map[string]fileCloseGuardOwnerSig{},
+		methods: map[string]map[string]map[string]fileCloseGuardOwnerSig{},
 		globals: map[string]map[string]bool{},
 	}
 }
@@ -512,62 +549,333 @@ func fileCloseGuardIndexFunc(idx *fileCloseGuardIndex, fn *ast.FuncDecl, importP
 	if fn.Body == nil || fn.Type == nil || fn.Type.Params == nil {
 		return
 	}
-	fileParams := map[string]bool{}
+	// Flatten parameters in declaration order so indices match call arguments.
+	paramIndex := map[string]int{}
+	paramFile := map[string]bool{}
+	variadic := -1
+	pos := 0
 	for _, field := range fn.Type.Params.List {
 		fileLike := fileCloseGuardIsFileType(field.Type, osAliases, ioAliases)
-		if !fileLike {
-			continue
+		_, isVariadic := field.Type.(*ast.Ellipsis)
+		if isVariadic {
+			variadic = pos
 		}
 		for _, name := range field.Names {
 			if name.Name != "_" && name.Name != "" {
-				fileParams[name.Name] = true
+				paramIndex[name.Name] = pos
+				if fileLike {
+					paramFile[name.Name] = true
+				}
 			}
+			pos++
 		}
 	}
-	if len(fileParams) == 0 || !fileCloseGuardBodyClosesParams(fn.Body, fileParams) {
+	recvName := ""
+	if fn.Recv != nil && len(fn.Recv.List) > 0 && len(fn.Recv.List[0].Names) > 0 {
+		recvName = fn.Recv.List[0].Names[0].Name
+	}
+	closedIndices, recvDirect, recvFields := fileCloseGuardUnconditionalCloses(fn.Body, paramFile, paramIndex, recvName)
+	if len(closedIndices) == 0 && !recvDirect && len(recvFields) == 0 {
 		return
+	}
+	sig := fileCloseGuardOwnerSig{
+		closed:     closedIndices,
+		variadic:   variadic,
+		receiver:   recvDirect,
+		recvFields: recvFields,
 	}
 	if fn.Recv != nil && len(fn.Recv.List) > 0 {
 		recvType := fileCloseGuardTypeName(fn.Recv.List[0].Type)
 		if recvType != "" {
 			if idx.methods[importPath] == nil {
-				idx.methods[importPath] = map[string]map[string]bool{}
+				idx.methods[importPath] = map[string]map[string]fileCloseGuardOwnerSig{}
 			}
 			if idx.methods[importPath][recvType] == nil {
-				idx.methods[importPath][recvType] = map[string]bool{}
+				idx.methods[importPath][recvType] = map[string]fileCloseGuardOwnerSig{}
 			}
-			idx.methods[importPath][recvType][fn.Name.Name] = true
+			idx.methods[importPath][recvType][fn.Name.Name] = sig
 		}
+		return
 	}
 	if idx.owners[importPath] == nil {
-		idx.owners[importPath] = map[string]bool{}
+		idx.owners[importPath] = map[string]fileCloseGuardOwnerSig{}
 	}
-	idx.owners[importPath][fn.Name.Name] = true
+	idx.owners[importPath][fn.Name.Name] = sig
 }
 
-// fileCloseGuardBodyClosesParams reports whether the body calls Close on any
-// of the named file parameters (directly or inside a closure).
-func fileCloseGuardBodyClosesParams(body *ast.BlockStmt, params map[string]bool) bool {
-	found := false
-	ast.Inspect(body, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "Close" {
-			if ident, ok := sel.X.(*ast.Ident); ok && params[ident.Name] {
-				found = true
+// fileCloseGuardOwnerCloseCtx carries the parameter/alias resolution used by
+// unconditional owner detection.
+type fileCloseGuardOwnerCloseCtx struct {
+	paramIndex map[string]int
+	fileParams map[string]bool
+	recvName   string
+	alias      map[string]string // local alias -> parameter name
+	rangeAlias map[string]string // range variable -> source name
+	closed     map[int]bool
+	recvDirect bool
+	recvFields map[string]bool
+}
+
+// fileCloseGuardUnconditionalCloses returns the file parameter positions and
+// receiver paths that are closed on every normal path. A close guarded by an
+// if/switch/select branch is not proof of ownership; only top-level
+// statements, top-level defers and direct range-loop closes count.
+func fileCloseGuardUnconditionalCloses(body *ast.BlockStmt, fileParams map[string]bool, paramIndex map[string]int, recvName string) (map[int]bool, bool, map[string]bool) {
+	ctx := &fileCloseGuardOwnerCloseCtx{
+		paramIndex: paramIndex,
+		fileParams: fileParams,
+		recvName:   recvName,
+		alias:      map[string]string{},
+		rangeAlias: map[string]string{},
+		closed:     map[int]bool{},
+		recvFields: map[string]bool{},
+	}
+	if body == nil {
+		return ctx.closed, false, ctx.recvFields
+	}
+	// Top-level aliases only; an alias declared inside a branch is not
+	// unconditional ownership.
+	for _, stmt := range body.List {
+		switch s := stmt.(type) {
+		case *ast.AssignStmt:
+			if len(s.Lhs) == 1 && len(s.Rhs) == 1 {
+				lhs, okL := s.Lhs[0].(*ast.Ident)
+				rhs, okR := fileCloseGuardUnparen(s.Rhs[0]).(*ast.Ident)
+				if okL && okR {
+					if _, isParam := paramIndex[rhs.Name]; isParam {
+						ctx.alias[lhs.Name] = rhs.Name
+					}
+				}
+			}
+		case *ast.DeclStmt:
+			if gen, ok := s.Decl.(*ast.GenDecl); ok && gen.Tok == token.VAR {
+				for _, spec := range gen.Specs {
+					vs, ok := spec.(*ast.ValueSpec)
+					if !ok || len(vs.Names) != 1 || len(vs.Values) != 1 {
+						continue
+					}
+					rhs, okR := fileCloseGuardUnparen(vs.Values[0]).(*ast.Ident)
+					if okR {
+						if _, isParam := paramIndex[rhs.Name]; isParam {
+							ctx.alias[vs.Names[0].Name] = rhs.Name
+						}
+					}
+				}
 			}
 		}
+	}
+
+	// Pre-scan every straight-line top-level close target in a throwaway
+	// context so a nil guard can be exempted only when it guards the very file
+	// parameter that is closed. The authoritative ctx is rebuilt by the ordered
+	// pass below and never inherits the pre-scan's results.
+	preCtx := &fileCloseGuardOwnerCloseCtx{
+		paramIndex: paramIndex, fileParams: fileParams, recvName: recvName,
+		alias: ctx.alias, rangeAlias: map[string]string{},
+		closed: map[int]bool{}, recvFields: map[string]bool{},
+	}
+	for _, stmt := range body.List {
+		fileCloseGuardScanOwnerStmt(stmt, preCtx)
+	}
+
+	earlyExit := false
+	for _, stmt := range body.List {
+		if !earlyExit {
+			fileCloseGuardScanOwnerStmt(stmt, ctx)
+		}
+		if fileCloseGuardOwnerStmtCanExit(stmt, paramIndex, fileParams, preCtx.closed) {
+			earlyExit = true
+		}
+	}
+	return ctx.closed, ctx.recvDirect, ctx.recvFields
+}
+
+// fileCloseGuardScanOwnerStmt inspects one straight-line statement for an
+// unconditional Close call.
+func fileCloseGuardScanOwnerStmt(stmt ast.Stmt, ctx *fileCloseGuardOwnerCloseCtx) {
+	switch s := stmt.(type) {
+	case *ast.ExprStmt:
+		if call, ok := s.X.(*ast.CallExpr); ok {
+			fileCloseGuardClassifyOwnerClose(call, ctx)
+		}
+	case *ast.AssignStmt:
+		for _, rhs := range s.Rhs {
+			if call, ok := fileCloseGuardUnparen(rhs).(*ast.CallExpr); ok {
+				fileCloseGuardClassifyOwnerClose(call, ctx)
+			}
+		}
+	case *ast.DeferStmt:
+		if lit, ok := fileCloseGuardUnparen(s.Call.Fun).(*ast.FuncLit); ok && lit.Body != nil {
+			// Only the deferred closure's direct statements count; a branch
+			// inside it is conditional.
+			for _, inner := range lit.Body.List {
+				fileCloseGuardScanOwnerStmt(inner, ctx)
+			}
+		} else {
+			fileCloseGuardClassifyOwnerClose(s.Call, ctx)
+		}
+	case *ast.RangeStmt:
+		fileCloseGuardScanRangeClose(s, ctx)
+		// A plain for-loop body may execute zero times, so its closes are not
+		// unconditional and must not be accepted here.
+	}
+}
+
+// fileCloseGuardScanRangeClose handles `for _, f := range fs { f.Close() }`
+// where fs is a file parameter (or its top-level alias).
+func fileCloseGuardScanRangeClose(stmt *ast.RangeStmt, ctx *fileCloseGuardOwnerCloseCtx) {
+	source, ok := fileCloseGuardUnparen(stmt.X).(*ast.Ident)
+	if !ok {
+		return
+	}
+	sourceName := source.Name
+	if _, isParam := ctx.paramIndex[sourceName]; !isParam {
+		if aliased, ok := ctx.alias[sourceName]; ok {
+			sourceName = aliased
+		} else {
+			return
+		}
+	}
+	value, ok := stmt.Value.(*ast.Ident)
+	if !ok || value.Name == "_" {
+		return
+	}
+	ctx.rangeAlias[value.Name] = sourceName
+	if stmt.Body != nil {
+		for _, inner := range stmt.Body.List {
+			fileCloseGuardScanOwnerStmt(inner, ctx)
+		}
+	}
+	delete(ctx.rangeAlias, value.Name)
+}
+
+func fileCloseGuardClassifyOwnerClose(call *ast.CallExpr, ctx *fileCloseGuardOwnerCloseCtx) {
+	sel, ok := fileCloseGuardUnparen(call.Fun).(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Close" {
+		return
+	}
+	switch recv := fileCloseGuardUnparen(sel.X).(type) {
+	case *ast.Ident:
+		if name := fileCloseGuardResolveOwnerName(recv.Name, ctx); name != "" {
+			if i, ok := ctx.paramIndex[name]; ok && ctx.fileParams[name] {
+				ctx.closed[i] = true
+				return
+			}
+		}
+		if ctx.recvName != "" && recv.Name == ctx.recvName {
+			ctx.recvDirect = true
+		}
+	case *ast.SelectorExpr:
+		if root, path, rooted := fileCloseGuardReceiverChain(recv, ctx.recvName); rooted && root == ctx.recvName {
+			ctx.recvFields[path] = true
+		}
+	}
+}
+
+// fileCloseGuardResolveOwnerName resolves an alias/range variable to the
+// underlying file parameter name.
+func fileCloseGuardResolveOwnerName(name string, ctx *fileCloseGuardOwnerCloseCtx) string {
+	if _, isParam := ctx.paramIndex[name]; isParam {
+		return name
+	}
+	if aliased, ok := ctx.alias[name]; ok {
+		return aliased
+	}
+	if ranged, ok := ctx.rangeAlias[name]; ok {
+		return ranged
+	}
+	return ""
+}
+
+// fileCloseGuardReceiverChain returns the root identifier and dotted field
+// path of a selector chain rooted at recvName.
+func fileCloseGuardReceiverChain(expr *ast.SelectorExpr, recvName string) (root, path string, rooted bool) {
+	path = expr.Sel.Name
+	cur := expr.X
+	for {
+		switch e := fileCloseGuardUnparen(cur).(type) {
+		case *ast.Ident:
+			if e.Name == recvName {
+				return e.Name, path, true
+			}
+			return "", "", false
+		case *ast.SelectorExpr:
+			path = e.Sel.Name + "." + path
+			cur = e.X
+		default:
+			return "", "", false
+		}
+	}
+}
+
+// fileCloseGuardOwnerStmtCanExit mirrors rescloseguard: a return, a non-nil
+// guard if, or a switch/select means later closes are not unconditional. The
+// sole exception is `if <fileParam> == nil { return }` guarding the very file
+// parameter that is subsequently closed; a guard on err or on another
+// parameter is not an exception.
+func fileCloseGuardOwnerStmtCanExit(stmt ast.Stmt, paramIndex map[string]int, fileParams map[string]bool, closed map[int]bool) bool {
+	switch s := stmt.(type) {
+	case *ast.ReturnStmt:
 		return true
-	})
-	return found
+	case *ast.IfStmt:
+		return !fileCloseGuardOwnerIsNilParamGuard(s, paramIndex, fileParams, closed)
+	case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
+		return true
+	}
+	return false
+}
+
+func fileCloseGuardOwnerIsNilParamGuard(stmt *ast.IfStmt, paramIndex map[string]int, fileParams map[string]bool, closed map[int]bool) bool {
+	if stmt.Init != nil || stmt.Else != nil || stmt.Body == nil || len(stmt.Body.List) != 1 {
+		return false
+	}
+	ret, ok := stmt.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 0 {
+		return false
+	}
+	bin, ok := fileCloseGuardUnparen(stmt.Cond).(*ast.BinaryExpr)
+	if !ok || bin.Op != token.EQL {
+		return false
+	}
+	x, xOK := fileCloseGuardUnparen(bin.X).(*ast.Ident)
+	y, yOK := fileCloseGuardUnparen(bin.Y).(*ast.Ident)
+	if !xOK || !yOK || (x.Name != "nil" && y.Name != "nil") {
+		return false
+	}
+	name := x.Name
+	if name == "nil" {
+		name = y.Name
+	}
+	if !fileParams[name] {
+		return false
+	}
+	// The guard must protect the exact parameter that is closed, and it must
+	// be the only closed file parameter: `if a == nil { return }; a.Close();
+	// b.Close()` is not unconditional ownership of both parameters.
+	if len(closed) != 1 {
+		return false
+	}
+	idx, isParam := paramIndex[name]
+	return isParam && closed[idx]
+}
+
+// takesArg reports whether owner signature closes argument position i. The
+// variadic tail is covered only when the variadic parameter itself is
+// proven closed (for example a range over the slice); closing an earlier
+// fixed parameter must not authorize arbitrary variadic arguments.
+func (sig fileCloseGuardOwnerSig) takesArg(i int) bool {
+	if sig.closed[i] {
+		return true
+	}
+	return sig.variadic >= 0 && sig.closed[sig.variadic] && i >= sig.variadic
 }
 
 // fileCloseGuardIsFileType reports whether a parameter/result type is a
 // tracked file or closer type.
 func fileCloseGuardIsFileType(expr ast.Expr, osAliases, ioAliases map[string]bool) bool {
 	switch t := expr.(type) {
+	case *ast.Ellipsis:
+		return fileCloseGuardIsFileType(t.Elt, osAliases, ioAliases)
 	case *ast.StarExpr:
 		return fileCloseGuardIsFileType(t.X, osAliases, ioAliases)
 	case *ast.SelectorExpr:
@@ -612,21 +920,28 @@ func fileCloseGuardTypeName(expr ast.Expr) string {
 
 func fileCloseGuardNewFlow(fset *token.FileSet, relPath string, idx *fileCloseGuardIndex, osAliases map[string]bool, dotOS bool, ioAliases map[string]bool, importAliases map[string]string) *fileCloseGuardFlow {
 	return &fileCloseGuardFlow{
-		fset:          fset,
-		relPath:       relPath,
-		idx:           idx,
-		osAliases:     osAliases,
-		dotOS:         dotOS,
-		ioAliases:     ioAliases,
-		importAliases: importAliases,
-		scopes:        []fileCloseGuardScope{fileCloseGuardScope{}},
-		slots:         map[string][]token.Pos{},
-		allocs:        map[token.Pos]*fileCloseGuardAlloc{},
-		types:         map[string]string{},
-		namedResults:  map[string]bool{},
-		reported:      map[token.Pos]bool{},
-		fileErr:       map[token.Pos]string{},
-		suppressed:    map[token.Pos]bool{},
+		fset:            fset,
+		relPath:         relPath,
+		idx:             idx,
+		osAliases:       osAliases,
+		dotOS:           dotOS,
+		ioAliases:       ioAliases,
+		importAliases:   importAliases,
+		scopes:          []fileCloseGuardScope{fileCloseGuardScope{}},
+		slots:           map[string][]token.Pos{},
+		allocs:          map[token.Pos]*fileCloseGuardAlloc{},
+		types:           map[string]string{},
+		namedResults:    map[string]bool{},
+		paramNames:      map[string]bool{},
+		reported:        map[token.Pos]bool{},
+		fileErr:         map[string]token.Pos{},
+		suppressed:      map[token.Pos]bool{},
+		captureDepth:    -1,
+		hostNames:       map[string]bool{},
+		hostDepth:       map[string]int{},
+		paramDepth:      map[string]int{},
+		closureCaptures: map[token.Pos][]token.Pos{},
+		closureVars:     map[string][]token.Pos{},
 	}
 }
 
@@ -652,6 +967,18 @@ func (fl *fileCloseGuardFlow) popScope() {
 func (fl *fileCloseGuardFlow) resolve(name string) ([]token.Pos, int, bool) {
 	for i := len(fl.scopes) - 1; i >= 0; i-- {
 		if ids, ok := fl.scopes[i][name]; ok {
+			if fl.captureDepth >= 0 && i < fl.captureDepth {
+				if fl.captured == nil {
+					fl.captured = map[token.Pos]bool{}
+				}
+				if fl.capturedName == nil {
+					fl.capturedName = map[string]bool{}
+				}
+				for _, id := range ids {
+					fl.captured[id] = true
+				}
+				fl.capturedName[name] = true
+			}
 			return append([]token.Pos(nil), ids...), i, true
 		}
 	}
@@ -683,9 +1010,18 @@ func (fl *fileCloseGuardFlow) registerFileParam(name string, typ ast.Expr, named
 	}
 	if namedResult {
 		fl.namedResults[name] = true
+	} else {
+		// Receiver and parameters are externally owned hosts: storing a handle
+		// into their fields/slices/maps is a real escape.
+		fl.paramNames[name] = true
 	}
 	if !fileCloseGuardIsFileType(typ, fl.osAliases, fl.ioAliases) {
 		fl.types[name] = fileCloseGuardTypeName(typ)
+		// Bind non-file parameters/results too: assignments and returns must
+		// resolve them instead of mistaking them for package globals. Empty ids
+		// are fine; the name only needs to exist in the scope chain.
+		fl.define(name, nil)
+		fl.paramDepth[name] = len(fl.scopes) - 1
 		return
 	}
 	id := token.Pos(-fl.nextSynth - 1)
@@ -693,6 +1029,7 @@ func (fl *fileCloseGuardFlow) registerFileParam(name string, typ ast.Expr, named
 	fl.allocs[id] = &fileCloseGuardAlloc{id: id, external: true, producer: "parameter"}
 	fl.define(name, []token.Pos{id})
 	fl.types[name] = fileCloseGuardTypeName(typ)
+	fl.paramDepth[name] = len(fl.scopes) - 1
 }
 
 // ---- cloning and branch merging -------------------------------------------
@@ -752,19 +1089,90 @@ func fileCloseGuardUnionIDs(a, b []token.Pos) []token.Pos {
 
 // fileCloseGuardBranchState captures one mutually exclusive branch exit.
 type fileCloseGuardBranchState struct {
-	scopes     []fileCloseGuardScope
-	allocs     map[token.Pos]*fileCloseGuardAlloc
-	slots      map[string][]token.Pos
-	suppressed map[token.Pos]bool
+	scopes      []fileCloseGuardScope
+	allocs      map[token.Pos]*fileCloseGuardAlloc
+	slots       map[string][]token.Pos
+	suppressed  map[token.Pos]bool
+	fileErr     map[string]token.Pos
+	hostNames   map[string]bool
+	hostDepth   map[string]int
+	closureVars map[string][]token.Pos
 }
 
 func (fl *fileCloseGuardFlow) branchState() fileCloseGuardBranchState {
 	return fileCloseGuardBranchState{
-		scopes:     fl.cloneScopes(),
-		allocs:     fl.cloneAllocs(),
-		slots:      fl.cloneSlots(),
-		suppressed: fl.cloneSuppressed(),
+		scopes:      fl.cloneScopes(),
+		allocs:      fl.cloneAllocs(),
+		slots:       fl.cloneSlots(),
+		suppressed:  fl.cloneSuppressed(),
+		fileErr:     fileCloseGuardCloneErrMap(fl.fileErr),
+		hostNames:   fileCloseGuardCloneStringBoolMap(fl.hostNames),
+		hostDepth:   fileCloseGuardCloneIntMap(fl.hostDepth),
+		closureVars: fileCloseGuardCloneIDMap(fl.closureVars),
 	}
+}
+
+func fileCloseGuardCloneIDMap(in map[string][]token.Pos) map[string][]token.Pos {
+	out := make(map[string][]token.Pos, len(in))
+	for k, v := range in {
+		out[k] = append([]token.Pos(nil), v...)
+	}
+	return out
+}
+
+func fileCloseGuardCloneIntMap(in map[string]int) map[string]int {
+	out := make(map[string]int, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func fileCloseGuardCloneErrMap(in map[string]token.Pos) map[string]token.Pos {
+	out := make(map[string]token.Pos, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+// fileCloseGuardBlockTerminates reports whether a block ends in a statement
+// that never returns to its caller (currently return / panic-style exits).
+func fileCloseGuardBlockTerminates(block *ast.BlockStmt) bool {
+	if block == nil || len(block.List) == 0 {
+		return false
+	}
+	return fileCloseGuardStmtTerminates(block.List[len(block.List)-1])
+}
+
+// fileCloseGuardStmtTerminates reports whether a statement terminates its
+// function path. An if statement terminates only when both arms do.
+func fileCloseGuardStmtTerminates(stmt ast.Stmt) bool {
+	switch s := stmt.(type) {
+	case *ast.ReturnStmt:
+		return true
+	case *ast.BlockStmt:
+		return fileCloseGuardBlockTerminates(s)
+	case *ast.IfStmt:
+		if s.Else == nil {
+			return false
+		}
+		return fileCloseGuardBlockTerminates(s.Body) && fileCloseGuardStmtTerminates(s.Else)
+	case *ast.ExprStmt:
+		call, ok := s.X.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		switch f := fileCloseGuardUnparen(call.Fun).(type) {
+		case *ast.Ident:
+			return f.Name == "panic"
+		case *ast.SelectorExpr:
+			if f.Sel.Name == "Fatal" || f.Sel.Name == "Fatalf" || f.Sel.Name == "Exit" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (fl *fileCloseGuardFlow) cloneSuppressed() map[token.Pos]bool {
@@ -782,7 +1190,7 @@ func (fl *fileCloseGuardFlow) cloneSuppressed() map[token.Pos]bool {
 // branch-local declarations are dropped by restoring the pre scope chain.
 // Findings are emitted live while walking each branch and deduplicated by
 // allocation id through fl.reported.
-func (fl *fileCloseGuardFlow) mergeBranch(preScopes []fileCloseGuardScope, preAllocs map[token.Pos]*fileCloseGuardAlloc, preSlots map[string][]token.Pos, baseSuppressed map[token.Pos]bool, exits ...fileCloseGuardBranchState) {
+func (fl *fileCloseGuardFlow) mergeBranch(preScopes []fileCloseGuardScope, preAllocs map[token.Pos]*fileCloseGuardAlloc, preSlots map[string][]token.Pos, baseSuppressed map[token.Pos]bool, preFileErr map[string]token.Pos, preHostNames map[string]bool, preHostDepth map[string]int, preClosureVars map[string][]token.Pos, exits ...fileCloseGuardBranchState) {
 	// Collect every allocation seen in the pre-state or any branch exit.
 	idSet := map[token.Pos]bool{}
 	for id := range preAllocs {
@@ -792,6 +1200,15 @@ func (fl *fileCloseGuardFlow) mergeBranch(preScopes []fileCloseGuardScope, preAl
 		for id := range ex.allocs {
 			idSet[id] = true
 		}
+	}
+	// Every exit here is a live fallthrough path: callers filter out branches
+	// that terminate with return/panic. A handle is disposed on a path when it
+	// is closed, transferred out, stored in an escaping host, or is nil because
+	// the paired open error is non-nil. Combine the per-path dispositions with
+	// AND so a close on one arm cannot bleach a leak on another.
+	if len(exits) == 0 {
+		// All arms terminate; the code after the conditional is unreachable.
+		fl.allocs = fl.cloneAllocsOf(preAllocs)
 	}
 	for id := range idSet {
 		base, inPre := preAllocs[id]
@@ -806,7 +1223,7 @@ func (fl *fileCloseGuardFlow) mergeBranch(preScopes []fileCloseGuardScope, preAl
 				}
 			}
 		}
-		closed, transferred, escaped := true, true, true
+		disposedAll := true
 		foundExit := false
 		for _, ex := range exits {
 			a, ok := ex.allocs[id]
@@ -814,21 +1231,41 @@ func (fl *fileCloseGuardFlow) mergeBranch(preScopes []fileCloseGuardScope, preAl
 				continue
 			}
 			foundExit = true
-			// On a path where the open error is non-nil the handle is nil;
-			// treat that path as closed for the worst-path join. An outer
-			// suppression applies to every path through this conditional.
-			closed = closed && (a.closed || ex.suppressed[id] || baseSuppressed[id])
-			transferred = transferred && a.transferred
-			escaped = escaped && a.escaped
+			disposed := a.closed || a.transferred || a.escaped ||
+				ex.suppressed[id] || baseSuppressed[id]
+			disposedAll = disposedAll && disposed
 		}
 		if !foundExit && inPre {
-			closed = base.closed || baseSuppressed[id]
-			transferred = base.transferred
-			escaped = base.escaped
+			disposedAll = base.closed || base.transferred || base.escaped || baseSuppressed[id]
 		}
-		merged.closed = closed
-		merged.transferred = transferred
-		merged.escaped = escaped
+		// Path-level orphaning: if a pre-existing handle is overwritten on some
+		// surviving arm and is no longer reachable through any name or slot on
+		// that arm, it leaked there. A later join-wide close of the merged alias
+		// must not bleach that path.
+		orphaned := merged.orphaned
+		if inPre {
+			for _, ex := range exits {
+				a, ok := ex.allocs[id]
+				if !ok {
+					continue
+				}
+				disposed := a.closed || a.transferred || a.escaped ||
+					ex.suppressed[id] || baseSuppressed[id]
+				if disposed {
+					continue
+				}
+				if !fileCloseGuardAllocReachable(id, ex) {
+					orphaned = true
+				}
+			}
+		}
+		// Collapse the three disposition flags into one joined "safe" bit. The
+		// individual categories are irrelevant after the path join; what matters
+		// is whether every surviving path disposed the handle.
+		merged.closed = disposedAll
+		merged.transferred = false
+		merged.escaped = false
+		merged.orphaned = orphaned
 		fl.allocs[id] = &merged
 	}
 
@@ -855,6 +1292,81 @@ func (fl *fileCloseGuardFlow) mergeBranch(preScopes []fileCloseGuardScope, preAl
 	// Error-guard suppression is branch-local; restore the set active before
 	// this conditional so an outer guard's suppression survives nested ones.
 	fl.suppressed = fileCloseGuardCloneBoolMap(baseSuppressed)
+	// Restore the error mapping to the pre-conditional state, then apply arm
+	// mappings in order so a conditional reassignment is reflected afterwards.
+	mergedErr := fileCloseGuardCloneErrMap(preFileErr)
+	for _, ex := range exits {
+		for name, id := range ex.fileErr {
+			mergedErr[name] = id
+		}
+	}
+	fl.fileErr = mergedErr
+
+	// Host aliases and closure variables survive the join only when present
+	// with the same meaning on every surviving exit (intersection), so a
+	// reassignment inside one arm cannot bleach another arm's local state.
+	if len(exits) == 0 {
+		fl.hostNames = fileCloseGuardCloneStringBoolMap(preHostNames)
+		fl.hostDepth = fileCloseGuardCloneIntMap(preHostDepth)
+		fl.closureVars = fileCloseGuardCloneIDMap(preClosureVars)
+		return
+	}
+	// Host aliases and closure variables survive the join only when present
+	// with the same meaning on every surviving exit (intersection). The
+	// intersection starts from exits[0], not the pre-conditional state: a
+	// variable first bound on every arm (for example `var cb func(); if c {
+	// cb = close1 } else { cb = close2 }`) must still survive the join.
+	base := exits[0]
+	mergedHosts := map[string]bool{}
+	mergedHostDepth := map[string]int{}
+	for name, depth := range base.hostDepth {
+		if !base.hostNames[name] {
+			continue
+		}
+		all := true
+		for _, ex := range exits[1:] {
+			if !ex.hostNames[name] || ex.hostDepth[name] != depth {
+				all = false
+				break
+			}
+		}
+		if all {
+			mergedHosts[name] = true
+			mergedHostDepth[name] = depth
+		}
+	}
+	fl.hostNames = mergedHosts
+	fl.hostDepth = mergedHostDepth
+
+	mergedClosures := map[string][]token.Pos{}
+	for name, ids0 := range base.closureVars {
+		common := append([]token.Pos(nil), ids0...)
+		for _, ex := range exits[1:] {
+			ids, ok := ex.closureVars[name]
+			if !ok {
+				common = nil
+				break
+			}
+			common = fileCloseGuardIntersectIDs(common, ids)
+		}
+		mergedClosures[name] = common
+	}
+	fl.closureVars = mergedClosures
+}
+
+// fileCloseGuardIntersectIDs returns the id set present in both slices.
+func fileCloseGuardIntersectIDs(a, b []token.Pos) []token.Pos {
+	seen := map[token.Pos]bool{}
+	for _, id := range b {
+		seen[id] = true
+	}
+	var out []token.Pos
+	for _, id := range a {
+		if seen[id] {
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 func fileCloseGuardCloneBoolMap(in map[token.Pos]bool) map[token.Pos]bool {
@@ -863,6 +1375,36 @@ func fileCloseGuardCloneBoolMap(in map[token.Pos]bool) map[token.Pos]bool {
 		out[id] = v
 	}
 	return out
+}
+
+func fileCloseGuardCloneStringBoolMap(in map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(in))
+	for id, v := range in {
+		out[id] = v
+	}
+	return out
+}
+
+// fileCloseGuardAllocReachable reports whether a handle is still bound to a
+// name or stored in a slot on one branch exit.
+func fileCloseGuardAllocReachable(id token.Pos, ex fileCloseGuardBranchState) bool {
+	for _, scope := range ex.scopes {
+		for _, ids := range scope {
+			for _, bound := range ids {
+				if bound == id {
+					return true
+				}
+			}
+		}
+	}
+	for _, ids := range ex.slots {
+		for _, bound := range ids {
+			if bound == id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ---- file / function entry ------------------------------------------------
@@ -1005,6 +1547,10 @@ func (fl *fileCloseGuardFlow) walkIf(stmt *ast.IfStmt) {
 	preAllocs := fl.cloneAllocs()
 	preSlots := fl.cloneSlots()
 	preSuppressed := fl.cloneSuppressed()
+	preFileErr := fileCloseGuardCloneErrMap(fl.fileErr)
+	preHostNames := fileCloseGuardCloneStringBoolMap(fl.hostNames)
+	preHostDepth := fileCloseGuardCloneIntMap(fl.hostDepth)
+	preClosureVars := fileCloseGuardCloneIDMap(fl.closureVars)
 
 	fl.pushScope()
 	if stmt.Init != nil {
@@ -1017,6 +1563,10 @@ func (fl *fileCloseGuardFlow) walkIf(stmt *ast.IfStmt) {
 	initAllocs := fl.cloneAllocs()
 	initSlots := fl.cloneSlots()
 	initSuppressed := fl.cloneSuppressed()
+	initFileErr := fileCloseGuardCloneErrMap(fl.fileErr)
+	initHostNames := fileCloseGuardCloneStringBoolMap(fl.hostNames)
+	initHostDepth := fileCloseGuardCloneIntMap(fl.hostDepth)
+	initClosureVars := fileCloseGuardCloneIDMap(fl.closureVars)
 	thenErr, elseErr := fileCloseGuardErrorGuardNames(stmt.Cond)
 	// An errors.Is(err, target) call (including under !) is only true when err
 	// is non-nil; apply it on the then branch unless the condition also admits
@@ -1031,6 +1581,10 @@ func (fl *fileCloseGuardFlow) walkIf(stmt *ast.IfStmt) {
 	fl.allocs = fl.cloneAllocsOf(initAllocs)
 	fl.slots = fileCloseGuardCloneSlotsMap(initSlots)
 	fl.suppressed = fileCloseGuardCloneBoolMap(initSuppressed)
+	fl.fileErr = fileCloseGuardCloneErrMap(initFileErr)
+	fl.hostNames = fileCloseGuardCloneStringBoolMap(initHostNames)
+	fl.hostDepth = fileCloseGuardCloneIntMap(initHostDepth)
+	fl.closureVars = fileCloseGuardCloneIDMap(initClosureVars)
 	fl.suppressErrorHandles(thenErr)
 	fl.walkBlock(stmt.Body)
 	thenState := fl.branchState()
@@ -1039,6 +1593,10 @@ func (fl *fileCloseGuardFlow) walkIf(stmt *ast.IfStmt) {
 	fl.allocs = fl.cloneAllocsOf(initAllocs)
 	fl.slots = fileCloseGuardCloneSlotsMap(initSlots)
 	fl.suppressed = fileCloseGuardCloneBoolMap(initSuppressed)
+	fl.fileErr = fileCloseGuardCloneErrMap(initFileErr)
+	fl.hostNames = fileCloseGuardCloneStringBoolMap(initHostNames)
+	fl.hostDepth = fileCloseGuardCloneIntMap(initHostDepth)
+	fl.closureVars = fileCloseGuardCloneIDMap(initClosureVars)
 	if stmt.Else != nil {
 		fl.suppressErrorHandles(elseErr)
 		fl.walkStmt(stmt.Else)
@@ -1047,26 +1605,36 @@ func (fl *fileCloseGuardFlow) walkIf(stmt *ast.IfStmt) {
 
 	fl.popScope()
 
-	exits := []fileCloseGuardBranchState{thenState}
+	// Only arms that can fall through to after the if are exits. A branch that
+	// returns/panics is already disposed on its own path and must not participate
+	// in the post-if AND join.
+	var exits []fileCloseGuardBranchState
+	if !fileCloseGuardBlockTerminates(stmt.Body) {
+		exits = append(exits, thenState)
+	}
 	if stmt.Else != nil {
-		exits = append(exits, elseState)
+		if !fileCloseGuardStmtTerminates(stmt.Else) {
+			exits = append(exits, elseState)
+		}
 	} else {
 		// Implicit fallthrough path. For `err == nil` with no else, the
 		// uncovered path is the error path and is suppressed; otherwise it is
 		// the success path carrying the init state.
 		implicitSuppressed := fileCloseGuardCloneBoolMap(initSuppressed)
-		for name := range elseErr {
-			for id, errName := range fl.fileErr {
-				if errName == name {
-					implicitSuppressed[id] = true
-				}
+		for errName, id := range initFileErr {
+			if elseErr[errName] {
+				implicitSuppressed[id] = true
 			}
 		}
 		exits = append(exits, fileCloseGuardBranchState{
-			scopes: initScopes, allocs: initAllocs, slots: initSlots, suppressed: implicitSuppressed,
+			scopes: initScopes, allocs: initAllocs, slots: initSlots,
+			suppressed: implicitSuppressed, fileErr: initFileErr,
+			hostNames:   fileCloseGuardCloneStringBoolMap(initHostNames),
+			hostDepth:   fileCloseGuardCloneIntMap(initHostDepth),
+			closureVars: fileCloseGuardCloneIDMap(initClosureVars),
 		})
 	}
-	fl.mergeBranch(preScopes, preAllocs, preSlots, preSuppressed, exits...)
+	fl.mergeBranch(preScopes, preAllocs, preSlots, preSuppressed, preFileErr, preHostNames, preHostDepth, preClosureVars, exits...)
 }
 
 // fileCloseGuardErrorGuardNames classifies an if condition into error names
@@ -1155,7 +1723,7 @@ func fileCloseGuardErrorsIsNames(cond ast.Expr) map[string]bool {
 }
 
 func (fl *fileCloseGuardFlow) suppressErrorHandles(names map[string]bool) {
-	for id, errName := range fl.fileErr {
+	for errName, id := range fl.fileErr {
 		if names[errName] {
 			fl.suppressed[id] = true
 		}
@@ -1167,6 +1735,10 @@ func (fl *fileCloseGuardFlow) walkFor(stmt *ast.ForStmt) {
 	preAllocs := fl.cloneAllocs()
 	preSlots := fl.cloneSlots()
 	preSuppressed := fl.cloneSuppressed()
+	preFileErr := fileCloseGuardCloneErrMap(fl.fileErr)
+	preHostNames := fileCloseGuardCloneStringBoolMap(fl.hostNames)
+	preHostDepth := fileCloseGuardCloneIntMap(fl.hostDepth)
+	preClosureVars := fileCloseGuardCloneIDMap(fl.closureVars)
 
 	fl.pushScope()
 	if stmt.Init != nil {
@@ -1178,10 +1750,18 @@ func (fl *fileCloseGuardFlow) walkFor(stmt *ast.ForStmt) {
 	initScopes := fl.cloneScopes()
 	initAllocs := fl.cloneAllocs()
 	initSlots := fl.cloneSlots()
+	initSuppressed := fl.cloneSuppressed()
+	initFileErr := fileCloseGuardCloneErrMap(fl.fileErr)
+	initHostNames := fileCloseGuardCloneStringBoolMap(fl.hostNames)
+	initHostDepth := fileCloseGuardCloneIntMap(fl.hostDepth)
+	initClosureVars := fileCloseGuardCloneIDMap(fl.closureVars)
 
 	fl.scopes = fileCloseGuardCloneScopesIn(initScopes)
 	fl.allocs = fl.cloneAllocsOf(initAllocs)
 	fl.slots = fileCloseGuardCloneSlotsMap(initSlots)
+	fl.hostNames = fileCloseGuardCloneStringBoolMap(initHostNames)
+	fl.hostDepth = fileCloseGuardCloneIntMap(initHostDepth)
+	fl.closureVars = fileCloseGuardCloneIDMap(initClosureVars)
 	if stmt.Body != nil {
 		fl.walkBlock(stmt.Body)
 	}
@@ -1192,8 +1772,14 @@ func (fl *fileCloseGuardFlow) walkFor(stmt *ast.ForStmt) {
 
 	fl.popScope()
 	// The loop may execute zero times, so the init state is also an exit path.
-	implicit := fileCloseGuardBranchState{scopes: initScopes, allocs: initAllocs, slots: initSlots}
-	fl.mergeBranch(preScopes, preAllocs, preSlots, preSuppressed, implicit, bodyState)
+	implicit := fileCloseGuardBranchState{
+		scopes: initScopes, allocs: initAllocs, slots: initSlots,
+		suppressed: initSuppressed, fileErr: initFileErr,
+		hostNames:   fileCloseGuardCloneStringBoolMap(initHostNames),
+		hostDepth:   fileCloseGuardCloneIntMap(initHostDepth),
+		closureVars: fileCloseGuardCloneIDMap(initClosureVars),
+	}
+	fl.mergeBranch(preScopes, preAllocs, preSlots, preSuppressed, preFileErr, preHostNames, preHostDepth, preClosureVars, implicit, bodyState)
 }
 
 func (fl *fileCloseGuardFlow) walkRange(stmt *ast.RangeStmt) {
@@ -1201,24 +1787,34 @@ func (fl *fileCloseGuardFlow) walkRange(stmt *ast.RangeStmt) {
 	preAllocs := fl.cloneAllocs()
 	preSlots := fl.cloneSlots()
 	preSuppressed := fl.cloneSuppressed()
+	preFileErr := fileCloseGuardCloneErrMap(fl.fileErr)
+	preHostNames := fileCloseGuardCloneStringBoolMap(fl.hostNames)
+	preHostDepth := fileCloseGuardCloneIntMap(fl.hostDepth)
+	preClosureVars := fileCloseGuardCloneIDMap(fl.closureVars)
 
 	fl.pushScope()
 	// The range expression is evaluated before Key/Value are declared.
-	if stmt.X != nil {
-		fl.evalExpr(stmt.X)
-	}
-	fl.rangeVar(stmt.Key, stmt.Tok)
-	fl.rangeVar(stmt.Value, stmt.Tok)
+	rangeIDs := fl.evalExpr(stmt.X)
+	// A range value element can be a file handle from a local/global slice or
+	// map; bind it so `for _, f := range files { f.Close() }` is recognized.
+	fl.rangeVar(stmt.Key, stmt.Tok, nil)
+	fl.rangeVar(stmt.Value, stmt.Tok, rangeIDs)
 	if stmt.Body != nil {
 		fl.walkBlock(stmt.Body)
 	}
 	bodyState := fl.branchState()
 	fl.popScope()
-	implicit := fileCloseGuardBranchState{scopes: preScopes, allocs: preAllocs, slots: preSlots}
-	fl.mergeBranch(preScopes, preAllocs, preSlots, preSuppressed, implicit, bodyState)
+	implicit := fileCloseGuardBranchState{
+		scopes: preScopes, allocs: preAllocs, slots: preSlots,
+		suppressed: preSuppressed, fileErr: preFileErr,
+		hostNames:   fileCloseGuardCloneStringBoolMap(preHostNames),
+		hostDepth:   fileCloseGuardCloneIntMap(preHostDepth),
+		closureVars: fileCloseGuardCloneIDMap(preClosureVars),
+	}
+	fl.mergeBranch(preScopes, preAllocs, preSlots, preSuppressed, preFileErr, preHostNames, preHostDepth, preClosureVars, implicit, bodyState)
 }
 
-func (fl *fileCloseGuardFlow) rangeVar(expr ast.Expr, tok token.Token) {
+func (fl *fileCloseGuardFlow) rangeVar(expr ast.Expr, tok token.Token, ids []token.Pos) {
 	ident, ok := expr.(*ast.Ident)
 	if !ok || ident.Name == "_" {
 		return
@@ -1226,10 +1822,10 @@ func (fl *fileCloseGuardFlow) rangeVar(expr ast.Expr, tok token.Token) {
 	if tok == token.ASSIGN {
 		// Assignment to an existing variable clears its derived binding; old
 		// allocation records remain tracked independently.
-		fl.assign(ident.Name, nil)
+		fl.assign(ident.Name, ids)
 		return
 	}
-	fl.define(ident.Name, nil)
+	fl.define(ident.Name, ids)
 }
 
 func (fl *fileCloseGuardFlow) walkSwitch(stmt *ast.SwitchStmt) {
@@ -1237,6 +1833,10 @@ func (fl *fileCloseGuardFlow) walkSwitch(stmt *ast.SwitchStmt) {
 	preAllocs := fl.cloneAllocs()
 	preSlots := fl.cloneSlots()
 	preSuppressed := fl.cloneSuppressed()
+	preFileErr := fileCloseGuardCloneErrMap(fl.fileErr)
+	preHostNames := fileCloseGuardCloneStringBoolMap(fl.hostNames)
+	preHostDepth := fileCloseGuardCloneIntMap(fl.hostDepth)
+	preClosureVars := fileCloseGuardCloneIDMap(fl.closureVars)
 
 	fl.pushScope()
 	if stmt.Init != nil {
@@ -1254,6 +1854,10 @@ func (fl *fileCloseGuardFlow) walkSwitch(stmt *ast.SwitchStmt) {
 		fl.allocs = fl.cloneAllocsOf(common.allocs)
 		fl.slots = fileCloseGuardCloneSlotsMap(common.slots)
 		fl.suppressed = fileCloseGuardCloneBoolMap(common.suppressed)
+		fl.fileErr = fileCloseGuardCloneErrMap(common.fileErr)
+		fl.hostNames = fileCloseGuardCloneStringBoolMap(common.hostNames)
+		fl.hostDepth = fileCloseGuardCloneIntMap(common.hostDepth)
+		fl.closureVars = fileCloseGuardCloneIDMap(common.closureVars)
 		for _, expr := range clause.List {
 			fl.evalExpr(expr)
 		}
@@ -1262,13 +1866,15 @@ func (fl *fileCloseGuardFlow) walkSwitch(stmt *ast.SwitchStmt) {
 			fl.walkStmt(body)
 		}
 		fl.popScope()
-		exits = append(exits, fl.branchState())
+		if !fileCloseGuardStmtListTerminates(clause.Body) {
+			exits = append(exits, fl.branchState())
+		}
 	}
 	if !fileCloseGuardHasDefault(clauses) {
 		exits = append(exits, common)
 	}
 	fl.popScope()
-	fl.mergeBranch(preScopes, preAllocs, preSlots, preSuppressed, exits...)
+	fl.mergeBranch(preScopes, preAllocs, preSlots, preSuppressed, preFileErr, preHostNames, preHostDepth, preClosureVars, exits...)
 }
 
 func (fl *fileCloseGuardFlow) walkTypeSwitch(stmt *ast.TypeSwitchStmt) {
@@ -1276,6 +1882,10 @@ func (fl *fileCloseGuardFlow) walkTypeSwitch(stmt *ast.TypeSwitchStmt) {
 	preAllocs := fl.cloneAllocs()
 	preSlots := fl.cloneSlots()
 	preSuppressed := fl.cloneSuppressed()
+	preFileErr := fileCloseGuardCloneErrMap(fl.fileErr)
+	preHostNames := fileCloseGuardCloneStringBoolMap(fl.hostNames)
+	preHostDepth := fileCloseGuardCloneIntMap(fl.hostDepth)
+	preClosureVars := fileCloseGuardCloneIDMap(fl.closureVars)
 
 	fl.pushScope()
 	if stmt.Init != nil {
@@ -1300,6 +1910,10 @@ func (fl *fileCloseGuardFlow) walkTypeSwitch(stmt *ast.TypeSwitchStmt) {
 		fl.allocs = fl.cloneAllocsOf(common.allocs)
 		fl.slots = fileCloseGuardCloneSlotsMap(common.slots)
 		fl.suppressed = fileCloseGuardCloneBoolMap(common.suppressed)
+		fl.fileErr = fileCloseGuardCloneErrMap(common.fileErr)
+		fl.hostNames = fileCloseGuardCloneStringBoolMap(common.hostNames)
+		fl.hostDepth = fileCloseGuardCloneIntMap(common.hostDepth)
+		fl.closureVars = fileCloseGuardCloneIDMap(common.closureVars)
 		for _, expr := range clause.List {
 			fl.evalExpr(expr)
 		}
@@ -1308,13 +1922,15 @@ func (fl *fileCloseGuardFlow) walkTypeSwitch(stmt *ast.TypeSwitchStmt) {
 			fl.walkStmt(body)
 		}
 		fl.popScope()
-		exits = append(exits, fl.branchState())
+		if !fileCloseGuardStmtListTerminates(clause.Body) {
+			exits = append(exits, fl.branchState())
+		}
 	}
 	if !fileCloseGuardHasDefault(clauses) {
 		exits = append(exits, common)
 	}
 	fl.popScope()
-	fl.mergeBranch(preScopes, preAllocs, preSlots, preSuppressed, exits...)
+	fl.mergeBranch(preScopes, preAllocs, preSlots, preSuppressed, preFileErr, preHostNames, preHostDepth, preClosureVars, exits...)
 }
 
 func (fl *fileCloseGuardFlow) walkSelect(stmt *ast.SelectStmt) {
@@ -1322,6 +1938,10 @@ func (fl *fileCloseGuardFlow) walkSelect(stmt *ast.SelectStmt) {
 	preAllocs := fl.cloneAllocs()
 	preSlots := fl.cloneSlots()
 	preSuppressed := fl.cloneSuppressed()
+	preFileErr := fileCloseGuardCloneErrMap(fl.fileErr)
+	preHostNames := fileCloseGuardCloneStringBoolMap(fl.hostNames)
+	preHostDepth := fileCloseGuardCloneIntMap(fl.hostDepth)
+	preClosureVars := fileCloseGuardCloneIDMap(fl.closureVars)
 
 	common := fl.branchState()
 	var exits []fileCloseGuardBranchState
@@ -1334,6 +1954,10 @@ func (fl *fileCloseGuardFlow) walkSelect(stmt *ast.SelectStmt) {
 		fl.allocs = fl.cloneAllocsOf(common.allocs)
 		fl.slots = fileCloseGuardCloneSlotsMap(common.slots)
 		fl.suppressed = fileCloseGuardCloneBoolMap(common.suppressed)
+		fl.fileErr = fileCloseGuardCloneErrMap(common.fileErr)
+		fl.hostNames = fileCloseGuardCloneStringBoolMap(common.hostNames)
+		fl.hostDepth = fileCloseGuardCloneIntMap(common.hostDepth)
+		fl.closureVars = fileCloseGuardCloneIDMap(common.closureVars)
 		fl.pushScope()
 		if clause.Comm != nil {
 			fl.walkStmt(clause.Comm)
@@ -1342,9 +1966,20 @@ func (fl *fileCloseGuardFlow) walkSelect(stmt *ast.SelectStmt) {
 			fl.walkStmt(body)
 		}
 		fl.popScope()
-		exits = append(exits, fl.branchState())
+		if !fileCloseGuardStmtListTerminates(clause.Body) {
+			exits = append(exits, fl.branchState())
+		}
 	}
-	fl.mergeBranch(preScopes, preAllocs, preSlots, preSuppressed, exits...)
+	fl.mergeBranch(preScopes, preAllocs, preSlots, preSuppressed, preFileErr, preHostNames, preHostDepth, preClosureVars, exits...)
+}
+
+// fileCloseGuardStmtListTerminates reports whether a clause body ends in a
+// terminating statement (return/panic-style).
+func fileCloseGuardStmtListTerminates(body []ast.Stmt) bool {
+	if len(body) == 0 {
+		return false
+	}
+	return fileCloseGuardStmtTerminates(body[len(body)-1])
 }
 
 func fileCloseGuardCaseClauses(body *ast.BlockStmt) []*ast.CaseClause {
@@ -1379,13 +2014,27 @@ func (fl *fileCloseGuardFlow) handleAssign(stmt *ast.AssignStmt) {
 		rhsIDs[i] = fl.evalExpr(rhs)
 	}
 	// Pair a producer allocation with its error result (always LHS index 1).
+	// The map is keyed by error name, so reusing one err variable keeps only
+	// the latest open; when err is reassigned to anything else the old pairing
+	// is dropped so a later `if err != nil` cannot mute the earlier handle.
+	producerErrName := ""
 	if len(stmt.Rhs) == 1 {
 		if call, ok := fileCloseGuardUnparen(stmt.Rhs[0]).(*ast.CallExpr); ok {
 			if _, isProducer := fl.fileProducer(call); isProducer && len(stmt.Lhs) >= 2 && len(rhsIDs[0]) > 0 {
 				if errIdent, ok := stmt.Lhs[1].(*ast.Ident); ok && errIdent.Name != "_" {
-					fl.fileErr[rhsIDs[0][0]] = errIdent.Name
+					fl.fileErr[errIdent.Name] = rhsIDs[0][0]
+					producerErrName = errIdent.Name
 				}
 			}
+		}
+	}
+	for _, lhs := range stmt.Lhs {
+		ident, ok := lhs.(*ast.Ident)
+		if !ok || ident.Name == "_" || ident.Name == producerErrName {
+			continue
+		}
+		if _, paired := fl.fileErr[ident.Name]; paired {
+			delete(fl.fileErr, ident.Name)
 		}
 	}
 	// Index/selector expressions on LHS may contain nested producer calls;
@@ -1411,17 +2060,26 @@ func (fl *fileCloseGuardFlow) handleAssign(stmt *ast.AssignStmt) {
 		default:
 			ids = nil
 		}
+		rhsExpr := fileCloseGuardRHSAt(stmt.Rhs, i)
 		freshProducer := false
-		if rhsExpr := fileCloseGuardRHSAt(stmt.Rhs, i); rhsExpr != nil {
+		if rhsExpr != nil {
 			if call, ok := fileCloseGuardUnparen(rhsExpr).(*ast.CallExpr); ok {
 				if _, isProd := fl.fileProducer(call); isProd {
 					freshProducer = true
 				}
 			}
 		}
-		fl.bindLHS(lhs, ids, stmt.Tok, freshProducer)
+		fl.bindLHS(lhs, ids, stmt.Tok, freshProducer, rhsExpr)
+		if ident, ok := lhs.(*ast.Ident); ok {
+			fl.bindClosureVar(ident.Name, rhsExpr)
+		}
+		if root := fileCloseGuardSlotKey(lhs); root != "" {
+			if lit := fileCloseGuardCompositeLit(rhsExpr); lit != nil {
+				fl.bindLiteralSlots(root, lit)
+			}
+		}
 		if left, ok := lhs.(*ast.Ident); ok && stmt.Tok == token.DEFINE {
-			if rhsExpr := fileCloseGuardRHSAt(stmt.Rhs, i); rhsExpr != nil {
+			if rhsExpr != nil {
 				if t := fl.inferExprType(rhsExpr); t != "" {
 					fl.types[left.Name] = t
 				}
@@ -1460,7 +2118,7 @@ func (fl *fileCloseGuardFlow) inferExprType(expr ast.Expr) string {
 	return ""
 }
 
-func (fl *fileCloseGuardFlow) bindLHS(lhs ast.Expr, ids []token.Pos, tok token.Token, freshProducer bool) {
+func (fl *fileCloseGuardFlow) bindLHS(lhs ast.Expr, ids []token.Pos, tok token.Token, freshProducer bool, rhsExpr ast.Expr) {
 	switch left := lhs.(type) {
 	case *ast.Ident:
 		if left.Name == "_" {
@@ -1475,7 +2133,10 @@ func (fl *fileCloseGuardFlow) bindLHS(lhs ast.Expr, ids []token.Pos, tok token.T
 		}
 		if tok == token.DEFINE {
 			fl.define(left.Name, ids)
-		} else if !fl.assign(left.Name, ids) {
+			fl.markHostAlias(left.Name, rhsExpr)
+		} else if fl.assign(left.Name, ids) {
+			fl.markHostAlias(left.Name, rhsExpr)
+		} else {
 			// Unresolved bare name is a package global (or an outer symbol not
 			// modeled); storing there transfers ownership.
 			fl.storeGlobal(left.Name, ids)
@@ -1484,6 +2145,93 @@ func (fl *fileCloseGuardFlow) bindLHS(lhs ast.Expr, ids []token.Pos, tok token.T
 		fl.storeSlot(left, ids)
 	default:
 		// Unsupported LHS; nested calls were evaluated above.
+	}
+}
+
+// markHostAlias records a local name as an escaping host when its initializer
+// reads from a parameter, global or another escaping-host alias. Ordinary
+// local variables (including local composite literals) stay non-escaping and
+// clear any stale host mark from a previous assignment.
+func (fl *fileCloseGuardFlow) markHostAlias(name string, expr ast.Expr) {
+	if name == "" || name == "_" {
+		return
+	}
+	root := fileCloseGuardExpressionRoot(expr)
+	if root == "" || !fl.rootIsEscapingHost(root) {
+		delete(fl.hostNames, name)
+		delete(fl.hostDepth, name)
+		return
+	}
+	fl.hostNames[name] = true
+	if _, depth, found := fl.resolve(name); found {
+		fl.hostDepth[name] = depth
+	} else {
+		fl.hostDepth[name] = len(fl.scopes) - 1
+	}
+}
+
+// rootIsEscapingHost reports whether the root identifier resolves to a
+// parameter/result, a host alias declared at its own scope depth, or a package
+// global. A same-named local in an inner scope shadows all of these.
+func (fl *fileCloseGuardFlow) rootIsEscapingHost(root string) bool {
+	if _, depth, found := fl.resolve(root); found {
+		// Only real parameters/receivers are external hosts. Named results
+		// are covered by handleReturn, so storing into a result slot must not
+		// itself mark the handle as escaped.
+		if fl.paramNames[root] {
+			if pd, ok := fl.paramDepth[root]; ok && depth == pd {
+				return true
+			}
+		}
+		if hd, ok := fl.hostDepth[root]; ok && depth == hd && fl.hostNames[root] {
+			return true
+		}
+		return false
+	}
+	return fl.globalName(root)
+}
+
+func (fl *fileCloseGuardFlow) globalName(name string) bool {
+	if fl.idx == nil || fl.idx.globals == nil {
+		return false
+	}
+	return fl.idx.globals[fl.importPath][name]
+}
+
+// fileCloseGuardFuncLit unwraps parentheses to a function literal.
+func fileCloseGuardFuncLit(expr ast.Expr) *ast.FuncLit {
+	lit, ok := fileCloseGuardUnparen(expr).(*ast.FuncLit)
+	if !ok {
+		return nil
+	}
+	return lit
+}
+
+// bindClosureVar records the outer handles captured by a closure stored in a
+// named variable, or clears a previous binding when reassigned.
+func (fl *fileCloseGuardFlow) bindClosureVar(name string, rhs ast.Expr) {
+	if name == "" || name == "_" {
+		return
+	}
+	if lit := fileCloseGuardFuncLit(rhs); lit != nil {
+		fl.closureVars[name] = append([]token.Pos(nil), fl.closureCaptures[lit.Pos()]...)
+		return
+	}
+	delete(fl.closureVars, name)
+}
+
+func fileCloseGuardExpressionRoot(expr ast.Expr) string {
+	switch e := fileCloseGuardUnparen(expr).(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		return fileCloseGuardExpressionRoot(e.X)
+	case *ast.IndexExpr:
+		return fileCloseGuardExpressionRoot(e.X)
+	case *ast.StarExpr:
+		return fileCloseGuardExpressionRoot(e.X)
+	default:
+		return ""
 	}
 }
 
@@ -1498,13 +2246,40 @@ func (fl *fileCloseGuardFlow) storeSlot(expr ast.Expr, ids []token.Pos) {
 	if key == "" {
 		return
 	}
+	fl.writeSlot(key, ids)
+}
+
+// writeSlot updates an already-rendered slot key.
+func (fl *fileCloseGuardFlow) writeSlot(key string, ids []token.Pos) {
 	fl.invalidateSlot(key)
 	if len(ids) > 0 {
 		fl.slots[key] = fileCloseGuardUnionIDs(fl.slots[key], ids)
 	}
-	for _, id := range ids {
-		fl.setSlotEscape(id)
+	// Only slots rooted at an escaping host transfer ownership. A slot rooted
+	// at an ordinary local variable keeps the handle local to the function.
+	if fl.slotEscapes(key) {
+		for _, id := range ids {
+			fl.setSlotEscape(id)
+		}
 	}
+}
+
+// slotEscapes reports whether a slot path is rooted at a parameter, global or
+// a local alias of such a host.
+func (fl *fileCloseGuardFlow) slotEscapes(key string) bool {
+	root := fileCloseGuardSlotRoot(key)
+	if root == "" {
+		return false
+	}
+	return fl.rootIsEscapingHost(root)
+}
+
+func fileCloseGuardSlotRoot(key string) string {
+	key = strings.TrimPrefix(key, "*")
+	if i := strings.IndexAny(key, ".["); i >= 0 {
+		return key[:i]
+	}
+	return key
 }
 
 // invalidateSlot removes old contents of key and its descendant slots. The old
@@ -1532,7 +2307,10 @@ func (fl *fileCloseGuardFlow) refreshSlotEscape(id token.Pos) {
 	if a == nil || a.transferred {
 		return
 	}
-	for _, ids := range fl.slots {
+	for key, ids := range fl.slots {
+		if !fl.slotEscapes(key) {
+			continue
+		}
 		for _, other := range ids {
 			if other == id {
 				a.escaped = true
@@ -1582,6 +2360,74 @@ func fileCloseGuardExprKey(expr ast.Expr) string {
 	}
 }
 
+// fileCloseGuardValueAt returns the initializer corresponding to a declared
+// name index. A single multi-return value covers every name.
+func fileCloseGuardValueAt(values []ast.Expr, i int) ast.Expr {
+	if i < len(values) {
+		return values[i]
+	}
+	if len(values) == 1 {
+		return values[0]
+	}
+	return nil
+}
+
+// fileCloseGuardCompositeLit unwraps parentheses and the address-of operator
+// to reach a composite literal (for example &Store{f: fh}).
+func fileCloseGuardCompositeLit(expr ast.Expr) *ast.CompositeLit {
+	switch e := fileCloseGuardUnparen(expr).(type) {
+	case *ast.CompositeLit:
+		return e
+	case *ast.UnaryExpr:
+		if e.Op == token.AND {
+			if lit, ok := fileCloseGuardUnparen(e.X).(*ast.CompositeLit); ok {
+				return lit
+			}
+		}
+	}
+	return nil
+}
+
+// bindLiteralSlots records element ids of a composite literal under the slot
+// paths rooted at its destination name, for example s.f for &Store{f: f}.
+// It does not mark the literal itself as escaped; the root host classification
+// decides whether the slots escape.
+func (fl *fileCloseGuardFlow) bindLiteralSlots(prefix string, lit *ast.CompositeLit) {
+	if prefix == "" || lit == nil {
+		return
+	}
+	for i, elt := range lit.Elts {
+		switch v := elt.(type) {
+		case *ast.KeyValueExpr:
+			fl.bindLiteralValue(fl.literalKeyPath(prefix, v.Key, i), v.Value)
+		default:
+			fl.bindLiteralValue(fmt.Sprintf("%s[%d]", prefix, i), elt)
+		}
+	}
+}
+
+func (fl *fileCloseGuardFlow) bindLiteralValue(key string, value ast.Expr) {
+	if lit := fileCloseGuardCompositeLit(value); lit != nil {
+		fl.bindLiteralSlots(key, lit)
+		return
+	}
+	ids := fl.evalExpr(value)
+	if len(ids) > 0 {
+		fl.writeSlot(key, ids)
+	}
+}
+
+// literalKeyPath renders a struct field as a selector suffix and a map key as
+// an index suffix, matching fileCloseGuardSlotKey output.
+func (fl *fileCloseGuardFlow) literalKeyPath(prefix string, key ast.Expr, index int) string {
+	switch k := key.(type) {
+	case *ast.Ident:
+		return prefix + "." + k.Name
+	default:
+		return prefix + "[" + fileCloseGuardExprKey(key) + "]"
+	}
+}
+
 func (fl *fileCloseGuardFlow) handleDecl(decl ast.Decl) {
 	gen, ok := decl.(*ast.GenDecl)
 	if !ok || gen.Tok != token.VAR {
@@ -1596,12 +2442,23 @@ func (fl *fileCloseGuardFlow) handleDecl(decl ast.Decl) {
 		for i, value := range vs.Values {
 			rhsIDs[i] = fl.evalExpr(value)
 		}
+		producerErrName := ""
 		if len(vs.Values) == 1 && len(vs.Names) >= 2 {
 			if call, ok := fileCloseGuardUnparen(vs.Values[0]).(*ast.CallExpr); ok {
 				if _, isProducer := fl.fileProducer(call); isProducer && len(rhsIDs[0]) > 0 {
 					if errName := vs.Names[1].Name; errName != "_" {
-						fl.fileErr[rhsIDs[0][0]] = errName
+						fl.fileErr[errName] = rhsIDs[0][0]
+						producerErrName = errName
 					}
+				}
+			}
+		}
+		for _, name := range vs.Names {
+			// A var declaration that reuses a paired error name without a
+			// producer call breaks the old pairing.
+			if name.Name != producerErrName {
+				if _, paired := fl.fileErr[name.Name]; paired {
+					delete(fl.fileErr, name.Name)
 				}
 			}
 		}
@@ -1617,6 +2474,13 @@ func (fl *fileCloseGuardFlow) handleDecl(decl ast.Decl) {
 			// later `f, err = os.Open(...)` assignments resolve locally instead
 			// of being mistaken for a global store.
 			fl.define(name.Name, ids)
+			fl.markHostAlias(name.Name, fileCloseGuardValueAt(vs.Values, i))
+			fl.bindClosureVar(name.Name, fileCloseGuardValueAt(vs.Values, i))
+			if root := name.Name; root != "" && root != "_" {
+				if lit := fileCloseGuardCompositeLit(fileCloseGuardValueAt(vs.Values, i)); lit != nil {
+					fl.bindLiteralSlots(root, lit)
+				}
+			}
 			if vs.Type != nil {
 				fl.types[name.Name] = fileCloseGuardTypeName(vs.Type)
 			} else if i < len(vs.Values) {
@@ -1635,6 +2499,7 @@ func (fl *fileCloseGuardFlow) handleReturn(stmt *ast.ReturnStmt) {
 		// Bare return: named result variables carry any file handle.
 		for name := range fl.namedResults {
 			if ids, _, ok := fl.resolve(name); ok {
+				ids = fl.returnedContainerIDs(&ast.Ident{Name: name}, ids)
 				for _, id := range ids {
 					fl.markTransferred(id)
 				}
@@ -1648,11 +2513,35 @@ func (fl *fileCloseGuardFlow) handleReturn(stmt *ast.ReturnStmt) {
 			continue
 		}
 		ids := fl.evalExpr(result)
+		ids = fl.returnedContainerIDs(result, ids)
+		if ident, ok := fileCloseGuardUnparen(result).(*ast.Ident); ok {
+			for _, id := range fl.closureVars[ident.Name] {
+				ids = fileCloseGuardUnionIDs(ids, []token.Pos{id})
+			}
+		}
 		for _, id := range ids {
 			fl.markTransferred(id)
 		}
 	}
 	fl.reportOpen("is not closed on this return path")
+}
+
+// returnedContainerIDs adds file ids stored in slots rooted at a returned
+// container variable, for example returning a local struct after fields were
+// assigned. Selector/index results already read their exact slot, so they do
+// not pull in sibling fields.
+func (fl *fileCloseGuardFlow) returnedContainerIDs(expr ast.Expr, ids []token.Pos) []token.Pos {
+	ident, ok := fileCloseGuardUnparen(expr).(*ast.Ident)
+	if !ok || ident.Name == "_" {
+		return ids
+	}
+	for key, slotIDs := range fl.slots {
+		if fileCloseGuardSlotRoot(key) != ident.Name {
+			continue
+		}
+		ids = fileCloseGuardUnionIDs(ids, slotIDs)
+	}
+	return ids
 }
 
 func (fl *fileCloseGuardFlow) handleDefer(stmt *ast.DeferStmt) {
@@ -1726,19 +2615,21 @@ func (fl *fileCloseGuardFlow) evalExpr(expr ast.Expr) []token.Pos {
 	case *ast.CallExpr:
 		return fl.evalCall(e)
 	case *ast.CompositeLit:
+		// A literal alone is a local value: its elements must not be marked
+		// escaped merely by being stored in it. Return the contained ids so a
+		// return/transfer sinks them; assignment binding creates rooted slots.
+		var ids []token.Pos
 		for _, elt := range e.Elts {
 			switch v := elt.(type) {
 			case *ast.KeyValueExpr:
 				// Keys may contain nested producer calls; scan them.
 				fl.evalExpr(v.Key)
-				ids := fl.evalExpr(v.Value)
-				fl.markStored(ids)
+				ids = append(ids, fl.evalExpr(v.Value)...)
 			default:
-				ids := fl.evalExpr(elt)
-				fl.markStored(ids)
+				ids = append(ids, fl.evalExpr(elt)...)
 			}
 		}
-		return nil
+		return ids
 	case *ast.KeyValueExpr:
 		fl.evalExpr(e.Key)
 		return fl.evalExpr(e.Value)
@@ -1769,12 +2660,6 @@ func (fl *fileCloseGuardFlow) evalExpr(expr ast.Expr) []token.Pos {
 			return true
 		})
 		return ids
-	}
-}
-
-func (fl *fileCloseGuardFlow) markStored(ids []token.Pos) {
-	for _, id := range ids {
-		fl.setSlotEscape(id)
 	}
 }
 
@@ -1815,12 +2700,43 @@ func (fl *fileCloseGuardFlow) evalCall(call *ast.CallExpr) []token.Pos {
 		return nil
 	}
 
-	// Ownership-taking function?
-	if fl.isOwnerCall(call) {
-		for _, arg := range call.Args {
-			for _, id := range fl.evalExpr(arg) {
-				if a := fl.allocs[id]; a != nil {
-					a.transferred = true
+	// Ownership-taking function? Only the parameter positions the callee
+	// visibly closes are transferred; other arguments are merely read.
+	if sig, ok := fl.ownerSignature(call); ok {
+		if sel, ok := fileCloseGuardUnparen(call.Fun).(*ast.SelectorExpr); ok {
+			fl.evalExpr(sel.X)
+			prefix := fileCloseGuardSlotKey(sel.X)
+			if sig.receiver {
+				// A direct recv.Close() conventionally disposes every file the
+				// receiver owns.
+				for _, id := range fl.closeReceiverIDs(sel.X) {
+					if a := fl.allocs[id]; a != nil {
+						a.closed = true
+					}
+				}
+			}
+			// Field-specific closes only cover the named slots (and descendants).
+			for field := range sig.recvFields {
+				key := prefix + "." + field
+				for slotKey, slotIDs := range fl.slots {
+					if slotKey != key && !strings.HasPrefix(slotKey, key+".") && !strings.HasPrefix(slotKey, key+"[") {
+						continue
+					}
+					for _, id := range slotIDs {
+						if a := fl.allocs[id]; a != nil {
+							a.closed = true
+						}
+					}
+				}
+			}
+		}
+		for i, arg := range call.Args {
+			ids := fl.evalExpr(arg)
+			if sig.takesArg(i) {
+				for _, id := range ids {
+					if a := fl.allocs[id]; a != nil {
+						a.transferred = true
+					}
 				}
 			}
 		}
@@ -1899,59 +2815,64 @@ var fileCloseGuardNonOwningStdlib = map[string]bool{
 	"os.Stat": true, "os.Fstat": true, "os.ReadFile": true,
 }
 
-// isOwnerCall reports whether callee is a function that takes ownership of a
-// file handle. Known non-owning stdlib calls are explicitly excluded.
-func (fl *fileCloseGuardFlow) isOwnerCall(call *ast.CallExpr) bool {
+// ownerSignature reports the parameter positions of a callee that takes
+// ownership of a file handle. Known non-owning stdlib calls are excluded.
+func (fl *fileCloseGuardFlow) ownerSignature(call *ast.CallExpr) (fileCloseGuardOwnerSig, bool) {
 	fun := fileCloseGuardUnparen(call.Fun)
+	none := fileCloseGuardOwnerSig{}
+	if fl.idx == nil {
+		return none, false
+	}
 	switch f := fun.(type) {
 	case *ast.Ident:
 		// A name bound to a local variable is a function value, not an indexed
 		// package/owner function.
 		if _, _, local := fl.resolve(f.Name); local {
-			return false
+			return none, false
 		}
 		if fileCloseGuardBareNameIsNonOwning(f.Name) {
-			return false
+			return none, false
 		}
-		if fl.idx != nil && fl.idx.owners[fl.importPath][f.Name] {
-			return true
+		if sig, ok := fl.idx.owners[fl.importPath][f.Name]; ok {
+			return sig, true
 		}
 		// Dot-imported package owner.
 		if fl.importAliases["."] != "" {
-			if fl.idx != nil && fl.idx.owners[fl.importAliases["."]][f.Name] {
-				return true
+			if sig, ok := fl.idx.owners[fl.importAliases["."]][f.Name]; ok {
+				return sig, true
 			}
 		}
-		return false
 	case *ast.SelectorExpr:
 		pkg, ok := f.X.(*ast.Ident)
 		if !ok {
-			return false
+			return none, false
 		}
 		// Method call on a value of known type.
 		if typ, known := fl.types[pkg.Name]; known && typ != "" && fl.idx != nil {
-			if fl.idx.methods[fl.importPath][typ][f.Sel.Name] {
-				return true
+			if sig, ok := fl.idx.methods[fl.importPath][typ][f.Sel.Name]; ok {
+				return sig, true
 			}
 			for importPath, byType := range fl.idx.methods {
-				if byType[typ] != nil && byType[typ][f.Sel.Name] && fl.packageImports(importPath) {
-					return true
+				if byType[typ] == nil || !fl.packageImports(importPath) {
+					continue
+				}
+				if sig, ok := byType[typ][f.Sel.Name]; ok {
+					return sig, true
 				}
 			}
 		}
 		importPath := fl.importPathForAlias(pkg.Name)
 		if importPath == "" {
-			return false
+			return none, false
 		}
 		if fileCloseGuardNonOwningStdlib[importPath+"."+f.Sel.Name] {
-			return false
+			return none, false
 		}
-		if fl.idx != nil && fl.idx.owners[importPath][f.Sel.Name] {
-			return true
+		if sig, ok := fl.idx.owners[importPath][f.Sel.Name]; ok {
+			return sig, true
 		}
-		return false
 	}
-	return false
+	return none, false
 }
 
 func fileCloseGuardBareNameIsNonOwning(name string) bool {
@@ -2001,7 +2922,16 @@ func (fl *fileCloseGuardFlow) scanFuncLit(lit *ast.FuncLit, executed, escapes bo
 	child.slots = fl.cloneSlots()
 	child.allocs = fl.cloneAllocs()
 	child.types = fileCloseGuardCloneStringMap(fl.types)
+	child.paramNames = fileCloseGuardCloneStringBoolMap(fl.paramNames)
+	child.paramDepth = fileCloseGuardCloneIntMap(fl.paramDepth)
+	child.hostNames = fileCloseGuardCloneStringBoolMap(fl.hostNames)
+	child.hostDepth = fileCloseGuardCloneIntMap(fl.hostDepth)
+	child.closureVars = fileCloseGuardCloneIDMap(fl.closureVars)
 	child.nextSynth = fl.nextSynth
+	// Bindings in scopes below closureDepth belong to the enclosing function;
+	// resolve() only records names found there, so a closure that does not
+	// reference an outer handle cannot bleach it.
+	child.captureDepth = closureDepth
 	child.outerIDs = make(map[token.Pos]bool, len(parentAllocs))
 	for id := range parentAllocs {
 		child.outerIDs[id] = true
@@ -2030,10 +2960,30 @@ func (fl *fileCloseGuardFlow) scanFuncLit(lit *ast.FuncLit, executed, escapes bo
 	// Findings produced entirely inside the literal are always real.
 	fl.findings = append(fl.findings, child.findings...)
 
-	captured := fl.outerCapturedIDs(closureDepth)
+	// A nested literal created inside this one (for example
+	// once.Do(func(){ f.Close() })) is part of this closure's own captures.
+	// Propagate its real outer references so an outer returned closure is not
+	// treated as unrelated to the handles its nested closure reaches.
+	if fl.captureDepth >= 0 {
+		if fl.captured == nil {
+			fl.captured = map[token.Pos]bool{}
+		}
+		if fl.capturedName == nil {
+			fl.capturedName = map[string]bool{}
+		}
+		for id := range child.captured {
+			fl.captured[id] = true
+		}
+		for name := range child.capturedName {
+			fl.capturedName[name] = true
+		}
+	}
+
+	captured := fl.closureCapturedIDs(child)
+	fl.closureCaptures[lit.Pos()] = captured
 	if escapes {
-		// The returned closure owns the captured handles; ownership leaves the
-		// enclosing function even if the closure body never calls Close.
+		// The returned closure owns exactly the outer handles its body actually
+		// references; an unrelated `return func() {}` must not release them.
 		for _, id := range captured {
 			if pa := fl.allocs[id]; pa != nil {
 				pa.transferred = true
@@ -2064,17 +3014,28 @@ func (fl *fileCloseGuardFlow) scanFuncLit(lit *ast.FuncLit, executed, escapes bo
 	}
 }
 
-func (fl *fileCloseGuardFlow) outerCapturedIDs(closureDepth int) []token.Pos {
+// closureCapturedIDs returns the outer allocation ids the literal body actually
+// references, including file ids reachable through a captured host slot. Names
+// shadowed by a closure-local declaration are not captured.
+func (fl *fileCloseGuardFlow) closureCapturedIDs(child *fileCloseGuardFlow) []token.Pos {
 	seen := map[token.Pos]bool{}
 	var ids []token.Pos
-	for depth := 0; depth < closureDepth && depth < len(fl.scopes); depth++ {
-		for _, bound := range fl.scopes[depth] {
-			for _, id := range bound {
-				if !seen[id] {
-					seen[id] = true
-					ids = append(ids, id)
-				}
-			}
+	add := func(id token.Pos) {
+		if id != token.NoPos && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	for id := range child.captured {
+		add(id)
+	}
+	for key, slotIDs := range child.slots {
+		root := fileCloseGuardSlotRoot(key)
+		if root == "" || !child.capturedName[root] {
+			continue
+		}
+		for _, id := range slotIDs {
+			add(id)
 		}
 	}
 	return ids
@@ -2150,7 +3111,17 @@ func (fl *fileCloseGuardFlow) markTransferred(id token.Pos) {
 
 func (fl *fileCloseGuardFlow) reportOpen(reason string) {
 	for id, a := range fl.allocs {
-		if a.external || a.reported || fl.reported[id] || fl.suppressed[id] || fl.outerIDs[id] || a.closed || a.transferred || a.escaped {
+		if a.external || a.reported || fl.reported[id] || fl.suppressed[id] || fl.outerIDs[id] {
+			continue
+		}
+		// An orphaned allocation is leaked on at least one path regardless of
+		// the joined alias's later close/transfer.
+		if a.orphaned {
+			a.reported = true
+			fl.addFinding(a, reason)
+			continue
+		}
+		if a.closed || a.transferred || a.escaped {
 			continue
 		}
 		a.reported = true

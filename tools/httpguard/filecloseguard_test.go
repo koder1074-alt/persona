@@ -344,7 +344,8 @@ func f(s *S, path string) {
 `
 	fileCloseGuardTestRequireCount(t, "parent overwrite invalidates children", parent, 2)
 
-	// Slice and map storage is ownership transfer.
+	// A local slice/map is not an escaping host, so storing the handle does not
+	// transfer ownership: it must still be closed.
 	containers := `package example
 
 import "os"
@@ -359,7 +360,82 @@ func f(path string) {
 	_ = m
 }
 `
-	fileCloseGuardTestRequireCount(t, "slice and map store", containers, 0)
+	fileCloseGuardTestRequireCount(t, "local slice and map store leaks", containers, 1)
+
+	// Closing through a local container slot disposes the handle.
+	containersClosed := `package example
+
+import "os"
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	sl := []*os.File{fh}
+	m := map[string]*os.File{"k": fh}
+	sl[0].Close()
+	m["k"].Close()
+}
+`
+	fileCloseGuardTestRequireCount(t, "close through local containers", containersClosed, 0)
+
+	// A parameter host escapes the function: storing into its field is safe.
+	paramHost := `package example
+
+import "os"
+
+type S struct{ f *os.File }
+
+func f(s *S, path string) {
+	fh, _ := os.Open(path)
+	s.f = fh
+}
+`
+	fileCloseGuardTestRequireCount(t, "parameter host field store", paramHost, 0)
+
+	// A local composite literal field does not escape, but returning the
+	// container transfers its contents to the caller.
+	returnedLiteral := `package example
+
+import "os"
+
+type S struct{ f *os.File }
+
+func f(path string) *S {
+	fh, _ := os.Open(path)
+	return &S{f: fh}
+}
+`
+	fileCloseGuardTestRequireCount(t, "returned local literal transfers", returnedLiteral, 0)
+
+	localLiteral := `package example
+
+import "os"
+
+type S struct{ f *os.File }
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	s := &S{f: fh}
+	_ = s
+}
+`
+	fileCloseGuardTestRequireCount(t, "local literal field leaks", localLiteral, 1)
+
+	// A local container populated after construction and then returned hands
+	// all of its file slots to the caller.
+	assignedThenReturned := `package example
+
+import "os"
+
+type S struct{ f *os.File }
+
+func f(path string) *S {
+	s := &S{}
+	fh, _ := os.Open(path)
+	s.f = fh
+	return s
+}
+`
+	fileCloseGuardTestRequireCount(t, "assigned local container returned", assignedThenReturned, 0)
 }
 
 func TestFileCloseGuardReturnGlobalAndNamedResult(t *testing.T) {
@@ -716,6 +792,835 @@ func TestFileCloseGuardBaselineDelta(t *testing.T) {
 	}
 }
 
+// TestFileCloseGuardReusedErrLatestAllocation covers review fix #2: one err
+// name reused across opens must only suppress the latest allocation, and
+// reassigning err to a non-producer value must drop the old pairing.
+func TestFileCloseGuardReusedErrLatestAllocation(t *testing.T) {
+	// f1 succeeds and stays open; f2 fails and the early return must not mute
+	// f1 just because both opens share the name err.
+	src := `package example
+
+import "os"
+
+func f(path string) error {
+	f1, err := os.Open("a")
+	if err != nil {
+		return err
+	}
+	f2, err := os.Open("b")
+	if err != nil {
+		return err
+	}
+	f2.Close()
+	_ = f1
+	return nil
+}
+`
+	findings := fileCloseGuardTestScan(t, src)
+	if len(findings) != 1 {
+		t.Fatalf("want exactly f1 finding, got %d: %+v", len(findings), findings)
+	}
+	if !strings.Contains(findings[0].Detail, "line 6") {
+		t.Fatalf("finding should be for f1 opened at line 6, got %+v", findings[0])
+	}
+
+	// A fresh err check still guards the latest handle and a close disposes it.
+	src = `package example
+
+import "os"
+
+func f(path string) error {
+	f1, err := os.Open("a")
+	if err != nil {
+		return err
+	}
+	f1.Close()
+	f2, err := os.Open("b")
+	if err != nil {
+		return err
+	}
+	defer f2.Close()
+	return nil
+}
+`
+	fileCloseGuardTestRequireCount(t, "reused err latest guarded", src, 0)
+
+	// Reassigning err away from the producer breaks the nil-handle implication,
+	// so the guard return must still report the open handle.
+	src = `package example
+
+import (
+	"errors"
+	"os"
+)
+
+func f(path string) error {
+	fh, err := os.Open(path)
+	err = errors.New("unrelated")
+	if err != nil {
+		return err
+	}
+	return nil
+}
+`
+	fileCloseGuardTestRequireCount(t, "err reassigned clears pairing", src, 1)
+}
+
+// TestFileCloseGuardClosureCapturesOnlyReferenced covers review fix #3: a
+// returned closure releases only outer handles its body actually references;
+// shadowed names do not capture the outer allocation.
+func TestFileCloseGuardClosureCapturesOnlyReferenced(t *testing.T) {
+	// An empty returned closure must not bleach the outer handle.
+	src := `package example
+
+import "os"
+
+func f(path string) func() {
+	fh, _ := os.Open(path)
+	return func() {}
+}
+`
+	fileCloseGuardTestRequireCount(t, "empty returned closure", src, 1)
+
+	// The closure closes f but never mentions g: g stays reported.
+	src = `package example
+
+import "os"
+
+func f(path string) func() {
+	f, _ := os.Open("a")
+	g, _ := os.Open("b")
+	return func() { f.Close() }
+}
+`
+	fileCloseGuardTestRequireCount(t, "closure captures one of two", src, 1)
+
+	// A closure-local shadowing declaration does not capture the outer handle.
+	src = `package example
+
+import "os"
+
+func f(path string) func() {
+	f, _ := os.Open("a")
+	return func() {
+		f, _ := os.Open("b")
+		f.Close()
+	}
+}
+`
+	fileCloseGuardTestRequireCount(t, "shadowed outer not captured", src, 1)
+
+	// A nested closure passed to once.Do references the handle; the returned
+	// outer closure owns that capture too.
+	src = `package example
+
+import (
+	"os"
+	"sync"
+)
+
+func f(path string) func() {
+	f, _ := os.Open(path)
+	var once sync.Once
+	return func() {
+		once.Do(func() { f.Close() })
+	}
+}
+`
+	fileCloseGuardTestRequireCount(t, "nested closure capture", src, 0)
+
+	// A closure stored in a variable and then returned by name transfers its
+	// real captures.
+	src = `package example
+
+import "os"
+
+func f(path string) func() {
+	fh, _ := os.Open(path)
+	cb := func() { fh.Close() }
+	return cb
+}
+`
+	fileCloseGuardTestRequireCount(t, "returned closure variable", src, 0)
+
+	// The same name returned without any reference still does not capture it.
+	src = `package example
+
+import "os"
+
+func f(path string) func() {
+	fh, _ := os.Open(path)
+	_ = fh
+	return func() {}
+}
+`
+	fileCloseGuardTestRequireCount(t, "empty literal after blank read", src, 1)
+
+	// Reassigning the closure variable to an empty literal drops the old
+	// capture and the old handle is reported.
+	src = `package example
+
+import "os"
+
+func f(path string) func() {
+	fh, _ := os.Open(path)
+	cb := func() { fh.Close() }
+	cb = func() {}
+	return cb
+}
+`
+	fileCloseGuardTestRequireCount(t, "closure variable reassigned empty", src, 1)
+}
+
+// TestFileCloseGuardBranchJoinDisposition covers review fix #4: terminated
+// arms are excluded and a handle is disposed only when every surviving exit
+// closed it, transferred it or stored it in an escaping host.
+func TestFileCloseGuardBranchJoinDisposition(t *testing.T) {
+	// Close on one arm, return the handle on the other: both paths dispose it.
+	src := `package example
+
+import "os"
+
+func f(path string) *os.File {
+	fh, _ := os.Open(path)
+	if cond {
+		fh.Close()
+	} else {
+		return fh
+	}
+	return nil
+}
+`
+	fileCloseGuardTestRequireCount(t, "close arm plus return arm", src, 0)
+
+	// Close on one arm and hand the handle to an owner function on the other.
+	src = `package example
+
+import "os"
+
+func take(f *os.File) { f.Close() }
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	if cond {
+		fh.Close()
+	} else {
+		take(fh)
+	}
+}
+`
+	fileCloseGuardTestRequireCount(t, "close arm plus owner arm", src, 0)
+
+	// Switch with a closing case and a returning default.
+	src = `package example
+
+import "os"
+
+func f(path string) *os.File {
+	fh, _ := os.Open(path)
+	switch n {
+	case 1:
+		fh.Close()
+	default:
+		return fh
+	}
+	return nil
+}
+`
+	fileCloseGuardTestRequireCount(t, "switch close plus return", src, 0)
+
+	// One arm closes, the implicit fallthrough path does not: still a leak.
+	fileCloseGuardTestRequireCount(t, "if close only then", fileCloseGuardTestFunc(`
+fh, _ := os.Open(path)
+if cond { fh.Close() }`), 1)
+
+	// P1: reassignment inside one arm orphans the old handle, and a single
+	// post-join a.Close() must not bleach it.
+	orphan := `package example
+
+import "os"
+
+func f(aPath, bPath string) {
+	a, _ := os.Open(aPath)
+	if cond {
+		b, _ := os.Open(bPath)
+		a = b
+	}
+	a.Close()
+}
+`
+	findings := fileCloseGuardTestScan(t, orphan)
+	if len(findings) != 1 {
+		t.Fatalf("want exactly orphaned old handle finding, got %d: %+v", len(findings), findings)
+	}
+	if !strings.Contains(findings[0].Detail, "line 6") {
+		t.Fatalf("finding should be for the first open at line 6, got %+v", findings[0])
+	}
+
+	// The old handle still reachable through another alias is not orphaned.
+	aliasKept := `package example
+
+import "os"
+
+func f(aPath, bPath string) {
+	a, _ := os.Open(aPath)
+	c := a
+	if cond {
+		b, _ := os.Open(bPath)
+		a = b
+	}
+	a.Close()
+	c.Close()
+}
+`
+	fileCloseGuardTestRequireCount(t, "orphan kept alive by alias", aliasKept, 0)
+}
+
+// TestFileCloseGuardOwnerParameterIndices covers review fix #5: only the
+// parameter positions an owner function visibly closes transfer ownership.
+func TestFileCloseGuardOwnerParameterIndices(t *testing.T) {
+	src := `package example
+
+import "os"
+
+func closeSecond(a, b *os.File) {
+	b.Close()
+}
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	closeSecond(nil, fh)
+}
+`
+	fileCloseGuardTestRequireCount(t, "second argument closed", src, 0)
+
+	src = `package example
+
+import "os"
+
+func closeSecond(a, b *os.File) {
+	b.Close()
+}
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	closeSecond(fh, nil)
+}
+`
+	fileCloseGuardTestRequireCount(t, "first argument not closed", src, 1)
+
+	// Method owners are indexed separately from package-level functions.
+	src = `package example
+
+import "os"
+
+type Cleaner struct{}
+
+func (c *Cleaner) closeSecond(a, b *os.File) {
+	b.Close()
+}
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	c := &Cleaner{}
+	c.closeSecond(nil, fh)
+}
+`
+	fileCloseGuardTestRequireCount(t, "method second argument closed", src, 0)
+
+	// Variadic owners close every argument from the variadic position on.
+	src = `package example
+
+import "os"
+
+func closeAll(fs ...*os.File) {
+	for _, f := range fs {
+		f.Close()
+	}
+}
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	closeAll(fh)
+}
+`
+	fileCloseGuardTestRequireCount(t, "variadic owner", src, 0)
+
+	// A receiver method that closes one field must not bleach a sibling field.
+	src = `package example
+
+import "os"
+
+type S struct{ a, b *os.File }
+
+func (s *S) closeA() { s.a.Close() }
+
+func f() {
+	s := &S{}
+	sa, _ := os.Open("a")
+	sb, _ := os.Open("b")
+	s.a = sa
+	s.b = sb
+	s.closeA()
+}
+`
+	fileCloseGuardTestRequireCount(t, "receiver field close keeps sibling leak", src, 1)
+
+	// Closing the exact receiver field disposes it.
+	src = `package example
+
+import "os"
+
+type S struct{ a *os.File }
+
+func (s *S) closeA() { s.a.Close() }
+
+func f() {
+	s := &S{}
+	sa, _ := os.Open("a")
+	s.a = sa
+	s.closeA()
+}
+`
+	fileCloseGuardTestRequireCount(t, "receiver field close", src, 0)
+
+	// Only the parameter at the closed position is transferred (review
+	// example closeFirst(a, b)).
+	src = `package example
+
+import "os"
+
+func closeFirst(a, b *os.File) {
+	a.Close()
+}
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	closeFirst(fh, nil)
+}
+`
+	fileCloseGuardTestRequireCount(t, "first argument closed", src, 0)
+
+	src = `package example
+
+import "os"
+
+func closeFirst(a, b *os.File) {
+	a.Close()
+}
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	closeFirst(nil, fh)
+}
+`
+	fileCloseGuardTestRequireCount(t, "second argument not closed by closeFirst", src, 1)
+
+	// A close guarded by an if is not unconditional ownership: the helper may
+	// return on the other path.
+	src = `package example
+
+import (
+	"os"
+)
+
+func closeMaybe(f *os.File, err error) {
+	if err != nil {
+		f.Close()
+	}
+}
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	closeMaybe(fh, nil)
+}
+`
+	fileCloseGuardTestRequireCount(t, "conditional close is not owner", src, 1)
+
+	// Variadic tail is transferred only when the variadic parameter itself is
+	// closed; closing a fixed leading parameter must not cover rest.
+	src = `package example
+
+import "os"
+
+func closeFirst(a *os.File, rest ...*os.File) {
+	a.Close()
+}
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	closeFirst(nil, fh)
+}
+`
+	fileCloseGuardTestRequireCount(t, "variadic tail not covered by fixed close", src, 1)
+
+	src = `package example
+
+import "os"
+
+func closeFirst(a *os.File, rest ...*os.File) {
+	a.Close()
+}
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	closeFirst(fh)
+}
+`
+	fileCloseGuardTestRequireCount(t, "fixed variadic argument closed", src, 0)
+
+	// A nil guard counts only when it is == nil and protects the exact file
+	// parameter that is closed.
+	src = `package example
+
+import "os"
+
+func closeGuarded(f *os.File) {
+	if f == nil {
+		return
+	}
+	f.Close()
+}
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	closeGuarded(fh)
+}
+`
+	fileCloseGuardTestRequireCount(t, "exact file nil guard is owner", src, 0)
+
+	src = `package example
+
+import "os"
+
+func closeOther(a, b *os.File) {
+	if b == nil {
+		return
+	}
+	a.Close()
+}
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	closeOther(fh, nil)
+}
+`
+	fileCloseGuardTestRequireCount(t, "guard on another parameter is not owner", src, 1)
+
+	// A plain for-loop may execute zero times, so its close is not
+	// unconditional ownership.
+	src = `package example
+
+import "os"
+
+func closeInLoop(f *os.File) {
+	for i := 0; i < 1; i++ {
+		f.Close()
+	}
+}
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	closeInLoop(fh)
+}
+`
+	fileCloseGuardTestRequireCount(t, "for-loop close is not unconditional owner", src, 1)
+}
+
+// TestFileCloseGuardClosureVarBranchIntersection covers review fix #3: a
+// closure variable reassigned only on one branch must not carry the capture
+// through a post-branch return.
+func TestFileCloseGuardClosureVarBranchIntersection(t *testing.T) {
+	src := `package example
+
+import "os"
+
+func f(path string) func() {
+	fh, _ := os.Open(path)
+	cb := func() {}
+	if cond {
+		cb = func() { fh.Close() }
+	}
+	return cb
+}
+`
+	fileCloseGuardTestRequireCount(t, "one-arm closure reassignment", src, 1)
+
+	src = `package example
+
+import "os"
+
+func f(path string) func() {
+	fh, _ := os.Open(path)
+	cb := func() { fh.Close() }
+	if cond {
+		cb = func() { fh.Close() }
+	} else {
+		cb = func() { fh.Close() }
+	}
+	return cb
+}
+`
+	fileCloseGuardTestRequireCount(t, "both arms same capture", src, 0)
+
+	// A closure variable untouched by the branch keeps its capture.
+	src = `package example
+
+import "os"
+
+func f(path string) func() {
+	fh, _ := os.Open(path)
+	cb := func() { fh.Close() }
+	if cond {
+		_ = fh
+	}
+	return cb
+}
+`
+	fileCloseGuardTestRequireCount(t, "closure var unchanged across branch", src, 0)
+}
+
+// TestFileCloseGuardHostAliasShadowAndIntersection covers review fix #4:
+// non-host reassignment clears the alias, inner shadowing hides parameters,
+// and host aliases must hold on every branch exit.
+func TestFileCloseGuardHostAliasShadowAndIntersection(t *testing.T) {
+	// Reassigning a host alias to a local value clears its escaping status.
+	src := `package example
+
+import "os"
+
+type S struct{ f *os.File }
+
+func f(path string) {
+	s := &S{}
+	other := &S{}
+	s = other
+	fh, _ := os.Open(path)
+	s.f = fh
+	_ = s
+}
+`
+	fileCloseGuardTestRequireCount(t, "reassigned local loses host", src, 1)
+
+	// An inner declaration shadows the parameter; slots on it are local.
+	src = `package example
+
+import "os"
+
+type S struct{ f *os.File }
+
+func f(s *S, path string) {
+	if cond {
+		inner := &S{}
+		fh, _ := os.Open(path)
+		inner.f = fh
+		_ = s
+	}
+}
+`
+	fileCloseGuardTestRequireCount(t, "inner shadow is local", src, 1)
+
+	// Host alias reassigned to a local on one arm does not survive the join.
+	src = `package example
+
+import "os"
+
+type S struct{ f *os.File }
+
+func f(s *S, path string) {
+	h := s
+	if cond {
+		h = &S{}
+	}
+	fh, _ := os.Open(path)
+	h.f = fh
+}
+`
+	fileCloseGuardTestRequireCount(t, "host alias intersection dropped", src, 1)
+
+	// Without the one-arm reassignment the alias is a host on every path.
+	src = `package example
+
+import "os"
+
+type S struct{ f *os.File }
+
+func f(s *S, path string) {
+	h := s
+	if cond {
+		_ = h
+	}
+	fh, _ := os.Open(path)
+	h.f = fh
+}
+`
+	fileCloseGuardTestRequireCount(t, "host alias intersection kept", src, 0)
+}
+
+// TestFileCloseGuardLoops covers review fix #6 loop state: the zero-iteration
+// implicit exit carries suppression and error guards inside the body still
+// mute the failed-open allocation.
+func TestFileCloseGuardLoops(t *testing.T) {
+	src := `package example
+
+import "os"
+
+func f(paths []string) error {
+	for _, path := range paths {
+		fh, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		fh.Close()
+	}
+	return nil
+}
+`
+	fileCloseGuardTestRequireCount(t, "range open with guard and close", src, 0)
+
+	src = `package example
+
+import "os"
+
+func f(paths []string) {
+	for _, path := range paths {
+		fh, _ := os.Open(path)
+		_ = fh
+	}
+}
+`
+	fileCloseGuardTestRequireCount(t, "range open without close", src, 1)
+
+	src = `package example
+
+import "os"
+
+func f(path string) error {
+	for i := 0; i < 3; i++ {
+		fh, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		fh.Close()
+	}
+	return nil
+}
+`
+	fileCloseGuardTestRequireCount(t, "for init open with guard and close", src, 0)
+}
+
+// TestFileCloseGuardRound3BoundaryCases covers the third review round:
+// intersection starting at the first exit, named results not escaping,
+// single-parameter nil guards, and true same-name shadowing.
+func TestFileCloseGuardRound3BoundaryCases(t *testing.T) {
+	// Closure variable bound on both arms (no pre-bound closure) must survive
+	// the intersection and transfer the captured handle.
+	src := `package example
+
+import "os"
+
+func f(path string) func() {
+	fh, _ := os.Open(path)
+	var cb func()
+	if cond {
+		cb = func() { fh.Close() }
+	} else {
+		cb = func() { fh.Close() }
+	}
+	return cb
+}
+`
+	fileCloseGuardTestRequireCount(t, "both arms bind closure variable", src, 0)
+
+	// Host alias bound to different parameters on each arm stays a host when
+	// the depth agrees on every exit.
+	src = `package example
+
+import "os"
+
+type S struct{ f *os.File }
+
+func f(p1, p2 *S, path string) {
+	var h *S
+	if cond {
+		h = p1
+	} else {
+		h = p2
+	}
+	fh, _ := os.Open(path)
+	h.f = fh
+}
+`
+	fileCloseGuardTestRequireCount(t, "host alias bound on both arms", src, 0)
+
+	// A named result slot is not an escaping host on an explicit return that
+	// does not return the result; handleReturn owns the correct return forms.
+	src = `package example
+
+import "os"
+
+func f(path string) (res *os.File, err error) {
+	fh, _ := os.Open(path)
+	res = fh
+	return nil, err
+}
+`
+	fileCloseGuardTestRequireCount(t, "named result slot explicit return leaks", src, 1)
+
+	// The same named result transferred by a bare return is still safe.
+	src = `package example
+
+import "os"
+
+func f(path string) (res *os.File) {
+	fh, _ := os.Open(path)
+	res = fh
+	return
+}
+`
+	fileCloseGuardTestRequireCount(t, "named result bare return transfers", src, 0)
+
+	// A nil guard on a while two file parameters are closed does not make the
+	// multi-parameter close unconditional ownership.
+	src = `package example
+
+import "os"
+
+func closeAB(a, b *os.File) {
+	if a == nil {
+		return
+	}
+	a.Close()
+	b.Close()
+}
+
+func f(path string) {
+	fh, _ := os.Open(path)
+	closeAB(fh, nil)
+}
+`
+	fileCloseGuardTestRequireCount(t, "nil guard with two closed params", src, 1)
+
+	// True same-name shadow: an inner `s := &S{}` shadows parameter s.
+	src = `package example
+
+import "os"
+
+type S struct{ f *os.File }
+
+func f(s *S, path string) {
+	if cond {
+		s := &S{}
+		fh, _ := os.Open(path)
+		s.f = fh
+		_ = s
+	}
+}
+`
+	fileCloseGuardTestRequireCount(t, "same-name inner shadow is local", src, 1)
+}
+
+// TestFileCloseGuardRepoRoot locates the repository root.
 func TestFileCloseGuardRepoRoot(t *testing.T) {
 	root := FileCloseGuardRepoRoot()
 	if !fileCloseGuardIsRepoRoot(root) {
