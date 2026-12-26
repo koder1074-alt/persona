@@ -257,34 +257,32 @@ func resolveConfiguredRoots(roots []string, home, sessionCwd string) ([]string, 
 	if len(roots) == 0 {
 		return nil, false
 	}
-	resolved := make([]string, 0, len(roots))
+	canonical := make([]string, 0, len(roots))
 	for _, root := range roots {
+		var entry string
 		switch {
 		case filepath.IsAbs(root) || strings.HasPrefix(root, "~/"):
-			resolved = append(resolved, root)
+			entry = root
 		default:
 			if !filepath.IsAbs(sessionCwd) {
 				return nil, false
 			}
 			if root == "." {
-				resolved = append(resolved, sessionCwd)
+				entry = sessionCwd
 			} else {
-				resolved = append(resolved, filepath.Join(sessionCwd, filepath.FromSlash(root)))
+				entry = filepath.Join(sessionCwd, filepath.FromSlash(root))
 			}
 		}
+		resolved := writeboundary.CanonicalRoots(home, []string{entry})
+		if len(resolved) != 1 {
+			// Fail closed if any individual configured root cannot be canonicalized to a valid directory.
+			return nil, false
+		}
+		if !slices.Contains(canonical, resolved[0]) {
+			canonical = append(canonical, resolved[0])
+		}
 	}
-	canonical := writeboundary.CanonicalRoots(home, resolved)
-	if len(canonical) == 0 || len(canonical) < len(uniqueStrings(resolved)) {
-		// Fail closed if any configured root could not be canonicalized to a valid directory.
-		return nil, false
-	}
-	return resolved, true
-}
-
-func uniqueStrings(in []string) []string {
-	cp := slices.Clone(in)
-	slices.Sort(cp)
-	return slices.Compact(cp)
+	return canonical, len(canonical) > 0
 }
 
 func checkWritableRoots(

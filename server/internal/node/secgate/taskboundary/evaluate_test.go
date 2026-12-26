@@ -420,3 +420,87 @@ func TestEvaluatePascalCasePathsAndShellArgv(t *testing.T) {
 		t.Fatalf("writing shell argv under no_file_writes: got denied=%v code=%q, want denied/no_file_writes", dec.Denied(), dec.Code())
 	}
 }
+
+func TestEvaluateEquivalentWritableRoots(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink root equivalence test")
+	}
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	allowed := filepath.Join(repo, "allowed")
+	outside := filepath.Join(home, "outside")
+	for _, dir := range []string{allowed, outside} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linkToAllowed := filepath.Join(home, "allowed-link")
+	if err := os.Symlink(allowed, linkToAllowed); err != nil {
+		t.Fatal(err)
+	}
+	linkToRepo := filepath.Join(home, "repo-link")
+	if err := os.Symlink(repo, linkToRepo); err != nil {
+		t.Fatal(err)
+	}
+	regularFile := filepath.Join(home, "not-a-dir.txt")
+	if err := os.WriteFile(regularFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loopA := filepath.Join(home, "loop-a")
+	loopB := filepath.Join(home, "loop-b")
+	if err := os.Symlink(loopB, loopA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(loopA, loopB); err != nil {
+		t.Fatal(err)
+	}
+
+	inTarget := filepath.Join(allowed, "out.txt")
+	outTarget := filepath.Join(outside, "escape.txt")
+
+	for _, tc := range []struct {
+		name       string
+		sessionCwd string
+		roots      []string
+	}{
+		{"symlink alias and real path", repo, []string{linkToAllowed, allowed}},
+		{"tilde path and expanded absolute path", repo, []string{"~/repo/allowed", allowed}},
+		{"relative dot via symlink cwd and real repo path", linkToRepo, []string{".", repo}},
+		{"relative path under home and tilde path", home, []string{"repo/allowed", "~/repo/allowed"}},
+	} {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			bc := &proto.BoundaryConstraints{WritableRoots: tc.roots}
+			if dec := taskboundary.Evaluate(bc, home, tc.sessionCwd, tc.sessionCwd, "Write", "", mustJSON(t, map[string]any{"file_path": inTarget}), nil, nil); dec.Denied() {
+				t.Fatalf("Evaluate(in-root) unexpectedly denied for roots %v: %s", tc.roots, dec.Reason())
+			}
+			if dec := taskboundary.CheckTransferPath(bc, home, tc.sessionCwd, inTarget); dec.Denied() {
+				t.Fatalf("CheckTransferPath(in-root) unexpectedly denied for roots %v: %s", tc.roots, dec.Reason())
+			}
+			if dec := taskboundary.Evaluate(bc, home, tc.sessionCwd, tc.sessionCwd, "Write", "", mustJSON(t, map[string]any{"file_path": outTarget}), nil, nil); !dec.Denied() || dec.Code() != "writable_roots" {
+				t.Fatalf("Evaluate(outside) got denied=%v code=%q, want denied/writable_roots", dec.Denied(), dec.Code())
+			}
+			if dec := taskboundary.CheckTransferPath(bc, home, tc.sessionCwd, outTarget); !dec.Denied() || dec.Code() != "writable_roots" {
+				t.Fatalf("CheckTransferPath(outside) got denied=%v code=%q, want denied/writable_roots", dec.Denied(), dec.Code())
+			}
+		})
+	}
+
+	// Any single unresolvable/non-directory root must still fail closed even when paired with a valid root.
+	for _, tc := range []struct {
+		name  string
+		roots []string
+	}{
+		{"valid root plus regular file", []string{allowed, regularFile}},
+		{"valid root plus symlink loop", []string{allowed, loopA}},
+	} {
+		t.Run("fail_closed_"+tc.name, func(t *testing.T) {
+			bc := &proto.BoundaryConstraints{WritableRoots: tc.roots}
+			if dec := taskboundary.Evaluate(bc, home, repo, repo, "Write", "", mustJSON(t, map[string]any{"file_path": inTarget}), nil, nil); !dec.Denied() || dec.Code() != "writable_roots" {
+				t.Fatalf("Evaluate(%s) got denied=%v code=%q, want denied/writable_roots", tc.name, dec.Denied(), dec.Code())
+			}
+			if dec := taskboundary.CheckTransferPath(bc, home, repo, inTarget); !dec.Denied() || dec.Code() != "writable_roots" {
+				t.Fatalf("CheckTransferPath(%s) got denied=%v code=%q, want denied/writable_roots", tc.name, dec.Denied(), dec.Code())
+			}
+		})
+	}
+}
