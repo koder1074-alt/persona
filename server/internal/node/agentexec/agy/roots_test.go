@@ -28,9 +28,17 @@ func seedBrainDir(t *testing.T, root, conv string) {
 // The environment names the directory: ANTIGRAVITY_CLI_CONFIG_DIR first, else HOME's default (#17097).
 func TestAgyRootOfEnvironment(t *testing.T) {
 	for _, c := range []struct{ env, want string }{
-		{"PATH=/bin\x00HOME=/home/u/profiles/a2\x00", "/home/u/profiles/a2/.gemini/antigravity-cli"},
+		{"PATH=/bin\x00HOME=/home/u/profiles/a2\x00", filepath.Join("/home/u/profiles/a2", ".gemini", "antigravity-cli")},
 		{"HOME=/home/u\x00ANTIGRAVITY_CLI_CONFIG_DIR=/data/agy-2\x00", "/data/agy-2"},
 		{"PATH=/bin\x00", ""},
+		{"PATH=/bin\x00HOME=/Users/Jane Doe\x00", filepath.Join("/Users/Jane Doe", ".gemini", "antigravity-cli")},
+		{"HOME=/Users/Jane Doe\x00ANTIGRAVITY_CLI_CONFIG_DIR=/Users/Jane Doe/My Profiles/agy 2\x00", "/Users/Jane Doe/My Profiles/agy 2"},
+		{"CMD=env HOME=/tmp/wrong agy\x00HOME=/home/real\x00", filepath.Join("/home/real", ".gemini", "antigravity-cli")},
+		{"NOTE=see ANTIGRAVITY_CLI_CONFIG_DIR=/wrong\x00ANTIGRAVITY_CLI_CONFIG_DIR=/real/agy\x00", "/real/agy"},
+		{"ANTIGRAVITY_CLI_CONFIG_DIR=\x00HOME=/home/fallback\x00", filepath.Join("/home/fallback", ".gemini", "antigravity-cli")},
+		{"agy --flag HOME=/Users/Jane Doe PATH=/usr/bin\n", filepath.Join("/Users/Jane Doe", ".gemini", "antigravity-cli")},
+		{"agy ANTIGRAVITY_CLI_CONFIG_DIR=/Users/Jane Doe/agy work HOME=/Users/Jane Doe PATH=/usr/bin\n", "/Users/Jane Doe/agy work"},
+		{"agy ANTIGRAVITY_CLI_CONFIG_DIR= HOME=/Users/Jane Doe PATH=/usr/bin\n", filepath.Join("/Users/Jane Doe", ".gemini", "antigravity-cli")},
 	} {
 		if got := agy.RootFromEnvBytes([]byte(c.env)); got != c.want {
 			t.Errorf("RootFromEnvBytes(%q) = %q, want %q", c.env, got, c.want)

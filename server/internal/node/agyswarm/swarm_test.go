@@ -365,6 +365,12 @@ func TestRootHelpersAndScanGate(t *testing.T) {
 	if got := agyswarm.RootFromEnvBytes([]byte("HOME=/tmp/h\x00ANTIGRAVITY_CLI_CONFIG_DIR=/tmp/cfg\x00")); got != "/tmp/cfg" {
 		t.Fatalf("RootFromEnvBytes = %q", got)
 	}
+	if got := agyswarm.RootFromEnvBytes([]byte("CMD=env HOME=/tmp/wrong agy\x00HOME=/Users/Jane Doe\x00")); got != filepath.Join("/Users/Jane Doe", ".gemini", "antigravity-cli") {
+		t.Fatalf("RootFromEnvBytes(nul spaces + embedded) = %q", got)
+	}
+	if got := agyswarm.RootFromEnvBytes([]byte("agy ANTIGRAVITY_CLI_CONFIG_DIR=/Users/Jane Doe/agy work PATH=/usr/bin\n")); got != "/Users/Jane Doe/agy work" {
+		t.Fatalf("RootFromEnvBytes(ps spaces) = %q", got)
+	}
 
 	root2 := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root2, "brain"), 0o755); err != nil {
