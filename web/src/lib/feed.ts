@@ -29,6 +29,7 @@ import type { ConversationTray } from "./conversation-tray-wire";
 import { timeNs } from "./times";
 import { MountReferences } from "./mount-references";
 import {
+  U7_DEFAULT_ANCHOR_WINDOW_LIMIT,
   u7BuildAnchorIndex,
   u7ClearFloorInclusive,
   u7CompareTime,
@@ -650,6 +651,7 @@ function resetFeedConversationMemory() {
   causalHighWater.clear();
   causalGenerations.clear();
   feedBranchRewinds.clear();
+  rewindWindowCaches.clear();
   deferredRewindCards.clear();
   branchRewriteBumps.clear();
   settledFallbacks.clear();
@@ -806,6 +808,7 @@ function applyClearFloorAtSnapshot(conversation: string, nextAt: bigint): void {
   clearConversationCardSnapshot(conversation);
   settledFallbacks.delete(conversation);
   feedBranchRewinds.delete(conversation);
+  dropRewindWindowCache(conversation);
   clearDeferredRewindCards(conversation);
   const beforeClearFeeds = { ...st.beforeClearFeeds };
   const taskCards = { ...st.taskCards };
@@ -894,6 +897,7 @@ function applyClearBoundary(conversation: string, nextAt: bigint | undefined, ne
   const clearEpochCap = reconcileBranchRewriteBumps(conversation, clearFloorSeqs.get(conversation));
   settledFallbacks.delete(conversation);
   feedBranchRewinds.delete(conversation);
+  dropRewindWindowCache(conversation);
   clearDeferredRewindCards(conversation);
   const current = st.feeds[conversation] ?? [];
   for (const item of current) recordFeedCausalHighWater(conversation, item);
@@ -1189,6 +1193,11 @@ export function receiveFeedItems(items: FeedItem[]) {
   received(items);
 }
 
+/** Explicit constant upper bound for a stored branch-rewind anchor window and its companion anchor sets/maps.
+ *  Keeps the rewind filter bounded (R4) while still holding every anchor of the current live transcript window
+ *  (when that window fits) plus recent non-live history. Shared with the cross-client contract constant. */
+export const FEED_BRANCH_REWIND_ANCHOR_LIMIT = U7_DEFAULT_ANCHOR_WINDOW_LIMIT;
+
 export interface FeedBranchRewind {
   /** Inclusive effective causal sequence boundary of the retracted transcript tail. */
   toTurn: number;
@@ -1202,6 +1211,13 @@ export interface FeedBranchRewind {
   removedTurnIds?: ReadonlySet<string>;
   /** Exact card ids retired at the rewrite; when set, only these cards retire so later cards are unaffected. */
   retiredCardIds?: ReadonlySet<string>;
+  /** True when the bounded retraction evidence overflowed. Anchorless/turn-only cards not proven alive fail closed
+   *  instead of defaulting to keep: retire when the full transcript is loaded, defer while older history is pending. */
+  removedItemIdsTruncated?: boolean;
+  removedTurnIdsTruncated?: boolean;
+  retiredCardIdsTruncated?: boolean;
+  /** Turn identities proven present in the authoritative loaded transcript (item ids and item turn_id values). */
+  survivingTurnIds?: ReadonlySet<string>;
   /** Pre-rewrite causal generation; cards carrying a newer causal_epoch are genuine post-rewrite replacements. */
   rewriteEpoch?: number;
   /** Lowest transcript item seq visible after the rewrite; lets an out-of-order clear boundary tell a post-clear page
@@ -1218,9 +1234,173 @@ function nonEmptyId(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
+const EMPTY_ANCHOR_IDS: ReadonlySet<string> = new Set();
+
+/** Keep the newest entries of a bounded anchor set (Set iteration order is oldest -> newest). */
+function limitRewindIds(
+  ids: ReadonlySet<string> | undefined,
+  limit = FEED_BRANCH_REWIND_ANCHOR_LIMIT,
+): ReadonlySet<string> | undefined {
+  if (!ids || ids.size <= limit) return ids;
+  const list = [...ids];
+  return new Set(list.slice(list.length - limit));
+}
+
+/** Limit a structural retraction set and remember whether evidence was evicted. */
+function limitRewindIdsWithFlag(
+  ids: ReadonlySet<string> | undefined,
+  alreadyTruncated: boolean | undefined,
+  limit = FEED_BRANCH_REWIND_ANCHOR_LIMIT,
+): { ids: ReadonlySet<string> | undefined; truncated: true | undefined } {
+  if (!ids) {
+    return { ids: undefined, truncated: alreadyTruncated ? true : undefined };
+  }
+  if (ids.size <= limit) {
+    return { ids, truncated: alreadyTruncated ? true : undefined };
+  }
+  const list = [...ids];
+  return { ids: new Set(list.slice(list.length - limit)), truncated: true };
+}
+
+/** Bound the turn-proof set, keeping turn identities referenced by active/deferred cards first. */
+function capTurnProofIds(
+  ids: ReadonlySet<string> | undefined,
+  priority: ReadonlySet<string>,
+  limit = FEED_BRANCH_REWIND_ANCHOR_LIMIT,
+): ReadonlySet<string> | undefined {
+  if (!ids) return undefined;
+  if (ids.size <= limit) return ids;
+  const next = new Set<string>();
+  for (const id of priority) {
+    if (next.size >= limit) break;
+    if (ids.has(id)) next.add(id);
+  }
+  if (next.size < limit) {
+    const remaining = [...ids].filter((id) => !next.has(id));
+    const room = limit - next.size;
+    for (const id of remaining.slice(Math.max(0, remaining.length - room))) next.add(id);
+  }
+  return next;
+}
+
+/** Bound the anchor sequence map, keeping live-window ids first and then the newest stored history. */
+function capAnchorCausalSeqs(
+  seqs: ReadonlyMap<string, number> | undefined,
+  priority: ReadonlySet<string>,
+  limit = FEED_BRANCH_REWIND_ANCHOR_LIMIT,
+): ReadonlyMap<string, number> | undefined {
+  if (!seqs) return undefined;
+  if (seqs.size <= limit) return seqs;
+  const next = new Map<string, number>();
+  for (const id of priority) {
+    if (next.size >= limit) break;
+    const seq = seqs.get(id);
+    if (seq !== undefined) next.set(id, seq);
+  }
+  if (next.size < limit) {
+    const remaining: [string, number][] = [];
+    for (const [id, seq] of seqs) {
+      if (!next.has(id)) remaining.push([id, seq]);
+    }
+    const room = limit - next.size;
+    for (const [id, seq] of remaining.slice(Math.max(0, remaining.length - room))) next.set(id, seq);
+  }
+  return next;
+}
+
+/** Enforce the explicit constant bound on every branch-rewind anchor and retraction collection. */
+function boundBranchRewind(
+  rewind: FeedBranchRewind,
+  limit = FEED_BRANCH_REWIND_ANCHOR_LIMIT,
+  priorityTurnIds?: ReadonlySet<string>,
+): FeedBranchRewind {
+  const visibleItemIds = limitRewindIds(rewind.visibleItemIds, limit);
+  const anchorCausalSeqs = capAnchorCausalSeqs(rewind.anchorCausalSeqs, visibleItemIds ?? EMPTY_ANCHOR_IDS, limit);
+  const removedItems = limitRewindIdsWithFlag(rewind.removedItemIds, rewind.removedItemIdsTruncated, limit);
+  const removedTurns = limitRewindIdsWithFlag(rewind.removedTurnIds, rewind.removedTurnIdsTruncated, limit);
+  const retiredCards = limitRewindIdsWithFlag(rewind.retiredCardIds, rewind.retiredCardIdsTruncated, limit);
+  const survivingTurnIds = capTurnProofIds(rewind.survivingTurnIds, priorityTurnIds ?? EMPTY_ANCHOR_IDS, limit);
+  const changed = visibleItemIds !== rewind.visibleItemIds
+    || anchorCausalSeqs !== rewind.anchorCausalSeqs
+    || removedItems.ids !== rewind.removedItemIds
+    || removedTurns.ids !== rewind.removedTurnIds
+    || retiredCards.ids !== rewind.retiredCardIds
+    || removedItems.truncated !== rewind.removedItemIdsTruncated
+    || removedTurns.truncated !== rewind.removedTurnIdsTruncated
+    || retiredCards.truncated !== rewind.retiredCardIdsTruncated
+    || survivingTurnIds !== rewind.survivingTurnIds;
+  if (!changed) return rewind;
+  const next: FeedBranchRewind = {
+    ...rewind,
+    visibleItemIds,
+    anchorCausalSeqs,
+    removedItemIds: removedItems.ids,
+    removedTurnIds: removedTurns.ids,
+    retiredCardIds: retiredCards.ids,
+  };
+  if (removedItems.truncated) next.removedItemIdsTruncated = true;
+  else delete next.removedItemIdsTruncated;
+  if (removedTurns.truncated) next.removedTurnIdsTruncated = true;
+  else delete next.removedTurnIdsTruncated;
+  if (retiredCards.truncated) next.retiredCardIdsTruncated = true;
+  else delete next.retiredCardIdsTruncated;
+  if (survivingTurnIds) next.survivingTurnIds = survivingTurnIds;
+  else delete next.survivingTurnIds;
+  return next;
+}
+
+function hasTruncatedRetractionEvidence(rewind: FeedBranchRewind): boolean {
+  return Boolean(
+    rewind.removedItemIdsTruncated
+    || rewind.removedTurnIdsTruncated
+    || rewind.retiredCardIdsTruncated,
+  );
+}
+
+function hasIncompleteRetractionEvidence(rewind: FeedBranchRewind): boolean {
+  return hasTruncatedRetractionEvidence(rewind)
+    || (rewind.removedItemIds?.size ?? 0) > FEED_BRANCH_REWIND_ANCHOR_LIMIT
+    || (rewind.removedTurnIds?.size ?? 0) > FEED_BRANCH_REWIND_ANCHOR_LIMIT
+    || (rewind.retiredCardIds?.size ?? 0) > FEED_BRANCH_REWIND_ANCHOR_LIMIT;
+}
+
+function collectCardTurnIds(cards: Iterable<FeedItem>, target: Set<string>): Set<string> {
+  for (const card of cards) {
+    const turnId = nonEmptyId(card.turn_id);
+    if (turnId !== null) target.add(turnId);
+  }
+  return target;
+}
+
+function collectProtectedTurnIds(conversation: string, deferred?: Map<string, FeedItem>): Set<string> {
+  const ids = new Set<string>();
+  collectCardTurnIds(st.feeds[conversation] ?? [], ids);
+  if (deferred) collectCardTurnIds(deferred.values(), ids);
+  return ids;
+}
+
+type RewindTranscriptItem = Pick<Item, "id" | "seq" | "causal_seq" | "turn_id">;
+
+function addItemTurnIdentities(item: RewindTranscriptItem, target: Set<string>): void {
+  const id = nonEmptyId(item.id);
+  if (id !== null) target.add(id);
+  const turnId = nonEmptyId(item.turn_id);
+  if (turnId !== null) target.add(turnId);
+}
+
+function rewindTranscriptSeq(item: Pick<Item, "seq" | "causal_seq">): number {
+  const transcriptSeq = typeof item.seq === "number" && Number.isFinite(item.seq) && item.seq > 0
+    ? item.seq
+    : u7WebItemCausalSeq(item);
+  return transcriptSeq > 0 ? transcriptSeq : 0;
+}
+
 /** Three-way branch-rewind verdict for one card. Never compares a card's independent feed `causal_seq` counter with
  *  transcript-space sequences: only transcript-item anchor sequences (`anchorCausalSeqs` / `visibleItemIds`) and
- *  explicit removals decide retirement, while unknown anchors are deferred until their transcript item arrives. */
+ *  explicit removals decide retirement, while unknown anchors are deferred until their transcript item arrives. A
+ *  turn-only or anchorless card whose structural retraction evidence was bounded fails closed instead of defaulting to
+ *  keep: it retires once the full authoritative transcript is loaded and stays deferred while older history is pending,
+ *  unless an authoritative surviving transcript item/turn proves it alive. */
 export type FeedBranchRewindVerdict = "keep" | "defer" | "retire";
 
 export function feedCardBranchRewindVerdict(card: FeedItem, rewind: FeedBranchRewind): FeedBranchRewindVerdict {
@@ -1233,12 +1413,20 @@ export function feedCardBranchRewindVerdict(card: FeedItem, rewind: FeedBranchRe
     && (u7PositiveInt(card.causal_epoch) ?? 0) > rewind.rewriteEpoch;
   if (rewind.retiredCardIds?.has(card.id)) return postRewriteReplacement ? "keep" : "retire";
   if (postRewriteReplacement) return "keep";
-  if (anchor === null) return "keep";
-  const anchorSeq = rewind.anchorCausalSeqs?.get(anchor);
-  if (anchorSeq !== undefined) return anchorSeq > rewind.toTurn ? "retire" : "keep";
-  if (rewind.visibleItemIds?.has(anchor)) return "keep";
-  if (!rewind.visibleItemIds && !rewind.anchorCausalSeqs) return "keep";
-  return "defer";
+  if (anchor !== null) {
+    const anchorSeq = rewind.anchorCausalSeqs?.get(anchor);
+    if (anchorSeq !== undefined) return anchorSeq > rewind.toTurn ? "retire" : "keep";
+    if (rewind.visibleItemIds?.has(anchor)) return "keep";
+    if (!rewind.visibleItemIds && !rewind.anchorCausalSeqs) return "keep";
+    return "defer";
+  }
+  if (turn !== null && (rewind.visibleItemIds?.has(turn) || rewind.survivingTurnIds?.has(turn))) {
+    return "keep";
+  }
+  if (hasIncompleteRetractionEvidence(rewind)) {
+    return rewind.earlierHistoryPending ? "defer" : "retire";
+  }
+  return "keep";
 }
 
 /** Whether a branch rewind keeps a feed card visible in the active feed or timeline. Deferred unknown-anchor cards
@@ -1251,7 +1439,13 @@ function mergeBranchRewind(previous: FeedBranchRewind | undefined, next: FeedBra
   const removedItemIds = new Set([...(previous?.removedItemIds ?? []), ...(next.removedItemIds ?? [])]);
   const removedTurnIds = new Set([...(previous?.removedTurnIds ?? []), ...(next.removedTurnIds ?? [])]);
   const retiredCardIds = new Set([...(previous?.retiredCardIds ?? []), ...(next.retiredCardIds ?? [])]);
-  return {
+  let survivingTurnIds: ReadonlySet<string> | undefined;
+  if (next.survivingTurnIds && previous?.survivingTurnIds) {
+    survivingTurnIds = new Set([...previous.survivingTurnIds, ...next.survivingTurnIds]);
+  } else {
+    survivingTurnIds = next.survivingTurnIds ?? previous?.survivingTurnIds;
+  }
+  const merged: FeedBranchRewind = {
     ...next,
     anchorCausalSeqs: next.anchorCausalSeqs ?? previous?.anchorCausalSeqs,
     visibleItemIds: next.visibleItemIds ?? previous?.visibleItemIds,
@@ -1262,6 +1456,15 @@ function mergeBranchRewind(previous: FeedBranchRewind | undefined, next: FeedBra
     retiredCardIds: retiredCardIds.size ? retiredCardIds : undefined,
     replacementCards: next.replacementCards,
   };
+  if (next.removedItemIdsTruncated || previous?.removedItemIdsTruncated) merged.removedItemIdsTruncated = true;
+  else delete merged.removedItemIdsTruncated;
+  if (next.removedTurnIdsTruncated || previous?.removedTurnIdsTruncated) merged.removedTurnIdsTruncated = true;
+  else delete merged.removedTurnIdsTruncated;
+  if (next.retiredCardIdsTruncated || previous?.retiredCardIdsTruncated) merged.retiredCardIdsTruncated = true;
+  else delete merged.retiredCardIdsTruncated;
+  if (survivingTurnIds) merged.survivingTurnIds = survivingTurnIds;
+  else delete merged.survivingTurnIds;
+  return merged;
 }
 
 function deferRewindCard(conversation: string, card: FeedItem): void {
@@ -1303,57 +1506,331 @@ function clearDeferredRewindCards(conversation: string): void {
   deferredRewindCards.delete(conversation);
 }
 
+interface RewindWindowCache {
+  arrayRef: WeakRef<readonly RewindTranscriptItem[]>;
+  length: number;
+  firstItem: RewindTranscriptItem | undefined;
+  lastItem: RewindTranscriptItem | undefined;
+  minSeq: number | undefined;
+  saturated: boolean;
+  /** Non-saturated: every unique live item id in snapshot order. Saturated: the newest limit live ids. */
+  liveIds: string[];
+  /** Selected historical (non-live) ids kept in the bounded window, oldest first. */
+  historicalIds: string[];
+}
+
+const rewindWindowCaches = new Map<string, RewindWindowCache>();
+
+function dropRewindWindowCache(conversation: string): void {
+  rewindWindowCaches.delete(conversation);
+}
+
+function sameIdMembership(set: ReadonlySet<string> | undefined, ordered: readonly string[]): boolean {
+  if (!set) return ordered.length === 0;
+  if (set.size !== ordered.length) return false;
+  for (const id of ordered) if (!set.has(id)) return false;
+  return true;
+}
+
+function sameIdSet(a: ReadonlySet<string> | undefined, b: ReadonlySet<string> | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
+interface RewindWindowSelection {
+  saturated: boolean;
+  /** Live ids retained for incremental cache reuse: newest limit raw live ids, or all live ids when unsaturated. */
+  liveIds: string[];
+  keptHistorical: string[];
+  ordered: string[];
+}
+
+function chooseRewindWindow(
+  allLive: readonly string[],
+  historicalCandidates: readonly string[],
+  protectedAnchors: ReadonlySet<string>,
+  limit: number,
+  alreadySaturated: boolean,
+): RewindWindowSelection {
+  const saturated = alreadySaturated || allLive.length > limit;
+  if (!saturated) {
+    const liveSet = new Set(allLive);
+    const historical = historicalCandidates.filter((id) => !liveSet.has(id));
+    const room = Math.max(0, limit - allLive.length);
+    const keptHistorical = historical.length > room ? historical.slice(historical.length - room) : [...historical];
+    return {
+      saturated: false,
+      liveIds: [...allLive],
+      keptHistorical,
+      ordered: [...keptHistorical, ...allLive],
+    };
+  }
+  const rawLiveIds = allLive.length > limit ? allLive.slice(allLive.length - limit) : [...allLive];
+  const chosen = new Set<string>();
+  for (const id of allLive) {
+    if (chosen.size >= limit) break;
+    if (protectedAnchors.has(id)) chosen.add(id);
+  }
+  for (let index = allLive.length - 1; index >= 0 && chosen.size < limit; index--) {
+    chosen.add(allLive[index]!);
+  }
+  const selectedLive = allLive.filter((id) => chosen.has(id));
+  const room = Math.max(0, limit - selectedLive.length);
+  const historical = historicalCandidates.filter((id) => !chosen.has(id));
+  const keptHistorical = room > 0 && historical.length ? historical.slice(Math.max(0, historical.length - room)) : [];
+  return {
+    saturated: true,
+    liveIds: rawLiveIds,
+    keptHistorical,
+    ordered: [...keptHistorical, ...selectedLive],
+  };
+}
+
+function protectedDeferredAnchors(deferred: Map<string, FeedItem> | undefined, liveKnown: ReadonlySet<string>): Set<string> {
+  const protectedAnchors = new Set<string>();
+  if (!deferred?.size) return protectedAnchors;
+  for (const card of deferred.values()) {
+    const anchor = nonEmptyId(card.after_item_id);
+    if (anchor !== null && liveKnown.has(anchor)) protectedAnchors.add(anchor);
+  }
+  return protectedAnchors;
+}
+
+function collectSurvivingTurnProof(
+  current: FeedBranchRewind,
+  items: readonly RewindTranscriptItem[],
+  conversation: string,
+  deferred: Map<string, FeedItem> | undefined,
+): ReadonlySet<string> | undefined {
+  if (!hasTruncatedRetractionEvidence(current)) return current.survivingTurnIds;
+  const proof = new Set(current.survivingTurnIds ?? []);
+  for (const item of items) addItemTurnIdentities(item, proof);
+  return capTurnProofIds(proof, collectProtectedTurnIds(conversation, deferred));
+}
+
 /** Extend a stored branch rewind with transcript items loaded after the rewrite (older pages when scrolling up, or
  *  newer pages of a live turn), so deferred cards anchored to them promote into the active feed and timeline. Unknown
  *  anchors are never discarded solely because earlier history has finished loading: a forward card may arrive before
- *  its transcript item does. */
+ *  its transcript item does. Unchanged and tail-appended snapshots use an identity/boundary-checked incremental path so
+ *  streaming ticks stay proportional to the delta plus the bounded window instead of rescanning all loaded history. */
 export function extendFeedBranchRewindTranscript(
   conversation: string,
-  items: readonly Pick<Item, "id" | "seq" | "causal_seq">[],
+  items: readonly RewindTranscriptItem[],
   earlierHistoryPending: boolean,
 ): FeedBranchRewind | undefined {
-  const current = feedBranchRewinds.get(conversation);
-  if (!current) return undefined;
-  const visibleItemIds = new Set(current.visibleItemIds ?? []);
-  let visibleTranscriptMinSeq = current.visibleTranscriptMinSeq;
-  let changed = earlierHistoryPending !== Boolean(current.earlierHistoryPending);
-  for (const item of items) {
-    const id = nonEmptyId(item.id);
-    if (id === null) continue;
-    if (!visibleItemIds.has(id)) {
-      visibleItemIds.add(id);
-      changed = true;
-    }
-    const transcriptSeq = typeof item.seq === "number" && Number.isFinite(item.seq) && item.seq > 0
-      ? item.seq
-      : u7WebItemCausalSeq(item);
-    if (transcriptSeq > 0 && (visibleTranscriptMinSeq === undefined || transcriptSeq < visibleTranscriptMinSeq)) {
-      visibleTranscriptMinSeq = transcriptSeq;
-      changed = true;
+  const stored = feedBranchRewinds.get(conversation);
+  if (!stored) {
+    dropRewindWindowCache(conversation);
+    return undefined;
+  }
+  const boundedCurrent = boundBranchRewind(stored);
+  if (boundedCurrent !== stored) feedBranchRewinds.set(conversation, boundedCurrent);
+  const current = boundedCurrent;
+  const limit = FEED_BRANCH_REWIND_ANCHOR_LIMIT;
+  const currentVisible = current.visibleItemIds;
+  const currentAnchors = current.anchorCausalSeqs;
+  const deferred = deferredRewindCards.get(conversation);
+  const cache = rewindWindowCaches.get(conversation);
+  const previousArray = cache?.arrayRef.deref();
+  const sameSnapshot = Boolean(cache && previousArray === items && items.length === cache!.length);
+  let tailDelta: number | undefined;
+  let prefixDelta: number | undefined;
+  if (cache && !sameSnapshot && items.length > cache.length && cache.length > 0
+      && cache.firstItem !== undefined && cache.lastItem !== undefined) {
+    const delta = items.length - cache.length;
+    if (delta <= limit) {
+      if (items[0] === cache.firstItem && items[cache.length - 1] === cache.lastItem) tailDelta = delta;
+      else if (items[delta] === cache.firstItem && items[items.length - 1] === cache.lastItem) prefixDelta = delta;
     }
   }
-  let next: FeedBranchRewind = changed
+
+  let visibleTranscriptMinSeq = current.visibleTranscriptMinSeq;
+  let anchorUpdates: [string, number][] | undefined;
+  let selection: RewindWindowSelection | undefined;
+  let fastItems: readonly RewindTranscriptItem[] = [];
+  let fastHandled = false;
+
+  if (cache && (sameSnapshot || tailDelta !== undefined || prefixDelta !== undefined)) {
+    const deltaStart = sameSnapshot ? items.length : tailDelta !== undefined ? cache!.length : 0;
+    const deltaEnd = sameSnapshot ? items.length : tailDelta !== undefined ? items.length : prefixDelta!;
+    const deltaItems = items.slice(deltaStart, deltaEnd);
+    const deltaIds: string[] = [];
+    const deltaSeen = new Set<string>();
+    const knownIds = new Set<string>([...cache.liveIds, ...cache.historicalIds]);
+    let validDelta = true;
+    // A deferred anchor outside the bounded cache may still be a live item beyond the retained window or a historical
+    // id: fall back to the full snapshot scan so protection stays exact when the cache cannot prove membership.
+    if (deferred?.size) {
+      for (const card of deferred.values()) {
+        const anchor = nonEmptyId(card.after_item_id);
+        if (anchor !== null && !knownIds.has(anchor)) {
+          validDelta = false;
+          break;
+        }
+      }
+    }
+    for (const item of validDelta ? deltaItems : []) {
+      const id = nonEmptyId(item.id);
+      if (id === null) continue;
+      if (deltaSeen.has(id) || knownIds.has(id)) {
+        validDelta = false;
+        break;
+      }
+      deltaSeen.add(id);
+      deltaIds.push(id);
+      const transcriptSeq = rewindTranscriptSeq(item);
+      if (transcriptSeq > 0 && (visibleTranscriptMinSeq === undefined || transcriptSeq < visibleTranscriptMinSeq)) {
+        visibleTranscriptMinSeq = transcriptSeq;
+      }
+      if (currentAnchors) {
+        if (currentAnchors.has(id) && currentAnchors.get(id) !== transcriptSeq && transcriptSeq > 0) {
+          if (!anchorUpdates) anchorUpdates = [];
+          anchorUpdates.push([id, transcriptSeq]);
+        }
+      }
+    }
+    if (validDelta) {
+      const allLive = tailDelta !== undefined
+        ? [...cache.liveIds, ...deltaIds]
+        : prefixDelta !== undefined
+          ? [...deltaIds, ...cache.liveIds]
+          : [...cache.liveIds];
+      const knownLive = new Set(allLive);
+      const protectedAnchors = protectedDeferredAnchors(deferred, knownLive);
+      selection = chooseRewindWindow(allLive, cache.historicalIds, protectedAnchors, limit, cache.saturated);
+      fastItems = deltaItems;
+      fastHandled = true;
+    }
+  }
+
+  if (!fastHandled) {
+    for (const item of items) {
+      const id = nonEmptyId(item.id);
+      if (id === null) continue;
+      const transcriptSeq = rewindTranscriptSeq(item);
+      if (transcriptSeq > 0 && (visibleTranscriptMinSeq === undefined || transcriptSeq < visibleTranscriptMinSeq)) {
+        visibleTranscriptMinSeq = transcriptSeq;
+      }
+    }
+    if (currentAnchors) {
+      for (const item of items) {
+        const id = nonEmptyId(item.id);
+        if (id === null) continue;
+        const transcriptSeq = rewindTranscriptSeq(item);
+        if (transcriptSeq <= 0) continue;
+        if (currentAnchors.has(id) && currentAnchors.get(id) !== transcriptSeq) {
+          if (!anchorUpdates) anchorUpdates = [];
+          anchorUpdates.push([id, transcriptSeq]);
+        }
+      }
+    }
+    const liveSet = new Set<string>();
+    const liveIds: string[] = [];
+    for (const item of items) {
+      const id = nonEmptyId(item.id);
+      if (id === null || liveSet.has(id)) continue;
+      liveSet.add(id);
+      liveIds.push(id);
+    }
+    const protectedAnchors = new Set<string>();
+    if (deferred?.size) {
+      for (const card of deferred.values()) {
+        const anchor = nonEmptyId(card.after_item_id);
+        if (anchor !== null && liveSet.has(anchor)) protectedAnchors.add(anchor);
+      }
+    }
+    const historical: string[] = [];
+    if (currentVisible) {
+      for (const id of currentVisible) {
+        if (!liveSet.has(id)) historical.push(id);
+      }
+    }
+    selection = chooseRewindWindow(liveIds, historical, protectedAnchors, limit, false);
+  }
+
+  const pendingChanged = earlierHistoryPending !== Boolean(current.earlierHistoryPending);
+  const minSeqChanged = visibleTranscriptMinSeq !== current.visibleTranscriptMinSeq;
+  const ordered = selection!.ordered;
+  const visibleChanged = !sameIdMembership(currentVisible, ordered);
+  let nextAnchors: ReadonlyMap<string, number> | undefined = currentAnchors;
+  let anchorsChanged = false;
+  if (currentAnchors && anchorUpdates) {
+    const updated = new Map(currentAnchors);
+    for (const [id, seq] of anchorUpdates) updated.set(id, seq);
+    nextAnchors = updated;
+    anchorsChanged = true;
+  }
+  if (nextAnchors && nextAnchors.size > limit) {
+    const priority = visibleChanged || !currentVisible ? new Set(ordered) : currentVisible;
+    nextAnchors = capAnchorCausalSeqs(nextAnchors, priority, limit);
+    anchorsChanged = true;
+  }
+  let nextSurvivingTurnIds = current.survivingTurnIds;
+  if (hasTruncatedRetractionEvidence(current)) {
+    if (fastHandled) {
+      const proof = new Set(current.survivingTurnIds ?? []);
+      for (const item of fastItems) addItemTurnIdentities(item, proof);
+      nextSurvivingTurnIds = capTurnProofIds(proof, collectProtectedTurnIds(conversation, deferred), limit);
+    } else {
+      nextSurvivingTurnIds = collectSurvivingTurnProof(current, items, conversation, deferred);
+    }
+    if (sameIdSet(nextSurvivingTurnIds, current.survivingTurnIds)) nextSurvivingTurnIds = current.survivingTurnIds;
+  }
+  const survivingChanged = nextSurvivingTurnIds !== current.survivingTurnIds;
+  let next: FeedBranchRewind = visibleChanged || minSeqChanged || pendingChanged || anchorsChanged || survivingChanged
     ? {
       ...current,
-      visibleItemIds,
-      ...(visibleTranscriptMinSeq !== undefined ? { visibleTranscriptMinSeq } : {}),
-      earlierHistoryPending,
+      ...(visibleChanged ? { visibleItemIds: new Set(ordered) } : {}),
+      ...(anchorsChanged ? { anchorCausalSeqs: nextAnchors } : {}),
+      ...(minSeqChanged && visibleTranscriptMinSeq !== undefined ? { visibleTranscriptMinSeq } : {}),
+      ...(pendingChanged ? { earlierHistoryPending } : {}),
+      ...(survivingChanged ? { survivingTurnIds: nextSurvivingTurnIds } : {}),
     }
     : current;
-  let promoted: FeedItem[] = [];
-  const deferred = deferredRewindCards.get(conversation);
+  rewindWindowCaches.set(conversation, {
+    arrayRef: sameSnapshot && cache ? cache.arrayRef : new WeakRef(items),
+    length: items.length,
+    firstItem: items[0],
+    lastItem: items[items.length - 1],
+    minSeq: visibleTranscriptMinSeq,
+    saturated: selection!.saturated,
+    liveIds: selection!.liveIds,
+    historicalIds: selection!.keptHistorical,
+  });
+
+  const promoted: FeedItem[] = [];
+  const retiredNow: string[] = [];
+  const priorityTurnIds = collectProtectedTurnIds(conversation, deferred);
   if (deferred?.size) {
     const remaining: FeedItem[] = [];
-    const retiredNow: string[] = [];
     for (const card of deferred.values()) {
       const verdict = feedCardBranchRewindVerdict(card, next);
       if (verdict === "keep") promoted.push(card);
       else if (verdict === "retire") retiredNow.push(card.id);
       else remaining.push(card);
     }
-    replaceDeferredRewindCards(conversation, remaining);
-    if (retiredNow.length) {
-      next = { ...next, retiredCardIds: new Set([...(next.retiredCardIds ?? []), ...retiredNow]) };
+    if (promoted.length || retiredNow.length) {
+      replaceDeferredRewindCards(conversation, remaining);
+    }
+  }
+  if (retiredNow.length) {
+    const retired = limitRewindIdsWithFlag(
+      new Set([...(next.retiredCardIds ?? []), ...retiredNow]),
+      next.retiredCardIdsTruncated,
+      limit,
+    );
+    next = {
+      ...next,
+      retiredCardIds: retired.ids,
+    };
+    if (retired.truncated) next.retiredCardIdsTruncated = true;
+    else delete next.retiredCardIdsTruncated;
+    if (retired.truncated && next.survivingTurnIds === undefined) {
+      const proof = new Set<string>();
+      for (const item of items) addItemTurnIdentities(item, proof);
+      next.survivingTurnIds = capTurnProofIds(proof, priorityTurnIds, limit);
     }
   }
   if (next !== current) feedBranchRewinds.set(conversation, next);
@@ -1368,6 +1845,7 @@ export function extendFeedBranchRewindTranscript(
  *  rewrites or a conversation resets. */
 export function clearFeedBranchRewind(conversation: string): void {
   feedBranchRewinds.delete(conversation);
+  dropRewindWindowCache(conversation);
   clearDeferredRewindCards(conversation);
 }
 
@@ -1379,11 +1857,13 @@ export function applyFeedBranchRewind(conversation: string, rewind: FeedBranchRe
   const highWater = causalHighWater.get(conversation);
   const beforeAnyClearFence = !clearFences.has(conversation);
   const nextGeneration = Math.max(generation + 1, highWater?.epoch ?? 0);
+  dropRewindWindowCache(conversation);
+  // Classify every in-memory card against the complete merged retraction evidence before bounding the retained
+  // state; bounding flags any overflow so later stale pages fail closed instead of resurrecting retracted cards.
   let context = mergeBranchRewind(feedBranchRewinds.get(conversation), {
     ...rewind,
     rewriteEpoch: rewind.rewriteEpoch ?? generation,
   });
-  feedBranchRewinds.set(conversation, context);
   settledFallbacks.delete(conversation);
   if (clearFences.has(conversation)) clearFenceProvisional.set(conversation, false);
   causalGenerations.set(conversation, nextGeneration);
@@ -1421,9 +1901,32 @@ export function applyFeedBranchRewind(conversation: string, rewind: FeedBranchRe
   const deferredWithoutReplaced = deferred.filter((card) => !replacementIds.has(card.id));
   replaceDeferredRewindCards(conversation, deferredWithoutReplaced);
   if (newlyRetired.size) {
-    context = { ...context, retiredCardIds: new Set([...(context.retiredCardIds ?? []), ...newlyRetired]) };
-    feedBranchRewinds.set(conversation, context);
+    context = {
+      ...context,
+      retiredCardIds: new Set([...(context.retiredCardIds ?? []), ...newlyRetired]),
+    };
   }
+  const willTruncate = Boolean(
+    context.removedItemIdsTruncated
+    || context.removedTurnIdsTruncated
+    || context.retiredCardIdsTruncated
+    || (context.removedItemIds?.size ?? 0) > FEED_BRANCH_REWIND_ANCHOR_LIMIT
+    || (context.removedTurnIds?.size ?? 0) > FEED_BRANCH_REWIND_ANCHOR_LIMIT
+    || (context.retiredCardIds?.size ?? 0) > FEED_BRANCH_REWIND_ANCHOR_LIMIT
+  );
+  const priorityTurnIds = new Set<string>();
+  collectCardTurnIds(keptWithoutReplaced, priorityTurnIds);
+  collectCardTurnIds(deferredWithoutReplaced, priorityTurnIds);
+  collectCardTurnIds(replacement, priorityTurnIds);
+  if (willTruncate) {
+    const proof = new Set(context.survivingTurnIds ?? []);
+    if (context.visibleItemIds) {
+      for (const id of context.visibleItemIds) proof.add(id);
+    }
+    context = { ...context, survivingTurnIds: proof };
+  }
+  context = boundBranchRewind(context, FEED_BRANCH_REWIND_ANCHOR_LIMIT, priorityTurnIds);
+  feedBranchRewinds.set(conversation, context);
   for (const card of keptWithoutReplaced) recordFeedCausalHighWater(conversation, card);
   for (const card of replacement) recordFeedCausalHighWater(conversation, card);
   const merged = mergeInto(keptWithoutReplaced, [...replacement]);
@@ -2444,7 +2947,7 @@ onConversationDeleted((_mid, sid) => {
   delete feeds[sid]; delete taskCards[sid]; delete routes[sid]; delete trays[sid];
   delete beforeClearFeeds[sid]; clearFloors.delete(sid); clearFloorSeqs.delete(sid);
   clearFences.delete(sid); clearFenceProvisional.delete(sid); causalHighWater.delete(sid); causalGenerations.delete(sid);
-  feedBranchRewinds.delete(sid); deferredRewindCards.delete(sid); branchRewriteBumps.delete(sid); settledFallbacks.delete(sid); clearBoundaries.delete(sid);
+  feedBranchRewinds.delete(sid); rewindWindowCaches.delete(sid); deferredRewindCards.delete(sid); branchRewriteBumps.delete(sid); settledFallbacks.delete(sid); clearBoundaries.delete(sid);
   feedReads.delete(sid);
   again.delete(sid); todayAsked.delete(sid);
   feedChars.delete(`after:${sid}`); feedChars.delete(`before:${sid}`);
@@ -2459,7 +2962,7 @@ onConversationDeleted((_mid, sid) => {
 
 function resetFeedState() {
   st = emptyFeedState();
-  for (const memory of [feedReads, clearFloors, clearFloorSeqs, clearFences, clearFenceProvisional, causalHighWater, causalGenerations, feedBranchRewinds, deferredRewindCards, branchRewriteBumps, settledFallbacks, clearBoundaries, feedChars, itemRevisions, planRevisions, loading, again, todayAsked, reconnectFeeds]) memory.clear();
+  for (const memory of [feedReads, clearFloors, clearFloorSeqs, clearFences, clearFenceProvisional, causalHighWater, causalGenerations, feedBranchRewinds, rewindWindowCaches, deferredRewindCards, branchRewriteBumps, settledFallbacks, clearBoundaries, feedChars, itemRevisions, planRevisions, loading, again, todayAsked, reconnectFeeds]) memory.clear();
   feedMounts = new MountReferences();
   draftOwners = new WeakMap();
   feedEpoch++;

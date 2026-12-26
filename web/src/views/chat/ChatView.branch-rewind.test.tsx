@@ -1012,4 +1012,153 @@ describe("ChatView U7 branch rewind with unloaded earlier history", () => {
     expect(after).not.toContain("U7 window older causal card");
     expect(after).not.toContain("U7 window older legacy card");
   });
+
+  it("reconciles deferred older-history cards on an offline remount against the cached transcript snapshot", async () => {
+    const conversation = "u7-chat-rewind-offline-remount";
+    const fx = windowFixtures(conversation);
+    await renderWindow(conversation, [fx.u3, fx.u4, fx.u5], [fx.f4, fx.f5]);
+    await act(async () => {
+      transcriptState.update({ items: [fx.u3, fx.u4] });
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await settle();
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["f4"]);
+    await act(async () => {
+      receiveFeedItems([fx.c1]);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await settle();
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["f4"]);
+    expect(host.textContent).not.toContain("U7 window older causal card");
+
+    act(() => root.render(null));
+    const offlineFetch = vi.fn(async () => { throw new TypeError("offline"); });
+    vi.stubGlobal("fetch", offlineFetch);
+    transcriptState.reset({
+      items: [fx.u1, fx.u2, fx.u3, fx.u4],
+      hasMore: false,
+      loading: false,
+      firstRead: true,
+      history: "h-remount",
+      replaceEpoch: 1,
+      clearFloorSeq: undefined,
+    });
+    act(() => root.render(<ChatView mid="m" sid={conversation} assistant />));
+    await settle();
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["c1", "f4"]);
+    expect(host.textContent).toContain("U7 window older causal card");
+  });
+
+  it("reconciles deferred cards on a conversation switch back to a cached snapshot", async () => {
+    const conversation = "u7-chat-rewind-switch-a";
+    const other = "u7-chat-rewind-switch-b";
+    const fx = windowFixtures(conversation);
+    await renderWindow(conversation, [fx.u3, fx.u4, fx.u5], [fx.f4, fx.f5]);
+    await act(async () => {
+      transcriptState.update({ items: [fx.u3, fx.u4] });
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await settle();
+    await act(async () => {
+      receiveFeedItems([fx.c1]);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await settle();
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["f4"]);
+
+    upsertSession({ machine_id: "m", session_id: other, title: "Other", status: "idle", state: "idle", assistant: true } as Session);
+    transcriptState.reset({
+      items: [userItem("ub1", 1, "U7 other conversation question", "2026-12-20T10:01:00Z", 1)],
+      hasMore: false,
+      loading: false,
+      firstRead: true,
+      history: "h-other",
+      replaceEpoch: 0,
+      clearFloorSeq: undefined,
+    });
+    act(() => root.render(<ChatView mid="m" sid={other} assistant />));
+    await settle();
+    expect(host.textContent).not.toContain("U7 window older causal card");
+
+    transcriptState.reset({
+      items: [fx.u1, fx.u2, fx.u3, fx.u4],
+      hasMore: false,
+      loading: false,
+      firstRead: true,
+      history: "h-switch-back",
+      replaceEpoch: 1,
+      clearFloorSeq: undefined,
+    });
+    act(() => root.render(<ChatView mid="m" sid={conversation} assistant />));
+    await settle();
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["c1", "f4"]);
+    expect(host.textContent).toContain("U7 window older causal card");
+  });
+
+  it("reconciles deferred cards when leaving the before-clear history view", async () => {
+    const conversation = "u7-chat-rewind-leave-before-clear";
+    const fx = windowFixtures(conversation);
+    await renderWindow(conversation, [fx.u3, fx.u4, fx.u5], [fx.f4, fx.f5]);
+    await act(async () => {
+      transcriptState.update({ items: [fx.u3, fx.u4] });
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await settle();
+    await act(async () => {
+      receiveFeedItems([fx.c1]);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await settle();
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["f4"]);
+
+    await act(async () => {
+      transcriptState.update({ items: [fx.u1, fx.u2, fx.u3, fx.u4], hasMore: false, beforeClear: true });
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await settle();
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["f4"]);
+    expect(host.textContent).not.toContain("U7 window older causal card");
+
+    await act(async () => {
+      transcriptState.update({ beforeClear: false });
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await settle();
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["c1", "f4"]);
+    expect(host.textContent).toContain("U7 window older causal card");
+  });
+
+  it("reconciles deferred cards on a non-rewind leading-slice / prefix trim", async () => {
+    const conversation = "u7-chat-rewind-prefix-trim";
+    const fx = windowFixtures(conversation);
+    await renderWindow(conversation, [fx.u3, fx.u4, fx.u5], [fx.f4, fx.f5]);
+    await act(async () => {
+      transcriptState.update({ items: [fx.u3, fx.u4] });
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await settle();
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["f4"]);
+    const forward: FeedItem = {
+      id: "f6", conversation, at: "2026-12-20T10:06:00.100Z", kind: "notice",
+      body: { text: "U7 window prefix trim forward card" }, after_item_id: "u6", causal_seq: 66, causal_epoch: 1,
+    };
+    await act(async () => {
+      receiveFeedItems([forward]);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await settle();
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["f4"]);
+    expect(host.textContent).not.toContain("U7 window prefix trim forward card");
+    const callsBefore = feedMock.loadFeedCalls.filter((call) => call.conversation === conversation).length;
+
+    await act(async () => {
+      transcriptState.update({ items: [fx.u4, fx.u6] });
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await settle();
+    expect(getFeedState().feeds[conversation]?.map((item) => item.id)).toEqual(["f4", "f6"]);
+    expect(host.textContent).toContain("U7 window prefix trim forward card");
+    const callsAfter = feedMock.loadFeedCalls.filter((call) => call.conversation === conversation).length;
+    expect(callsAfter).toBe(callsBefore);
+  });
 });
