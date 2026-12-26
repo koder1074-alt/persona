@@ -66,6 +66,39 @@ const selectionAutofocus = selectionAutofocusLabsSource();
 const directionOutline = directionOutlineLabsSource();
 const meetingAutoJoin = meetingAutoJoinLabsSource();
 const onlineMeetings = onlineMeetingsLabsSource();
+
+function withLifecycleDetails(source: ConfigurationSource, fieldId: string, activationKey: string, rollbackKey: string): ConfigurationSource {
+  const addDetails = (raw: unknown) => {
+    const doc = raw as ConfigurationDocument;
+    return {
+      ...doc,
+      groups: doc.groups.map((group) => ({
+        ...group,
+        fields: group.fields.map((field) => field.id === fieldId ? {
+          ...field,
+          details: [
+            ...(field.details ?? []),
+            { title: t("settings-labs.activation"), description: t(activationKey) },
+            { title: t("settings-labs.rollback"), description: t(rollbackKey) },
+          ],
+        } : field),
+      })),
+    };
+  };
+  return {
+    ...source,
+    read: async (signal) => addDetails(await source.read(signal)),
+    update: async (update, signal) => addDetails(await source.update(update, signal)),
+  };
+}
+
+const projectWorkspaceFormSource = withLifecycleDetails(
+  projectWorkspaceSource,
+  "project_workspace",
+  "settings-labs.project_workspace_activation",
+  "settings-labs.project_workspace_rollback",
+);
+
 function labTocTitle(doc: ConfigurationDocument, group: ConfigurationGroup): string | undefined {
   if (group.title && group.title !== t("settings-labs.trial")) return group.title;
   if (group.fields.length === 1 && group.fields[0].title) return group.fields[0].title;
@@ -371,7 +404,7 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     sidebar_keep_place: sidebarKeepPlacePlacement.placement === "labs"
       ? targeted(sidebarKeepPlacePlacement.target?.target, form(sidebarKeepPlaceLabsSource(manager), { fieldBadge: badge("sidebar_keep_place", "keep_place") }))
       : null,
-    project_workspace: form(projectWorkspaceSource),
+    project_workspace: form(projectWorkspaceFormSource),
     kb_topic_tree: form(kbTopicTreeLabsSource(manager), { fieldBadge: badge("kb_topic_tree", "topic_tree") }),
     code_projects: form(codeProjectsLabsSource(manager), { fieldBadge: badge("code_projects", "enabled") }),
     verify_drawer: anchored("verify-drawer-lab", form(verifyDrawerLabsSource(manager), { fieldBadge: badge("verify_drawer", "enabled") })),

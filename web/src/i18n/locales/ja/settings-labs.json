@@ -116,6 +116,8 @@
   "kb_topic_tree_hint": "ナレッジマップで各トピックを所属するトピックの下に表示し、トピックのページでは 3 階層目以降も 2 階層目にまとめず、階層ごとにサブトピックを表示します。既定ではオフです。",
   "kb_topic_tree_activation": "次にナレッジマップかトピックのページを開いたときに反映されます。",
   "kb_topic_tree_rollback": "いつでもオフにすると、トピックごとに 1 本の平らな枝に戻ります。トピック、その親、ナレッジポイントはそのまま残ります。",
+  "project_workspace_activation": "このブラウザでは、プロジェクトページと方向のナレッジリンクにすぐ反映されます。",
+  "project_workspace_rollback": "オフにすると、従来のプロジェクトページとナレッジリンクに戻ります。プロジェクト、メモ、バインド、ワークスペースのファイルは保持されます。",
   "personal_todos_module_title": "個人ToDo",
   "personal_todos_module_hint": "気軽な個人メモ、チェックリスト、カレンダー、Apple リマインダーの読み込み、AI タスクへの依頼をまとめて扱えます。",
   "personal_todos_status_active": "有効",

@@ -84,12 +84,12 @@ describe("Settings › Labs", () => {
       ["rpg_role_icons", "assistant-visual-answers", "assistant-readable-work-rows", "graph-narrow"],
       ["focused_directions", "sidebar-keep-place", "code-projects", "side-workspace", "task_detail_tabs", "verify-drawer"],
       ["assistant-timeline-highlights", "assistant-switch-reference-handoff", "assistant-main-context-menu", "session-insights", "selection-menu", "selection-autofocus", "direction-outline"],
-      ["kb-topic-tree"],
+      ["project-workspace", "kb-topic-tree"],
       ["assistant-collaboration-workspace", "assistant-covered-by-task", "review-report"],
       ["assistant-agents-highlights", "terminal-local-output"],
       ["meeting-auto-join", "online-meetings", "health-main-chat", "assistant-health-strength-atlas"],
     ]);
-    expect(host.querySelectorAll("[data-configuration]")).toHaveLength(27);
+    expect(host.querySelectorAll("[data-configuration]")).toHaveLength(28);
     expect(host.querySelectorAll("[data-configuration] h2")).toHaveLength(0);
     expect([...host.querySelectorAll("[data-configuration] h3")].map((heading) => heading.textContent)).toEqual([
       t("settings-labs.visual_answers_group"),
@@ -106,7 +106,7 @@ describe("Settings › Labs", () => {
     // #40162 graduated staged_new_agent and removed its Labs card, one more;
     // #41320 graduated sidebar_derived_nav and removed its Labs card, one more;
     // #41609 retired health_workspace and health_dashboard after built-in Web Health retirement, two more.
-    expect(disclosures).toHaveLength(31);
+    expect(disclosures).toHaveLength(32);
     expect(host.querySelector('[data-settings-group="staged-new-agent-lab"]')).toBeNull();
     expect(host.querySelector('[data-configuration="staged-new-agent"]')).toBeNull();
     expect(host.querySelector('[data-configuration="sidebar-derived-nav"]')).toBeNull();

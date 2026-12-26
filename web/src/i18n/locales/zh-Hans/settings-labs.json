@@ -116,6 +116,8 @@
   "kb_topic_tree_hint": "知识导图把每个主题画在它所属的主题下面；主题页按每一级显示子主题，不再把第 3 级起并到第 2 级里。默认关闭。",
   "kb_topic_tree_activation": "下次打开知识导图或主题页时生效。",
   "kb_topic_tree_rollback": "随时关掉就回到每个主题一条平铺分支。主题、它们的上级和知识点都原样保留。",
+  "project_workspace_activation": "在当前浏览器中立即作用于项目页面和方向的知识入口。",
+  "project_workspace_rollback": "关闭后恢复原来的项目页面和知识入口；项目、笔记、绑定关系和工作区文件都会保留。",
   "personal_todos_module_title": "个人待办",
   "personal_todos_module_hint": "轻量级个人随手记、清单、日历、Apple 提醒事项导入与「交给 AI 办」委派。",
   "personal_todos_status_active": "已启用",
