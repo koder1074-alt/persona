@@ -368,42 +368,47 @@ func (m *Monitor) Quarantined() bool {
 func (m *Monitor) RecordSkipped() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	prevValid := m.hasSample
-	now, prevSample, sleepGap := m.sampleLocked(ClockSample{}, 0)
+	now, gapStart, sleepGap := m.sampleLocked(ClockSample{}, 0)
 	if sleepGap {
-		m.onSleepGapLocked(prevValid, prevSample, now)
+		m.onSleepGapLocked(gapStart, now)
 	}
 }
 
-func (m *Monitor) sampleLocked(started ClockSample, callTimeout time.Duration) (now, prev ClockSample, gap bool) {
-	prev = m.lastSample
+func (m *Monitor) sampleLocked(started ClockSample, callTimeout time.Duration) (now, gapStart ClockSample, gap bool) {
+	prev := m.lastSample
 	now = m.cfg.clock()
-	if m.hasSample && DetectSleepGap(prev, now, m.cfg.expectedMax, m.cfg.sleepGapThreshold) {
-		gap = true
-	} else if (!started.wall.IsZero() || started.mono != 0) && DetectSleepGap(started, now, callTimeout, m.cfg.sleepGapThreshold) {
-		gap = true
+	hasStarted := !started.wall.IsZero() || started.mono != 0
+	callGap := hasStarted && DetectSleepGap(started, now, callTimeout, m.cfg.sleepGapThreshold)
+	sampleGap := m.hasSample && DetectSleepGap(prev, now, m.cfg.expectedMax, m.cfg.sleepGapThreshold)
+	switch {
+	case callGap && (!m.hasSample || !DetectSleepGap(prev, started, m.cfg.expectedMax, m.cfg.sleepGapThreshold)):
+		gap, gapStart = true, started
+	case sampleGap:
+		gap, gapStart = true, prev
+	case callGap:
+		gap, gapStart = true, started
 	}
 	m.lastSample, m.hasSample = now, true
-	return now, prev, gap
+	return now, gapStart, gap
 }
 
 // excludeSleepGapLocked shifts stallStart across a detected sleep / VM pause span so
 // pause time never leaks into Snapshot, multi-step recovery, or total false-alive metrics.
-func (m *Monitor) excludeSleepGapLocked(prevValid bool, prevSample, now ClockSample) {
-	if !m.stallActive || !prevValid {
+func (m *Monitor) excludeSleepGapLocked(gapStart, now ClockSample) {
+	if !m.stallActive {
 		return
 	}
-	if now.mono > prevSample.mono {
-		gapStart := max(prevSample.mono, m.stallStart)
-		if now.mono > gapStart {
-			m.stallStart += now.mono - gapStart
+	if now.mono > gapStart.mono {
+		start := max(gapStart.mono, m.stallStart)
+		if now.mono > start {
+			m.stallStart += now.mono - start
 		}
-	} else if now.mono < prevSample.mono && prevSample.mono >= m.stallStart {
-		m.stallStart -= prevSample.mono - now.mono
+	} else if now.mono < gapStart.mono && gapStart.mono >= m.stallStart {
+		m.stallStart -= gapStart.mono - now.mono
 	}
 }
 
-func (m *Monitor) onSleepGapLocked(prevValid bool, prevSample, now ClockSample) {
+func (m *Monitor) onSleepGapLocked(gapStart, now ClockSample) {
 	m.sleepGapCount++
 	m.strikes.Reset()
 	m.recoveryStreak = 0
@@ -414,7 +419,7 @@ func (m *Monitor) onSleepGapLocked(prevValid bool, prevSample, now ClockSample) 
 		m.current, m.stallActive, m.wouldQuarantined = StateHealthy, false, false
 		return
 	}
-	m.excludeSleepGapLocked(prevValid, prevSample, now)
+	m.excludeSleepGapLocked(gapStart, now)
 }
 
 // RecordSuccess clears wake grace immediately, resets strikes, and restores health.
@@ -426,11 +431,10 @@ func (m *Monitor) RecordSuccess() Transition {
 func (m *Monitor) RecordSuccessSince(started ClockSample, callTimeout time.Duration) Transition {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	prevValid := m.hasSample
-	now, prevSample, sleepGap := m.sampleLocked(started, callTimeout)
+	now, gapStart, sleepGap := m.sampleLocked(started, callTimeout)
 	if sleepGap {
 		m.sleepGapCount++
-		m.excludeSleepGapLocked(prevValid, prevSample, now)
+		m.excludeSleepGapLocked(gapStart, now)
 	}
 	m.graceActive, m.graceUntil = false, 0
 	m.strikes.Reset()
@@ -472,11 +476,10 @@ func (m *Monitor) RecordFailure() Transition {
 func (m *Monitor) RecordFailureSince(started ClockSample, callTimeout time.Duration) Transition {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	prevValid := m.hasSample
-	now, prevSample, sleepGap := m.sampleLocked(started, callTimeout)
+	now, gapStart, sleepGap := m.sampleLocked(started, callTimeout)
 	prev := m.current
 	if sleepGap {
-		m.onSleepGapLocked(prevValid, prevSample, now)
+		m.onSleepGapLocked(gapStart, now)
 		return Transition{from: prev, to: m.current, mode: m.cfg.mode, sleepGap: true, inWakeGrace: m.graceActive}
 	}
 	if m.graceActive {
