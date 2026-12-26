@@ -90,8 +90,9 @@ nonisolated extension TodoItem {
 
     /// Whether a summary moves an already Core-managed row between waiting states (a supervisor raises `needs_you`,
     /// leaves it, or a later round changes `needs.since`). The first Core summary over a legacy cache row keeps its rich
-    /// fields, as the upgrade merge has always done.
-    private static func coreWaitingStateAdvanced(previous: TodoItem, summary: TodoItem) -> Bool {
+    /// fields, as the upgrade merge has always done. The list store uses the same transition to invalidate the derived
+    /// view's round-scoped asks before the new detail arrives.
+    static func coreWaitingStateAdvanced(previous: TodoItem, summary: TodoItem) -> Bool {
         guard previous.corePhase != nil else { return false }
         let old = coreWaitingSignature(previous)
         let incoming = CoreWaitingSignature(phase: summary.corePhase ?? previous.corePhase,
@@ -250,13 +251,16 @@ nonisolated extension CoreTaskWait {
 /// compute (line, rank, steps, next change) are carried from the previous view so a refresh never erases loaded state.
 nonisolated enum CoreTaskViewBuilder {
     static func view(for item: TodoItem, previous: TodoSummary? = nil, interactions: [Interaction] = [],
-                     now: Date = .now) -> TodoSummary {
+                     now: Date = .now, waitingRoundAdvanced: Bool = false) -> TodoSummary {
         let runtime = runtimeAsks(for: item, interactions: interactions)
         let placed = placement(for: item, hasRuntimeAsk: !runtime.isEmpty, now: now)
         let closed = placed.phase == .done
-        let asks = closed ? nil : asks(for: item, runtime: runtime, previous: previous)
-        var line = previous?.line
-        var since = previous?.since
+        let asks = closed ? nil : asks(for: item, runtime: runtime, previous: previous,
+                                       waitingRoundAdvanced: waitingRoundAdvanced)
+        // A new waiting round invalidates the previous round's ask line as well as its asks; the runtime card below
+        // rebuilds a current line when one is present. Non-round fields (rank, seen, steps, next change) carry over.
+        var line = waitingRoundAdvanced ? nil : previous?.line
+        var since = waitingRoundAdvanced ? nil : previous?.since
         if !closed, let ask = runtime.first {
             // A cold start has no previous server line. Build the same run-ask line the server would send so the row
             // names the approval or question instead of falling back to a generic state.
@@ -345,7 +349,8 @@ nonisolated enum CoreTaskViewBuilder {
         return isDecision ? ask : nil
     }
 
-    private static func asks(for item: TodoItem, runtime: [OwnerAsk], previous: TodoSummary?) -> [OwnerAsk]? {
+    private static func asks(for item: TodoItem, runtime: [OwnerAsk], previous: TodoSummary?,
+                             waitingRoundAdvanced: Bool = false) -> [OwnerAsk]? {
         var out = runtime
         if let ask = decisionAsk(for: item) {
             let safe = ask.risk == OwnerAskRisk.safe
@@ -382,8 +387,11 @@ nonisolated enum CoreTaskViewBuilder {
             ))
         }
         // A narrow summary can arrive before its detail. Keep only the previous owned decision in that case; run asks
-        // always come from the current pending-interaction set and disappear as soon as their card does.
-        if item.askPending == true, !item.decisionDismissed, decisionAsk(for: item) == nil {
+        // always come from the current pending-interaction set and disappear as soon as their card does. A waiting
+        // round that advanced (`needs.since`/phase/ask state) belongs to the new round: its detail is the only source
+        // for the decision, so the previous round's asks are not copied back (#43128).
+        if !waitingRoundAdvanced,
+           item.askPending == true, !item.decisionDismissed, decisionAsk(for: item) == nil {
             let ids = Set(out.map(\.id))
             for ask in previous?.asks ?? [] where ask.home == OwnerAskHome.todo && ask.kind == OwnerAskKind.decision {
                 if !ids.contains(ask.id) { out.append(ask) }

@@ -255,7 +255,11 @@ nonisolated enum AssistantEntries {
 
     /// Whether an open task awaits optional owner verification (`user_check`) with no urgent owner decision.
     static func isCalmUserCheck(_ todo: TodoItem) -> Bool {
-        todo.effectiveDoneAt == nil && todo.reviewState == .userCheck && !userCheckEscalates(todo)
+        guard todo.effectiveDoneAt == nil, !userCheckEscalates(todo) else { return false }
+        if todo.reviewState == .userCheck { return true }
+        // Cold Core list or failed detail read: `pending_review` already files the row in the calm verify bucket
+        // (`CoreTaskViewBuilder`), before supervision/ask load. Loaded supervision of another state keeps its own route.
+        return todo.reviewState == nil && todo.corePhase == "pending_review"
     }
 
     /// The task waits for the user's decision or review (the web's `taskAwaitsDecision`): an open task's ask, or its
@@ -279,7 +283,14 @@ nonisolated enum AssistantEntries {
     /// review (#42750), and the derived Needs-You view carries the same placement once the list is merged.
     static func coreAwaitsDecision(_ todo: TodoItem, view: TodoSummary? = nil) -> Bool {
         guard todo.effectiveDoneAt == nil, !todo.isCancelled else { return false }
-        if todo.corePhase == "needs_you" || todo.askPending == true { return true }
+        if todo.corePhase == "needs_you" { return true }
+        // `pending_review` is the calm verify/supervisor-review placement. The narrow `ask_pending` scalar can be set
+        // before the authoritative ask/supervision detail arrives, so honour the phase before that scalar (#43128).
+        // A derived Needs-You view (a live runtime card) still wins; the verify placement is not Needs You.
+        if todo.corePhase == "pending_review" {
+            return view?.section == .needsYou
+        }
+        if todo.askPending == true { return true }
         return view?.section == .needsYou
     }
 

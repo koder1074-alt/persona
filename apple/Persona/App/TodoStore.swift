@@ -1095,19 +1095,23 @@ final class TodoStore {
     /// Merge a freshly read list with the rich rows already loaded and derive the Core Task views. A new Core summary
     /// updates its scalars while keeping the detail fields loaded earlier; a Core Task view is always rebuilt rather
     /// than cleared, and an unchanged row without a view of its own keeps the cached one.
-    private nonisolated static func prepareCoreRows(_ incoming: [TodoItem], previousByID: [String: TodoItem],
+    nonisolated static func prepareCoreRows(_ incoming: [TodoItem], previousByID: [String: TodoItem],
                                                     previousViews: [String: TodoSummary],
                                                     pageViews: [String: TodoSummary],
                                                     routesByID: [String: TaskRouteFeatures],
                                                     interactions: [Interaction]) -> (rows: [TodoItem], views: [String: TodoSummary]) {
         var rows: [TodoItem] = []
         rows.reserveCapacity(incoming.count)
+        var advancedWaitingIDs = Set<String>()
         for var item in incoming {
             let routes = routesByID[item.id] ?? TaskRouteFeatures()
             item.applyTaskRouteFeatures(routes)
             if item.corePhase != nil, let previous = previousByID[item.id] {
                 // The first Core read after an upgrade meets a legacy cache row (`corePhase == nil`). Merging it keeps
                 // the metadata the narrow summary and detail do not carry; later reads keep their loaded rich fields.
+                if TodoItem.coreWaitingStateAdvanced(previous: previous, summary: item) {
+                    advancedWaitingIDs.insert(item.id)
+                }
                 rows.append(previous.mergingCoreSummary(item, routes: routes))
             } else {
                 rows.append(item)
@@ -1116,7 +1120,8 @@ final class TodoStore {
         var views: [String: TodoSummary] = [:]
         for item in rows where item.corePhase != nil {
             var view = CoreTaskViewBuilder.view(for: item, previous: previousViews[item.id] ?? pageViews[item.id],
-                                                interactions: interactions)
+                                                interactions: interactions,
+                                                waitingRoundAdvanced: advancedWaitingIDs.contains(item.id))
             if let fresh = pageViews[item.id] { view.rank = fresh.rank }
             views[item.id] = view
         }
