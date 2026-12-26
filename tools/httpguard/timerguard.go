@@ -416,7 +416,7 @@ func (a *timerGuardAnalyzer) walkStmt(stmt ast.Stmt, scope *timerGuardScope, loo
 
 	case *ast.DeclStmt:
 		if gen, ok := s.Decl.(*ast.GenDecl); ok {
-			a.walkGenDecl(gen, scope)
+			a.walkGenDecl(gen, scope, loopDepth)
 		}
 
 	case *ast.ReturnStmt:
@@ -539,11 +539,17 @@ func (a *timerGuardAnalyzer) walkCaseClauses(body *ast.BlockStmt, parent *timerG
 	}
 }
 
-func (a *timerGuardAnalyzer) walkGenDecl(gen *ast.GenDecl, scope *timerGuardScope) {
+func (a *timerGuardAnalyzer) walkGenDecl(gen *ast.GenDecl, scope *timerGuardScope, loopDepth int) {
 	for _, spec := range gen.Specs {
 		vs, ok := spec.(*ast.ValueSpec)
 		if !ok {
 			continue
+		}
+		// Fully traverse initializers at the current loop depth so time.Tick,
+		// in-loop time.After and nested constructors are all observed. This runs
+		// before the names are declared, matching the initializer scope.
+		for _, value := range vs.Values {
+			a.walkExpr(value, scope, loopDepth)
 		}
 		for i, name := range vs.Names {
 			if name.Name == "_" {
@@ -560,18 +566,52 @@ func (a *timerGuardAnalyzer) walkGenDecl(gen *ast.GenDecl, scope *timerGuardScop
 // bindValue associates a freshly declared name with the timer allocation (or
 // alias) produced by its initializer expression.
 func (a *timerGuardAnalyzer) bindValue(expr ast.Expr, binding *timerGuardBinding, scope *timerGuardScope) {
-	switch e := timerGuardUnwrap(expr).(type) {
-	case *ast.CallExpr:
-		if allocID, ok := a.timerAllocID(e, scope); ok {
-			a.bindAlloc(binding, allocID)
+	for _, id := range a.timerIDsInExpr(expr, scope) {
+		a.bindAlloc(binding, id)
+	}
+}
+
+// timerIDsInExpr returns every timer allocation id reachable as the value of
+// expr: a constructor call, a timer-holding local identifier, or timers nested
+// inside a composite literal (struct field, slice or map element). Parentheses
+// and address/dereference wrappers are followed.
+func (a *timerGuardAnalyzer) timerIDsInExpr(expr ast.Expr, scope *timerGuardScope) []int {
+	var ids []int
+	seen := map[int]bool{}
+	add := func(id int) {
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
 		}
-	case *ast.Ident:
-		if src := scope.lookup(e.Name); src != nil {
-			for _, id := range src.timers {
-				a.bindAlloc(binding, id)
+	}
+	var walk func(ast.Expr)
+	walk = func(e ast.Expr) {
+		if e == nil {
+			return
+		}
+		switch x := timerGuardUnwrap(e).(type) {
+		case *ast.CompositeLit:
+			for _, elt := range x.Elts {
+				if kv, ok := elt.(*ast.KeyValueExpr); ok {
+					walk(kv.Value)
+				} else {
+					walk(elt)
+				}
+			}
+		case *ast.Ident:
+			if b := scope.lookup(x.Name); b != nil {
+				for _, id := range b.timers {
+					add(id)
+				}
+			}
+		case *ast.CallExpr:
+			if id, ok := a.timerAllocID(x, scope); ok {
+				add(id)
 			}
 		}
 	}
+	walk(expr)
+	return ids
 }
 
 // bindAlloc links an allocation id to a binding and propagates any state the
@@ -644,46 +684,30 @@ func (a *timerGuardAnalyzer) walkAssign(s *ast.AssignStmt, scope *timerGuardScop
 		if id, ok := lhs.(*ast.Ident); ok && id.Name == "_" {
 			continue
 		}
-		rhs := timerGuardUnwrap(s.Rhs[i])
-		allocID, rhsIsAlloc := a.timerAllocIDFromExpr(rhs, scope)
-		rhsBind := timerGuardTimerBinding(rhs, scope)
+		rhsIDs := a.timerIDsInExpr(s.Rhs[i], scope)
 		switch l := lhs.(type) {
 		case *ast.Ident:
 			if existing := scope.lookup(l.Name); existing != nil {
-				if rhsIsAlloc {
-					a.bindAlloc(existing, allocID)
-				} else if rhsBind != nil {
-					for _, id := range rhsBind.timers {
-						a.bindAlloc(existing, id)
-					}
+				// A sequential assignment replaces the binding's current
+				// timer set: an overwritten allocation is no longer reachable
+				// through this name and is judged on its own lifecycle (only
+				// branch-merge joins would union the sets). The binding-level
+				// stopped/escaped flags still apply to the new value.
+				existing.timers = nil
+				for _, id := range rhsIDs {
+					a.bindAlloc(existing, id)
 				}
-			} else if rhsIsAlloc || rhsBind != nil {
+			} else if len(rhsIDs) > 0 {
 				// Assignment to a package-level or otherwise non-local name:
 				// ownership leaves the function.
-				if rhsIsAlloc {
-					a.markAllocEscaped(allocID)
-				} else {
-					a.escapeBinding(rhsBind)
+				for _, id := range rhsIDs {
+					a.markAllocEscaped(id)
 				}
 			}
 		case *ast.SelectorExpr, *ast.IndexExpr, *ast.IndexListExpr, *ast.StarExpr:
 			a.markValueEscaped(s.Rhs[i], scope)
 		}
 	}
-}
-
-// timerGuardTimerBinding returns the local binding behind an identifier
-// expression that currently holds timer allocations.
-func timerGuardTimerBinding(expr ast.Expr, scope *timerGuardScope) *timerGuardBinding {
-	id, ok := timerGuardUnwrap(expr).(*ast.Ident)
-	if !ok {
-		return nil
-	}
-	b := scope.lookup(id.Name)
-	if b == nil || len(b.timers) == 0 {
-		return nil
-	}
-	return b
 }
 
 // markValueEscaped marks a timer value as transferred out when it is passed
@@ -876,15 +900,6 @@ func (a *timerGuardAnalyzer) timerAllocID(call *ast.CallExpr, scope *timerGuardS
 		kind = "timer"
 	}
 	return a.registerAlloc(call, kind), true
-}
-
-// timerAllocIDFromExpr unwraps parentheses and resolves a constructor call.
-func (a *timerGuardAnalyzer) timerAllocIDFromExpr(expr ast.Expr, scope *timerGuardScope) (int, bool) {
-	call, ok := timerGuardUnwrap(expr).(*ast.CallExpr)
-	if !ok {
-		return 0, false
-	}
-	return a.timerAllocID(call, scope)
 }
 
 func (a *timerGuardAnalyzer) markAllocStopped(id int) {
