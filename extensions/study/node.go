@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona-extensions/pluginkit"
 	"github.com/nwverse/persona/sdk/go/ext"
 )
 
@@ -296,7 +297,13 @@ func (w *nodeWorker) vaultRead(rel string) (noteText, error) {
 // files, and any symlink on the way.
 func readInside(root, rel string) (string, string, error) {
 	clean := filepath.Clean(filepath.FromSlash(rel))
-	if rel == "" || filepath.IsAbs(clean) || clean == "." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || clean == ".." ||
+	// Reject lexical escape before any symlink resolution. This keeps a
+	// "../outside.md" or absolute path mapped to "bad path" even when the root
+	// itself is reached through a symlinked prefix (for example /var ->
+	// /private/var on macOS), where EvalSymlinks could otherwise report a
+	// misleading "unreadable note".
+	if clean == "" || clean == "." || clean == ".." || filepath.IsAbs(clean) ||
+		strings.HasPrefix(clean, ".."+string(filepath.Separator)) ||
 		!strings.EqualFold(filepath.Ext(clean), ".md") {
 		return "", "", errors.New("笔记路径不对")
 	}
@@ -305,7 +312,16 @@ func readInside(root, rel string) (string, string, error) {
 			return "", "", errors.New("笔记路径不对")
 		}
 	}
-	full := filepath.Join(root, clean)
+	full, err := pluginkit.JoinUnder(root, clean)
+	if err != nil {
+		// Lexical escape was rejected above, so a failure here is a symlink
+		// that leaves the vault: preserve the "unreadable note" mapping.
+		lexical := filepath.Join(root, clean)
+		if real, evalErr := filepath.EvalSymlinks(lexical); evalErr == nil && real != lexical {
+			return "", "", errors.New("读不了这条笔记")
+		}
+		return "", "", errors.New("笔记路径不对")
+	}
 	real, err := filepath.EvalSymlinks(full)
 	if err != nil || real != full {
 		return "", "", errors.New("读不了这条笔记")
