@@ -619,12 +619,17 @@ func (s stubClaimedWorkoutExt) CommitClaimedWorkout(context.Context, []byte, str
 // Health authority port is omitted at construction time.
 func TestWorkoutsExplicitPorts(t *testing.T) {
 	ctx := t.Context()
-	ext := stubClaimedWorkoutExt{receiptFound: true, commitDup: true}
+	var ext any
+	current := func() any { return ext }
 	var authority workouts.AuthorityPort = workoutsHost{workoutsPorts: workoutsPorts{
 		HealthClaimed:         func(context.Context) bool { return true },
 		HealthWorkoutsBlocked: func(context.Context) bool { return true },
-		HealthExtensions:      ext,
+		HealthExtensions:      current,
 	}}
+	if _, err := authority.ClaimedWorkoutReceipt(ctx, "w-1"); err == nil {
+		t.Fatal("receipt lookup succeeded before extensions were bound")
+	}
+	ext = stubClaimedWorkoutExt{receiptFound: true, commitDup: true}
 	if !authority.HealthClaimed(ctx) || !authority.HealthWorkoutsBlocked(ctx) {
 		t.Fatal("workoutsHost did not delegate authority booleans")
 	}
@@ -659,7 +664,7 @@ func TestWorkoutsExplicitPorts(t *testing.T) {
 			},
 			HealthClaimed:         func(context.Context) bool { return true },
 			HealthWorkoutsBlocked: func(context.Context) bool { return blocked },
-			HealthExtensions:      ext,
+			HealthExtensions:      current,
 			LockedSchedule:        func(context.Context) (*schedule.Schedule, error) { return nil, nil },
 			SaveLocked:            func(*schedule.Schedule, []schedule.Task) error { return nil },
 		}
