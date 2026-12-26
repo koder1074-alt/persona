@@ -61,7 +61,7 @@ func TestLiveTranscriptionMapsFrames(t *testing.T) {
 		t.Fatal(err)
 	}
 	line := waiter.waitEvent(t, "line")
-	if line.Text != "hello" || line.N != 1 {
+	if line.Text != "hello" || line.N != 0 {
 		t.Fatalf("line event = %+v", line)
 	}
 	s.recMu.RLock()

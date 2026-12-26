@@ -32,6 +32,10 @@ type recordingState struct {
 	attendance        string
 	attendees         []string
 
+	// The latest upload's content: its revision and the recorder's own text.
+	uploadRevision int64
+	segments       []segmentWire
+
 	capture       captureWire
 	room          *roomViewWire
 	cardMessageID string
@@ -39,7 +43,6 @@ type recordingState struct {
 	owner         string
 
 	live       []liveSegment
-	liveNext   int
 	topics     []topicWire
 	topicsRev  int64
 	highlights []highlightWire

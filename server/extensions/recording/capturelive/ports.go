@@ -87,6 +87,7 @@ type config struct {
 	eventSink       LiveEventSink
 	hubSegments     HubSegmentsLoader
 	liveHints       LiveHints
+	openCaptures    func(ctx context.Context) ([]string, error)
 	maxRequestBytes int64
 }
 
@@ -159,6 +160,12 @@ func WithHubSegments(loader HubSegmentsLoader) Option {
 // WithLiveHints supplies the language and spellings a live job starts with.
 func WithLiveHints(hints LiveHints) Option {
 	return func(c *config) { c.liveHints = hints }
+}
+
+// WithOpenCaptures supplies the ids of the recordings a bot had open when the
+// process started: the active list is read back from what is stored of them.
+func WithOpenCaptures(open func(ctx context.Context) ([]string, error)) Option {
+	return func(c *config) { c.openCaptures = open }
 }
 
 // WithMaxRequestBytes overrides the request body cap (tests).

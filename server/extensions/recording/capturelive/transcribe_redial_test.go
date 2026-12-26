@@ -28,6 +28,8 @@ type liveProvider struct {
 	dialErr  error
 	sendErr  error
 	silent   bool // never answers end
+	mute     bool // never answers start
+	deaf     bool // acknowledges no audio
 	sessions []*providerSession
 	dials    int
 	open     int
@@ -58,7 +60,7 @@ func (p *liveProvider) Dial(ctx context.Context) (TranscriptionSession, error) {
 	}
 	p.open++
 	p.mostOpen = max(p.mostOpen, p.open)
-	sess := &providerSession{p: p, frames: make(chan wire.TranscriptionFrame, 16), closed: make(chan struct{})}
+	sess := &providerSession{p: p, frames: make(chan wire.TranscriptionFrame, 1024), closed: make(chan struct{})}
 	p.sessions = append(p.sessions, sess)
 	return sess, nil
 }
@@ -72,6 +74,9 @@ func (s *providerSession) Send(_ context.Context, f wire.TranscriptionFrame) err
 		if f.At != nil {
 			s.from = int64(*f.At * audioRate)
 			s.at = s.from
+		}
+		if f.Type == wire.TFStart && !s.p.mute {
+			s.frames <- wire.TranscriptionFrame{Type: wire.TFReady}
 		}
 	case wire.TFEnd:
 		if s.p.silent {
@@ -94,6 +99,12 @@ func (s *providerSession) SendAudio(_ context.Context, pcm []byte) error {
 	}
 	s.at += int64(len(pcm) / 2)
 	s.samples += int64(len(pcm) / 2)
+	if !s.p.deaf {
+		select {
+		case s.frames <- wire.TranscriptionFrame{Type: wire.TFAck, At: wire.F(float64(s.at) / audioRate)}:
+		case <-s.closed:
+		}
+	}
 	return nil
 }
 

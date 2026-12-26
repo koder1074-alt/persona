@@ -97,7 +97,9 @@ func (s *Service) RunFinalPass(ctx context.Context, id string, runner any) (*Fin
 	if st := s.recs[id]; st != nil {
 		live = make([]livealgo.TranscriptSegment, 0, len(st.live))
 		for _, sg := range st.live {
-			live = append(live, livealgo.TranscriptSegment{Start: sg.Start, End: sg.End, Text: sg.Text})
+			if sg.Source != sourceDevice { // the phone's text is no sentence of the hub's
+				live = append(live, livealgo.TranscriptSegment{Start: sg.Start, End: sg.End, Text: sg.Text})
+			}
 		}
 	}
 	s.recMu.RUnlock()

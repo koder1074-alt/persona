@@ -93,7 +93,7 @@ type putResponse struct {
 	Base                 int64           `json:"base"`
 	Next                 int             `json:"next"`
 	Room                 bool            `json:"room"`
-	Meeting              json.RawMessage `json:"meeting,omitempty"`
+	Meeting              *putMeetingWire `json:"meeting,omitempty"`
 	Name                 string          `json:"name"`
 	NameSource           string          `json:"name_source"`
 	TitleDue             bool            `json:"title_due"`
@@ -102,6 +102,11 @@ type putResponse struct {
 	Segments             []segmentWire   `json:"segments,omitempty"`
 	Stopped              bool            `json:"stopped"`
 	Complete             bool            `json:"complete,omitempty"`
+}
+
+// putMeetingWire is what the answer says of meeting.json.
+type putMeetingWire struct {
+	Capture json.RawMessage `json:"capture"`
 }
 
 // ---- simple commands ----

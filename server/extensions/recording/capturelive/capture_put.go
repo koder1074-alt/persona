@@ -2,6 +2,7 @@ package capturelive
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -68,6 +69,16 @@ func (s *Service) handlePut(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	stale := out != nil && out.Status == docwriter.StatusStale
+	var meeting *putMeetingWire
+	if docs, ok := s.docs.(capturedDocs); ok && req.Capture != nil {
+		// What is stored of the capture, which keeps whom the meeting is for once, whatever a later upload says: the
+		// bot goes by it.
+		var kept captureWire
+		st, err := docs.ReadRecordingState(r.Context(), id)
+		if err == nil && len(st.Capture) > 0 && json.Unmarshal(st.Capture, &kept) == nil {
+			meeting, req.Capture = &putMeetingWire{Capture: st.Capture}, &kept
+		}
+	}
 
 	s.recMu.Lock()
 	st := s.getLocked(id, true, now)
@@ -134,14 +145,14 @@ func (s *Service) handlePut(w http.ResponseWriter, r *http.Request, id string) {
 			st.attendance = out.Attendance
 			st.transcription = out.Transcription
 		}
-		if len(req.Segments) > 0 {
-			st.live = append(st.live, toLiveSegments(req.Segments)...)
-			st.liveNext = len(st.live)
-		}
+		st.uploadRevision, st.segments = req.Revision, req.Segments
 		st.updatedAt = now
 	}
 	rec := *st
 	s.recMu.Unlock()
+	if !stale && rec.transcription == docwriter.TranscriptionHub {
+		s.deviceUploaded(r.Context(), id)
+	}
 
 	resp := putResponse{
 		Status:        "stored",
@@ -154,6 +165,7 @@ func (s *Service) handlePut(w http.ResponseWriter, r *http.Request, id string) {
 		TitleDue:      false,
 		Transcription: req.Transcription,
 		Stopped:       rec.stopped,
+		Meeting:       meeting,
 	}
 	if out != nil {
 		resp.Status = string(out.Status)

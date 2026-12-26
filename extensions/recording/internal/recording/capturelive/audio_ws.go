@@ -131,7 +131,7 @@ func (s *Service) handleAudioWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fromSec := float64(fromSamples) / audioRate
-	next := s.audioLiveNext(id)
+	next := len(s.storedLive(ctx, id))
 	ready := audioReadyWire{From: fromSec, Gaps: gaps, Next: next, Type: "ready"}
 	if err := peer.writeJSON(ready); err != nil {
 		_ = conn.CloseNow()
@@ -207,13 +207,10 @@ func (s *Service) handleAudioWS(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			// Settle the live draft but deliberately do not MarkFinal here:
+			// Deliberately do not MarkFinal here:
 			// gap backfill must remain possible until the authoritative final
 			// pass/meeting phase calls FinalizeAudio.
-			if err := s.settleAudioEnd(ctx, id, at); err != nil {
-				s.audioWriteFailed(peer, err)
-				return
-			}
+			s.settleAudioEnd(id, at)
 			_ = s.CloseLiveTranscription(context.WithoutCancel(ctx), id)
 			if err := peer.writeJSON(audioAckWire{At: at, Type: "ack"}); err != nil {
 				_ = conn.CloseNow()
@@ -299,15 +296,6 @@ func (s *Service) audioResume(ctx context.Context, id string) (int64, [][2]float
 	return st.confirmedTo, gaps, nil
 }
 
-func (s *Service) audioLiveNext(id string) int {
-	s.recMu.RLock()
-	defer s.recMu.RUnlock()
-	if st := s.recs[id]; st != nil {
-		return st.liveNext
-	}
-	return 0
-}
-
 func (s *Service) bumpAudioPos(id string, pos int64) {
 	s.recMu.Lock()
 	st := s.getLocked(id, true, time.Now().UTC())
@@ -324,21 +312,14 @@ func (s *Service) applyAudioControl(id string, f audioFrame) {
 	s.recMu.Unlock()
 }
 
-// settleAudioEnd persists the current live draft and records the phone's end
-// position. It intentionally does not finalize audio: later gap backfill and
-// reconnects remain writable until FinalizeAudio runs after the authoritative
-// final pass.
-func (s *Service) settleAudioEnd(ctx context.Context, id string, at float64) error {
-	unlock := s.lockRecording(id)
-	defer unlock()
-	if err := s.persistLiveProjection(ctx, id); err != nil {
-		return err
-	}
+// settleAudioEnd records the phone's end position. It intentionally does not
+// finalize audio: later gap backfill and reconnects remain writable until
+// FinalizeAudio runs after the authoritative final pass.
+func (s *Service) settleAudioEnd(id string, at float64) {
 	s.recMu.Lock()
 	st := s.getLocked(id, true, time.Now().UTC())
 	st.audioPos = int64(math.Round(at * audioRate))
 	st.stopped = true
 	st.updatedAt = time.Now().UTC()
 	s.recMu.Unlock()
-	return nil
 }

@@ -20,6 +20,7 @@ type recordingState struct {
 	Private          *bool
 	Followup         *followupInfo
 	Transcription    *transcriptionInfo
+	Capture          json.RawMessage // meeting.json's capture, nil without one
 	Revs             map[string]int64
 	RoomMeeting      bool
 	Attending        bool
@@ -33,6 +34,13 @@ type recordingState struct {
 
 // RecordingState is the exported alias of the recording read model.
 type RecordingState = recordingState
+
+// OpenCapture reports whether a meeting bot records the meeting still: it is not
+// complete, ended, stopped or trimmed.
+func (s *RecordingState) OpenCapture() bool {
+	return len(s.Capture) > 0 && string(s.Capture) != "null" &&
+		!s.Complete && s.Meta.EndedAt.IsZero() && !s.Stopped && !s.Trimmed
+}
 
 // ReadRecordingState reads meta.json and meeting.json once.
 func (s *Service) ReadRecordingState(ctx context.Context, id string) (*RecordingState, error) {
@@ -65,7 +73,7 @@ func (s *Service) ReadRecordingState(ctx context.Context, id string) (*Recording
 	}
 	return &RecordingState{
 		Meta: rec.meta, HasMeeting: rec.hasMeet || len(rec.meeting) > 0,
-		Room: room, Private: priv, Followup: fu, Transcription: tr,
+		Room: room, Private: priv, Followup: fu, Transcription: tr, Capture: rec.meeting["capture"],
 		Revs: rec.revs(), RoomMeeting: rec.roomMeeting(), Attending: rec.attending(),
 		AttendanceRole: rec.attendanceRole(), HubTranscribed: rec.hubTranscribed(),
 		SpeakerSupported: rec.speakerSupported(), Stopped: rec.stopped(),

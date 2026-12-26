@@ -45,11 +45,14 @@ type Service struct {
 	hubRefs    HubSegmentsLoader
 	liveHints  LiveHints
 
+	openCaptures func(ctx context.Context) ([]string, error)
+
 	maxRequestBytes int64
 
-	// now and liveEndWait are fixed in production; tests set them.
-	now         func() time.Time
-	liveEndWait time.Duration
+	// now and the waits are fixed in production; tests set them.
+	now             func() time.Time
+	livePrepareWait time.Duration
+	liveEndWait     time.Duration
 
 	// activeMu guards admission, the quiesce gate and the active set together.
 	// Checking quiesce and registering an activity under the same lock closes
@@ -134,7 +137,9 @@ func New(opts ...Option) (*Service, error) {
 		eventSink:       cfg.eventSink,
 		hubRefs:         cfg.hubSegments,
 		liveHints:       cfg.liveHints,
+		openCaptures:    cfg.openCaptures,
 		now:             time.Now,
+		livePrepareWait: livePrepareWait,
 		liveEndWait:     liveEndWait,
 		maxRequestBytes: cfg.maxRequestBytes,
 		active:          map[*activity]struct{}{},
@@ -224,13 +229,13 @@ func (s *Service) Drain(ctx context.Context) error {
 	s.activeMu.Lock()
 	if len(s.active) == 0 {
 		s.activeMu.Unlock()
-		return s.closeAllLiveTranscriptions(ctx)
+		return s.EndLiveTranscriptions(ctx)
 	}
 	idle := s.idle
 	s.activeMu.Unlock()
 	select {
 	case <-idle:
-		return s.closeAllLiveTranscriptions(ctx)
+		return s.EndLiveTranscriptions(ctx)
 	case <-ctx.Done():
 		return ctx.Err()
 	}

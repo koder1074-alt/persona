@@ -63,7 +63,7 @@ func TestStalePutKeepsAcceptedProjection(t *testing.T) {
 	gotEnded := st.endedAt
 	gotComplete := st.complete
 	gotTitle := st.title
-	gotLines := len(st.live)
+	gotLines := len(st.segments)
 	s.recMu.RUnlock()
 	if !gotEnded.Equal(ended) || !gotComplete || gotTitle != "accepted" || gotLines != 1 {
 		t.Fatalf("stale PUT changed projection: ended=%v complete=%v title=%q lines=%d",
