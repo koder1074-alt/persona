@@ -599,6 +599,9 @@ func (e *Engine) convergeHollowPair(kind, canonicalID, hollowID string, extra ..
 				return commit{}, err
 			}
 			st.itemMeta.drop(path)
+			if entityUpdateAffectsCounts(next.Kind, current, incoming) {
+				st.bumpCountsVersion()
+			}
 			st.invalidateItemAliases(next.Kind)
 		}
 		restoreWrittenEntity(after, &next)
@@ -609,6 +612,7 @@ func (e *Engine) convergeHollowPair(kind, canonicalID, hollowID string, extra ..
 				return commit{}, err
 			}
 			st.itemMeta.drop(pathHollow)
+			st.bumpCountsVersion()
 			removed = true
 		}
 		return commit{next: &next, wrote: wrote, removed: removed || hollow != nil}, nil

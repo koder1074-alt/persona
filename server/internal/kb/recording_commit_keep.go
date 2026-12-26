@@ -158,6 +158,8 @@ func (s *Store) commitRecording(r *Recording, segs []RecordingSegment) (err erro
 		return err
 	}
 	syncRecordingDir(s.path(KindRecording, string(r.ID)))
+	s.bumpMutationVersion()
+	s.bumpCountsVersion()
 	conv := r.Conv // meeting.json's, never in meta.json
 	*r = Recording{}
 	_ = json.Unmarshal(meta, r)

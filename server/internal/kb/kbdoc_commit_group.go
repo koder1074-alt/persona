@@ -228,6 +228,8 @@ func (g *kbdocCommitGroup) rollback() error {
 		}
 	}
 	syncRecordingDir(st.path(KindRecording, g.rid))
+	st.bumpMutationVersion()
+	st.bumpCountsVersion()
 	return rollbackErr
 }
 
@@ -242,6 +244,8 @@ func (g *kbdocCommitGroup) finish() error {
 		return err
 	}
 	syncRecordingDir(g.st.path(KindRecording, g.rid))
+	g.st.bumpMutationVersion()
+	g.st.bumpCountsVersion()
 	return nil
 }
 
@@ -289,6 +293,8 @@ func (s *Store) recoverKBDocGroupLocked(id string) error {
 		return err
 	}
 	syncRecordingDir(s.path(KindRecording, id))
+	s.bumpMutationVersion()
+	s.bumpCountsVersion()
 	return nil
 }
 

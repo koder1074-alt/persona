@@ -40,6 +40,7 @@ func (e *Engine) ForgetSourceWithIndex(source string, archiveSources []string, u
 		}
 	}
 	defer e.Store.bumpMutationVersion()
+	defer e.Store.bumpCountsVersion()
 	defer e.Store.SearchIndexPurge() // what is forgotten leaves the search index at its next update
 	e.Store.applyMu.Lock()
 	defer e.Store.applyMu.Unlock()
@@ -240,6 +241,7 @@ func (e *Engine) ForgetSourceWithIndex(source string, archiveSources []string, u
 		e.Store.meta.drop(e.Store.path(KindChat, id, "meta.json"))
 		e.Store.chatFactsIdx.drop(e.Store.path(KindChat, id, "meta.json"))
 		e.Store.bumpMutationVersion() // under metaMu, like the write path: no reader sees the removal under the old version
+		e.Store.bumpCountsVersion()
 		forgottenChats = append(forgottenChats, id)
 	}
 	for _, id := range out.People {
