@@ -510,6 +510,9 @@ func parseClaudeResetTime(s string, now time.Time, span time.Duration) (time.Tim
 		var past time.Time
 		for y := ref.Year() - 1; y <= ref.Year()+1; y++ {
 			d := time.Date(y, t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, loc)
+			if d.Month() != t.Month() || d.Day() != t.Day() {
+				continue
+			}
 			if !d.Before(ref.Add(-24*time.Hour)) && !d.After(latest) {
 				return d, true
 			}
