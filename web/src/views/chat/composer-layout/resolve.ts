@@ -136,12 +136,21 @@ export function planComposerBuckets(
   let order: readonly (ComposerActionEntryID | ComposerStatusBarEntryID)[];
   const modeById = new Map<ComposerEntryID, UIPlacementVisibility>();
   const metaById = new Map<ComposerEntryID, { slot?: string; variant?: string; adopted: boolean }>();
+  const explicitMetaOf = (entries: ShellProjection["entries"] | undefined) => {
+    const map = new Map<string, { slot?: string; variant?: string }>();
+    for (const entry of entries ?? []) {
+      if (!entry.binding?.hosts.includes("web") || !entry.visibility) continue;
+      map.set(entry.id, { slot: entry.slot, variant: entry.variant });
+    }
+    return map;
+  };
 
   if (unified) {
     const mergedEntries = [
       ...(statusBucket?.entries ?? []),
       ...(actionsBucket?.entries ?? []),
     ];
+    const explicitMerged = explicitMetaOf(mergedEntries);
     const hasAdoptedStatus = scene === "assistant"
       || Boolean(resolvedActionsRegion?.entries.some((e) => e.source !== "released" && statusIds.includes(e.id as ComposerEntryID)))
       || Boolean(resolvedStatusRegion?.entries.some((e) => e.source !== "released" && statusIds.includes(e.id as ComposerEntryID)))
@@ -197,9 +206,17 @@ export function planComposerBuckets(
     for (const id of applied.order) {
       modeById.set(id, applied.visibility[id]);
       const entry = applied.byId.get(id);
-      metaById.set(id, { slot: entry?.slot, variant: entry?.variant, adopted: applied.adopted.has(id) });
+      const explicit = explicitMerged.get(id);
+      metaById.set(id, {
+        // Server `resolved` fills launch default slot/variant on adopted entries; keep only what local `effective` explicitly wrote.
+        slot: applied.fromServerResolved ? explicit?.slot : entry?.slot,
+        variant: applied.fromServerResolved ? explicit?.variant : entry?.variant,
+        adopted: applied.adopted.has(id),
+      });
     }
   } else {
+    const explicitActions = explicitMetaOf(actionsBucket?.entries);
+    const explicitStatus = explicitMetaOf(statusBucket?.entries);
     const appliedActions = resolveRegionPlacements(undefined, formFactor, actionsSpec, {
       bucket: actionsBucket,
       resolvedRegion: resolvedActionsRegion,
@@ -223,20 +240,31 @@ export function planComposerBuckets(
     for (const id of appliedActions.order) {
       modeById.set(id, appliedActions.visibility[id]);
       const entry = appliedActions.byId.get(id);
-      metaById.set(id, { slot: entry?.slot, variant: entry?.variant, adopted: appliedActions.adopted.has(id) });
+      const explicit = explicitActions.get(id);
+      metaById.set(id, {
+        slot: appliedActions.fromServerResolved ? explicit?.slot : entry?.slot,
+        variant: appliedActions.fromServerResolved ? explicit?.variant : entry?.variant,
+        adopted: appliedActions.adopted.has(id),
+      });
     }
     for (const id of appliedStatus.order) {
       modeById.set(id, appliedStatus.visibility[id]);
       const entry = appliedStatus.byId.get(id);
-      metaById.set(id, { slot: entry?.slot, variant: entry?.variant, adopted: appliedStatus.adopted.has(id) });
+      const explicit = explicitStatus.get(id);
+      metaById.set(id, {
+        slot: appliedStatus.fromServerResolved ? explicit?.slot : entry?.slot,
+        variant: appliedStatus.fromServerResolved ? explicit?.variant : entry?.variant,
+        adopted: appliedStatus.adopted.has(id),
+      });
     }
   }
 
+  const explicitCall = explicitMetaOf(trailingBucket?.entries).get(COMPOSER_VOICE_CALL);
   modeById.set(COMPOSER_VOICE_CALL, resolvedTrailing.visibility[COMPOSER_VOICE_CALL]);
   const callEntry = resolvedTrailing.byId.get(COMPOSER_VOICE_CALL);
   metaById.set(COMPOSER_VOICE_CALL, {
-    slot: callEntry?.slot,
-    variant: callEntry?.variant,
+    slot: resolvedTrailing.fromServerResolved ? explicitCall?.slot : callEntry?.slot,
+    variant: resolvedTrailing.fromServerResolved ? explicitCall?.variant : callEntry?.variant,
     adopted: resolvedTrailing.adopted.has(COMPOSER_VOICE_CALL),
   });
 

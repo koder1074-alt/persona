@@ -16,7 +16,6 @@ import { MODULES, registerModules } from "../../modules";
 import { optInModuleFeatures, optInModules } from "../../test/opt-in-modules";
 import { usageKey } from "../../lib/turn-usage";
 import type { PublicPlacements } from "../../lib/ui-placements-client";
-import type { PlacementsWithResolved } from "../../lib/ui-placements-resolve";
 import {
   uIPlacementEntryVariantID,
   uIPlacementID,
@@ -961,7 +960,7 @@ describe("MessageActions + ReplyBar live `core/message.footer` integration", () 
         limit: number;
         order?: readonly MessageFooterEntryID[];
         overrideVis?: Partial<Record<MessageFooterEntryID, UIPlacementVisibility>>;
-      }): { local: PublicPlacements; serverResolved: PlacementsWithResolved } => {
+      }): { local: PublicPlacements; serverResolved: PublicPlacements } => {
         const adoptedSet = new Set(opts.adoptedIds);
         const visOf = (id: MessageFooterEntryID): UIPlacementVisibility =>
           opts.overrideVis?.[id] ?? MESSAGE_FOOTER_DEFAULTS[id];
@@ -1000,7 +999,7 @@ describe("MessageActions + ReplyBar live `core/message.footer` integration", () 
         const orderedIds: MessageFooterEntryID[] = opts.order
           ? [...opts.order, ...MESSAGE_FOOTER_ENTRY_IDS.filter((id) => !opts.order!.includes(id))]
           : [...MESSAGE_FOOTER_ENTRY_IDS];
-        const serverResolved: PlacementsWithResolved = {
+        const serverResolved: PublicPlacements = {
           ...local,
           resolved: [{
             scope,

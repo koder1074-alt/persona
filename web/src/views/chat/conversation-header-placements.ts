@@ -2,13 +2,13 @@ import type { MessageActionID } from "../shell/chat/message-action-model";
 import type { ShellHost } from "../../core/ui-contracts";
 import { t } from "../../i18n";
 import { onDemand } from "../../lib/on-demand";
+import type { PublicPlacements } from "../../lib/ui-placements-client";
 import { bundledConversationTasks } from "../../lib/ui-placements-legacy-compat";
 import { projectUIPlacements, webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
 import { releasedConversationHeaderSpec } from "../../lib/ui-placements-released";
 import {
   findResolvedRegion,
   resolveRegionPlacements,
-  type PlacementsWithResolved,
   type ResolvedUIPlacementRegion,
 } from "../../lib/ui-placements-resolve";
 import type { WebUIPlacementEntryID } from "../../lib/ui-placements-registry";
@@ -311,18 +311,21 @@ export function projectConversationTasks(
   effective?: readonly UIPlacementBucket[],
   resolved?: readonly ResolvedUIPlacementRegion[],
 ): ConversationTasksPlacements {
-  const snapshot: PlacementsWithResolved = {
+  const snapshot: PublicPlacements = {
     layout,
     recommendation,
     ...(effective ? { effective: [...effective] } : {}),
-    ...(resolved ? { resolved } : {}),
   };
   const visibilityOf = (formFactor: UIPlacementFormFactor): UIPlacementVisibility => {
+    const scope = webUIPlacementScope(formFactor);
     const applied = resolveRegionPlacements(
       snapshot,
       formFactor,
       releasedConversationHeaderSpec(BUNDLED_HEADER_ORDER, bundledHeaderVisibility, formFactor),
-      { isAvailable: (id) => id === CONVERSATION_TASKS },
+      {
+        resolvedRegion: findResolvedRegion(resolved, scope, region),
+        isAvailable: (id) => id === CONVERSATION_TASKS,
+      },
     );
     return applied.visibility[CONVERSATION_TASKS];
   };

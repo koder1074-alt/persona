@@ -10,13 +10,15 @@ import { webUIPlacementScope, type UIPlacementFormFactor } from "./ui-placements
 import {
   uIPlacementManagerID, uIPlacementScope, type UIPlacementBucket, type UIPlacementLayout, type UIPlacementOp, type UIPlacementOwnerRef,
   type UIPlacementPatch, type UIPlacementPresetID, type UIPlacementProtectedUndo, type UIPlacementReceipt, type UIPlacementRecommendation,
-  type UIPlacementRevision, type UIPlacementScope, type UIPlacementTimelineBucket,
+  type UIPlacementResolvedBucket, type UIPlacementRevision, type UIPlacementScope, type UIPlacementTimelineBucket,
 } from "./ui-placements-wire";
 
 export type PublicPlacements = {
   layout: UIPlacementLayout;
   recommendation: UIPlacementRecommendation;
   effective?: UIPlacementBucket[];
+  /** Server-resolved host regions, present only after ?view=ui_placements_entry_presentation_v1&resolved=web. */
+  resolved?: UIPlacementResolvedBucket[];
   /** Already-resolved timeline scopes, present only after ?timeline=1 and a supporting owner. */
   effective_timeline?: UIPlacementTimelineBucket[];
   protected_undo?: UIPlacementProtectedUndo;
@@ -37,6 +39,7 @@ export type PrivatePlacementPatchResult = PublicPlacementPatchResult;
 type Connection = {
   owner: UIPlacementOwnerRef;
   view: string;
+  readView: string;
   credential: string;
   generation: number;
   lifetime: AbortController;
@@ -44,6 +47,8 @@ type Connection = {
 };
 
 const PUBLIC_PATH = "/navigation/placements";
+const RESOLVED_V1_FEATURE = "ui_placements_resolved_v1";
+const ENTRY_PRESENTATION_VIEW_PREFIX = "?view=ui_placements_entry_presentation_v1";
 const loadEdits = () => import("./ui-placements-edits");
 
 function ownerKey(owner: UIPlacementOwnerRef): string {
@@ -139,13 +144,15 @@ function createPlacementStore(config: PlacementStoreConfig) {
     const current = () => !signal.aborted && isCurrent(connection);
     const started = ++observation;
     try {
-      const answer = await api<PublicPlacements>(config.pathFor(connection.owner) + connection.view, {
+      const answer = await api<PublicPlacements>(config.pathFor(connection.owner) + connection.readView, {
         signal, priority: "low", skipManagerSelection: true, isAuthContextCurrent: current,
       });
       if (!current()) return;
       const entryView = connection.view.startsWith("?view=");
+      const resolvedView = connection.readView !== connection.view;
       if (!boundLayout(answer.layout, key) || !Array.isArray(answer.recommendation?.baseline)
         || (entryView && !Array.isArray(answer.effective))
+        || (resolvedView && answer.resolved !== undefined && !Array.isArray(answer.resolved))
         || typeof answer.recommendation.digest !== "string" || answer.recommendation.digest === "") {
         throw new Error(`Invalid ${config.label} UI placements response`);
       }
@@ -155,6 +162,7 @@ function createPlacementStore(config: PlacementStoreConfig) {
         layout: answer.layout,
         recommendation: answer.recommendation,
         effective: entryView ? answer.effective : undefined,
+        ...(resolvedView && Array.isArray(answer.resolved) ? { resolved: answer.resolved } : {}),
         effective_timeline: answer.effective_timeline,
         ...(undo?.revision === answer.layout.revision
           ? {
@@ -168,7 +176,7 @@ function createPlacementStore(config: PlacementStoreConfig) {
       };
       connection.observation = started;
       const statusChanged = setReadOnly(undefined, true);
-      cache.set(key + connection.view, next);
+      cache.set(key + connection.readView, next);
       publish(next, statusChanged);
       return next;
     } catch (error) {
@@ -263,13 +271,13 @@ function createPlacementStore(config: PlacementStoreConfig) {
     );
   }
 
-  function activate(owner: UIPlacementOwnerRef | undefined, readable: boolean, reason: ReadOnly, generation: number, view = "") {
+  function activate(owner: UIPlacementOwnerRef | undefined, readable: boolean, reason: ReadOnly, generation: number, view = "", readView = view) {
     const statusChanged = retire(reason, true);
     if (owner && readable) {
-      live = { owner, view, credential: credentialOwner(), generation, lifetime: new AbortController(), observation: 0 };
+      live = { owner, view, readView, credential: credentialOwner(), generation, lifetime: new AbortController(), observation: 0 };
       refresh(live);
     }
-    publish(owner && cache.get(ownerKey(owner) + view), statusChanged);
+    publish(owner && cache.get(ownerKey(owner) + readView), statusChanged);
   }
 
   function invalidate(rawOwner: unknown) {
@@ -369,11 +377,15 @@ function syncPrivateConnection(forceRefresh = false) {
 onUIPlacementMessage((message) => {
   if (message.type === "hello") {
     const { owner, readable, view } = publicPlacementSource(message);
-    publicStore.activate(owner, readable, readable ? "not_ready" : owner ? "owner_unavailable" : "unsupported", 0, view);
+    const features = Array.isArray(message.features) ? message.features : [];
+    const readView = readable && view.startsWith(ENTRY_PRESENTATION_VIEW_PREFIX) && features.includes(RESOLVED_V1_FEATURE)
+      ? `${view}&resolved=web`
+      : view;
+    publicStore.activate(owner, readable, readable ? "not_ready" : owner ? "owner_unavailable" : "unsupported", 0, view, readView);
     hubConnected = true;
     hubScope = owner?.hub_scope;
     hubReadable = readable;
-    usageOwner = readable && Array.isArray(message.features) && message.features.includes("ui_placements_usage_v1") ? owner : undefined;
+    usageOwner = readable && features.includes("ui_placements_usage_v1") ? owner : undefined;
     usageSync?.();
     syncPrivateConnection(true);
     return;

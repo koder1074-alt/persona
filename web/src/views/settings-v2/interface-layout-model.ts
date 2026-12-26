@@ -1522,6 +1522,8 @@ export function applyOptimisticPlacementEdits(
     }
   }
 
+  // Intentionally omit `resolved`: optimistic previews do not receive fresh server-resolved buckets,
+  // so consumers fall back to local merge over updated `layout`/`effective` until post-write GET refreshes `resolved`.
   return {
     layout: { ...snapshot.layout, baseline, overrides, ...(timeline ? { timeline } : {}) },
     recommendation: snapshot.recommendation,

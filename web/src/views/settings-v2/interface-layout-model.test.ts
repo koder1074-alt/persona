@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PublicPlacements } from "../../lib/ui-placements-client";
+import { releasedSpecFromDefaults, resolveRegionPlacements } from "../../lib/ui-placements-resolve";
 import {
   uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope,
   type UIPlacementBucket,
@@ -14,7 +15,12 @@ import { tasksDetailToolbarPlacementBinding } from "../tasks/tasks-detail-toolba
 import { tasksDirectionOkrPlacementBinding } from "../tasks/tasks-direction-okr-placements";
 import { agentsLaunchBarPlacementBinding } from "../agents/agents-launch-bar-placements";
 import { WORKBENCH_REGIONS } from "./interface-layout-catalog";
-import { buildAdoptAndReorderOps, buildLimitOps, resolveWorkbenchRegion } from "./interface-layout-model";
+import {
+  applyOptimisticPlacementEdits,
+  buildAdoptAndReorderOps,
+  buildLimitOps,
+  resolveWorkbenchRegion,
+} from "./interface-layout-model";
 import { reorderableOrderOf } from "./layout-workbench/projection";
 
 function resolve(regionId: string, live: string[]) {
@@ -174,5 +180,82 @@ describe("released action bindings in Interface layout", () => {
         Object.entries(tasksDirectionOkrPlacementBinding.entries).map(([id, b]) => [id, b.defaultVisibility]),
       ),
     );
+  });
+
+  it("drops stale server resolved during optimistic preview so edits appear immediately, then switches back on reread", () => {
+    const scope = uIPlacementScope("web:regular");
+    const regionId = uIPlacementRegionID("core/conversation.header");
+    const tasksId = uIPlacementID("core/conversation.tasks");
+    const filesId = uIPlacementID("core/conversation.files");
+    const baseEntries = [
+      { id: tasksId, visibility: "pinned" as const, binding: { hosts: ["web"] } },
+      { id: filesId, visibility: "more" as const, binding: { hosts: ["web"] } },
+    ];
+    const spec = releasedSpecFromDefaults(regionId, "overflow", [tasksId, filesId], {
+      [tasksId]: "pinned",
+      [filesId]: "more",
+    });
+
+    const beforeWrite: PublicPlacements = {
+      layout: {
+        owner: { kind: "hub_public", hub_scope: "test", manager_id: uIPlacementManagerID("owner") },
+        revision: uIPlacementRevision("r1"),
+        baseline: [{ scope: uIPlacementScope("global"), region_id: regionId, entries: baseEntries }],
+        overrides: [],
+      },
+      recommendation: {
+        digest: "d1",
+        baseline: [{ scope: uIPlacementScope("global"), region_id: regionId, entries: baseEntries }],
+      },
+      effective: [{ scope, region_id: regionId, entries: baseEntries }],
+      resolved: [
+        {
+          scope,
+          region_id: regionId,
+          count_rule: "overflow",
+          entries: [
+            { id: tasksId, visibility: "pinned", source: "adopted" },
+            { id: filesId, visibility: "more", source: "adopted" },
+          ],
+        },
+      ],
+    };
+
+    // Before write: resolveRegionPlacements consumes the authoritative server resolved bucket.
+    expect(resolveRegionPlacements(beforeWrite, "regular", spec)).toMatchObject({
+      fromServerResolved: true,
+      visibility: { [tasksId]: "pinned", [filesId]: "more" },
+    });
+
+    // Optimistic preview strips stale `resolved` so the user's hide edit is visible immediately via local merge.
+    const preview = applyOptimisticPlacementEdits(beforeWrite, scope, [
+      { op: "set_visibility", target: { region_id: regionId, id: tasksId }, visibility: "hidden" },
+    ]);
+    expect(preview.resolved).toBeUndefined();
+    expect(resolveRegionPlacements(preview, "regular", spec)).toMatchObject({
+      fromServerResolved: false,
+      visibility: { [tasksId]: "hidden", [filesId]: "more" },
+    });
+
+    // After canonical GET reread returns fresh server `resolved`, resolveRegionPlacements switches back to the server result.
+    const afterReread: PublicPlacements = {
+      ...preview,
+      layout: { ...preview.layout, revision: uIPlacementRevision("r2") },
+      resolved: [
+        {
+          scope,
+          region_id: regionId,
+          count_rule: "overflow",
+          entries: [
+            { id: tasksId, visibility: "hidden", source: "override" },
+            { id: filesId, visibility: "more", source: "adopted" },
+          ],
+        },
+      ],
+    };
+    expect(resolveRegionPlacements(afterReread, "regular", spec)).toMatchObject({
+      fromServerResolved: true,
+      visibility: { [tasksId]: "hidden", [filesId]: "more" },
+    });
   });
 });
