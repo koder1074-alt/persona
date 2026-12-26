@@ -21,6 +21,8 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_bundle_privacy as cbp
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "test"))
+import fake_exe  # noqa: E402
 
 
 DEPENDENCIES = {"golang.org/x/crypto", "tailscale.com", "github.com/tailscale/web-client-prebuilt"}
@@ -794,9 +796,11 @@ class GoDependenciesTests(unittest.TestCase):
             broken["dies at the real frame"] = 'head -c 100000 > "$0.in"; [ "$(wc -c < "$0.in")" -gt 100 ] && kill -9 $$; exec "%s" "$@" < "$0.in"' % real
         for name, script in broken.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
-                command = Path(folder) / "zstd"
-                command.write_text("#!/bin/sh\n" + script + "\n" if script else "nothing")
-                command.chmod(0o755)
+                if script:
+                    command = fake_exe.write(Path(folder) / "zstd", "#!/bin/sh\n" + script + "\n")
+                else:
+                    command = Path(folder) / "zstd"
+                    command.write_text("nothing", encoding="utf-8")
                 with patch.object(cbp, "zstd", None), patch.object(cbp.shutil, "which", return_value=str(command)):
                     code, output = self.scan(packed, words=(key,))
                 self.assertNotEqual(code, 0)

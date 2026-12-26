@@ -2604,7 +2604,8 @@ items:
     evidence:
       issues: [27480, 28480, 28521, 28522, 31144, 31174, 37919]
       paths:
-        - server/internal/modules/recording/meeting_conversation.go
+        - extensions/recording/internal/recording/capturelive/capture_commands.go
+        - extensions/recording/internal/recording/capturelive/routes.go
         - web/src/modules/recording/RecordingConversation.tsx
         - apple/Persona/Recording/HubMeetingAttendance.swift
         - apple/Persona/Views/Knowledge/KBRecordingDetailSections.swift

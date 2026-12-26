@@ -335,12 +335,46 @@ def module_ids(server=SERVER):
     return sorted(manifests | builtin_module_ids(server))
 
 
-def opt_in_ids():
-    """The opt-in modules (modapi.OptInModules): off on a new hub until the modules row's enabled list names them."""
-    src = (SERVER / "internal/modapi/modapi.go").read_text()
+def _settings_opt_in_ids(server=SERVER):
+    """Built-in module ids declared default-off via settings.ModuleOptIns in assistant/settings/module_switch.go."""
+    path = Path(server) / "internal/assistant/settings/module_switch.go"
+    src = path.read_text(encoding="utf-8")
+    consts = {}
+    for block in re.finditer(r"\bconst\s*\((.*?)\)", src, re.S):
+        for name, value in re.findall(r'\b([A-Za-z_]\w*)\s*=\s*"([a-z0-9-]+)"', block.group(1)):
+            consts[name] = value
+    for name, value in re.findall(r'\bconst\s+([A-Za-z_]\w*)\s*=\s*"([a-z0-9-]+)"', src):
+        consts[name] = value
+    body = re.search(
+        r"func ModuleOptIns\([^)]*\)\s*\[\]string\s*\{[^}]*append\(\[\]string\{([^}]*)\}\s*,\s*modapi\.OptInModules\(\)\.\.\.\)",
+        src,
+        re.S,
+    )
+    check(body, "no ModuleOptIns list in internal/assistant/settings/module_switch.go")
+    ids = set()
+    for raw in body.group(1).split(","):
+        token = raw.strip()
+        if not token:
+            continue
+        literal = re.fullmatch(r'"([a-z0-9-]+)"', token)
+        if literal:
+            ids.add(literal.group(1))
+        elif token in consts:
+            ids.add(consts[token])
+        else:
+            check(False, f"internal/assistant/settings/module_switch.go: unresolvable ModuleOptIns entry {token!r}")
+    return ids
+
+
+def opt_in_ids(server=SERVER):
+    """The opt-in built-in modules: off on a new hub until the modules row's enabled list names them."""
+    src = (Path(server) / "internal/modapi/modapi.go").read_text(encoding="utf-8")
     body = re.search(r"func OptInModules\(\) \[\]string \{\s*return \[\]string\{([^}]*)\}", src)
     check(body, "no OptInModules list in internal/modapi/modapi.go")
-    return re.findall(r'"([a-z0-9-]+)"', body.group(1))
+    ids = set(re.findall(r'"([a-z0-9-]+)"', body.group(1)))
+    builtin = set(module_ids(server))
+    ids.update(_settings_opt_in_ids(server) & builtin)
+    return sorted(ids)
 
 
 def modules_row(off):

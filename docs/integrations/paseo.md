@@ -432,7 +432,7 @@ launcher ran on another account, and a provider added in Persona never applied i
 - **Its Node.js** (#8134): the bridge runs on the daemon's own Node.js (the process `pid` in `paseo.pid` names) only while the daemon answers at that file's address, and only when that
   process's executable is a Node.js (by its name: `node`, `nodejs…`, `node-…`) or an Electron app (its framework in the Mac app bundle the file is in, or `resources/app.asar` beside it elsewhere).
   A `paseo.pid` left behind by a Paseo that crashed, or from before a reboot, names a process that may now be any program of yours, and finding Node.js runs what it finds with `-e …`.
-  - The executable is the kernel's: `/proc/<pid>/exe` on Linux, the executable path of `KERN_PROCARGS2` on macOS (`node/update_inventory_argv_darwin.go`).
+  - The executable is the kernel's: `/proc/<pid>/exe` on Linux, the executable path of `KERN_PROCARGS2` on macOS (`node/machineops/doctor/update_inventory_argv_darwin.go`).
     Never the process's name: Paseo's processes rename themselves ("Paseo Supervisor"), which is also what `ps -o comm=` shows.
   - Otherwise node goes on down the list ("How the bridge runs"); a Mac with only the Paseo App finds the App's binary.
 - **Version**: Persona is tested with Paseo 0.15.0 and newer. The version comes from Paseo's answer to the bridge's hello (`server_info`); below 0.15.0 the engine still works, and its note asks to update Paseo.

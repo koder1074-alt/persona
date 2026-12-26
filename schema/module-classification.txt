@@ -148,6 +148,8 @@ go server/internal/assistant/admissionline/integration core
 go server/internal/assistant/loadadmit core
 go server/internal/assistant/agentdays core
 go server/internal/assistant/agentdelivery core
+go server/internal/assistant/agentdelivery/deliverytest core
+go server/internal/assistant/agentdelivery/integration core
 go server/internal/assistant/agenthighlights core
 go server/internal/assistant/agenthighlights/agenthighlightsadapt core
 go server/internal/assistant/agenthighlights/agenthighlightstest core
@@ -211,8 +213,10 @@ go server/internal/assistant/cardreceipt core
 go server/internal/assistant/cardreport core
 go server/internal/assistant/channelimages core
 go server/internal/assistant/channelpace core
+go server/internal/assistant/channelpace/integration core
 go server/internal/assistant/channelroute core
 go server/internal/assistant/channelroute/integration core
+go server/internal/assistant/channelroute/routetest core
 go server/internal/chatsearch core
 go server/internal/chatsearch/searchtext core
 go server/internal/assistant/checkpointfork core
@@ -402,6 +406,7 @@ go server/internal/assistant/memorymerge core
 go server/internal/assistant/memoryquality core
 go server/internal/assistant/memoryread core
 go server/internal/assistant/memrecall core
+go server/internal/assistant/memrecall/integration core
 go server/internal/assistant/missingreply core
 go server/internal/assistant/models core
 go server/internal/assistant/models/fallback core
@@ -793,6 +798,7 @@ go server/internal/hub/clientop/clientoptest core
 go server/internal/hub/extterminal core
 go server/internal/hub/extterminal/extsocket core
 go server/internal/hub/extterminal/extsocket/extsockettest core
+go server/internal/hub/extterminal/socketflow core
 go server/internal/hub/federation core
 go server/internal/hub/federation/integration core
 go server/internal/hub/federation/tunneltest core
@@ -892,6 +898,7 @@ go server/internal/modelhttp core
 go server/internal/modelhttp/sourceproxy core
 go server/internal/modelname core
 go server/internal/modelretry core
+go server/internal/modelretry/httpstatus core
 go server/internal/moduleswitch core
 go server/internal/moduleswitch/switchtest core
 go server/internal/netaddr core
@@ -970,6 +977,7 @@ go server/internal/node/agyswarmtest core
 go server/internal/node/agytranscripttest core
 go server/internal/node/assistant core
 go server/internal/node/assistant/tuisubmit core
+go server/internal/node/assistant/tuisubmit/tuisubmittest core
 go server/internal/node/assistant/turnend core
 go server/internal/node/assistantrecovery core
 go server/internal/node/checkpointrewind core
@@ -998,6 +1006,7 @@ go server/internal/node/iphoneport core
 go server/internal/node/larkgate core
 go server/internal/node/larkgateport core
 go server/internal/node/launchhook core
+go server/internal/node/localclitest core
 go server/internal/node/localext core
 go server/internal/node/machineops core
 go server/internal/node/machineops/displays core
@@ -1016,11 +1025,13 @@ go server/internal/node/modelrunreg core
 go server/internal/node/netdiag core
 go server/internal/node/nodekit core
 go server/internal/node/nodekit/systemprompttest core
+go server/internal/node/orcachattest core
 go server/internal/node/peerrelaytest core
 go server/internal/node/planstarttest core
 go server/internal/node/preview/local core
 go server/internal/node/resident core
 go server/internal/node/resumesignintest core
+go server/internal/node/rewindtest core
 go server/internal/node/runtimeextras core
 go server/internal/node/runtimerelay core
 go server/internal/node/screenport core
@@ -1028,6 +1039,7 @@ go server/internal/node/secgate core
 go server/internal/node/secgate/cmdrules core
 go server/internal/node/secgate/inboxpolicy core
 go server/internal/node/secgate/readonlyreport core
+go server/internal/node/secgate/taskboundary core
 go server/internal/node/sessionexec core
 go server/internal/node/sessionexec/assistant core
 go server/internal/node/sessionexec/goalpause core
@@ -1144,6 +1156,7 @@ go server/internal/terminalmaintenance core
 go server/internal/testhome core
 go server/internal/testkit core
 go server/internal/testkit/decisioncard core
+go server/internal/testkit/decisionrelay core
 go server/internal/testkit/fakeexe core
 go server/internal/textfmt core
 go server/internal/textlang core
@@ -1290,6 +1303,7 @@ gradle :platform:shortcuts core
 gradle :spacepro core
 # --- HarmonyOS (harmony/entry/src/main/ets) ---------------------------------------------------------------------
 harmony harmony/entry/src/main/ets/components core
+harmony harmony/entry/src/main/ets/components/health core
 harmony harmony/entry/src/main/ets/core core
 harmony harmony/entry/src/main/ets/core/rustcore core
 harmony harmony/entry/src/main/ets/design core
@@ -1339,6 +1353,7 @@ web web/src/pages core
 web web/src/pages/background-ai core
 web web/src/pages/direction-outline core
 web web/src/pages/related-tasks core
+web web/src/pages/rewind core
 web web/src/pages/staged-new-agent core
 web web/src/sharing core
 web web/src/showcase core

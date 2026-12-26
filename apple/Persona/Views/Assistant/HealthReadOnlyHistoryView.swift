@@ -125,7 +125,7 @@ struct HealthReadOnlyHistoryView: View {
         #else
         ForEach(HealthHistory.Dataset.allCases) { ds in
             Section {
-                DisclosureGroup(datasetTitle(ds)) {
+                DisclosureSection {
                     if let exportFile = history.exportFile(for: ds) {
                         ShareLink(
                             item: exportFile,
@@ -146,8 +146,10 @@ struct HealthReadOnlyHistoryView: View {
                                 await history.loadDataset(ds, append: false)
                             }
                         }
+                } label: {
+                    Text(datasetTitle(ds))
+                        .accessibilityIdentifier("health-history-dataset-\(ds.rawValue)")
                 }
-                .accessibilityIdentifier("health-history-dataset-\(ds.rawValue)")
             } header: {
                 if ds == .intake { Text("Saved Health Records") }
             } footer: {
@@ -318,7 +320,7 @@ struct HealthReadOnlyHistoryView: View {
                     LoadProblem(text: error)
                 } else {
                     ForEach(history.reports) { report in
-                        DisclosureGroup {
+                        DisclosureSection {
                             reportSummaryContent(report)
                                 .task {
                                     await history.loadReportSummary(report)
@@ -347,8 +349,8 @@ struct HealthReadOnlyHistoryView: View {
                                         .lineLimit(1)
                                 }
                             }
+                            .accessibilityIdentifier("health-readonly-report")
                         }
-                        .accessibilityIdentifier("health-readonly-report")
                     }
                 }
             } header: {
@@ -388,7 +390,7 @@ struct HealthReadOnlyHistoryView: View {
                     LoadProblem(text: error)
                 } else {
                     ForEach(history.memoryEntries) { entry in
-                        DisclosureGroup {
+                        DisclosureSection {
                             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                                 if let desc = entry.description, !desc.isEmpty {
                                     Text(desc)
@@ -424,8 +426,8 @@ struct HealthReadOnlyHistoryView: View {
                                     Chip(text: AssistantMemoryEntry.categoryTitle(type), look: .tint(entry.typeColor.opacity(0.14), text: .primary))
                                 }
                             }
+                            .accessibilityIdentifier("health-readonly-memory")
                         }
-                        .accessibilityIdentifier("health-readonly-memory")
                     }
                 }
             } header: {
