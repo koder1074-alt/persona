@@ -1563,34 +1563,38 @@ func CloseMergedTodoTx(ctx context.Context, tx pgx.Tx, source, target string, at
 // their target_ref, and prior settlements for waiting dependents become invalid.
 func (d *DB) DeleteTodo(ctx context.Context, id string) error {
 	return d.Transaction(ctx, func(tx pgx.Tx) error {
-		if expected, guarded := ctx.Value(appointmentGuardKey{}).(TodoAppointment); guarded {
-			if expected.TodoID != id {
-				return ErrAppointmentChanged
-			}
-			if err := LockAppointmentTx(ctx, tx, expected); err != nil {
-				return err
-			}
+		return d.deleteTodoTx(ctx, tx, id)
+	})
+}
+
+func (d *DB) deleteTodoTx(ctx context.Context, tx pgx.Tx, id string) error {
+	if expected, guarded := ctx.Value(appointmentGuardKey{}).(TodoAppointment); guarded {
+		if expected.TodoID != id {
+			return ErrAppointmentChanged
 		}
-		if err := cancelTodoAppointmentTx(ctx, tx, id); err != nil {
+		if err := LockAppointmentTx(ctx, tx, expected); err != nil {
 			return err
 		}
-		if err := d.closeTrackedTodoTx(ctx, tx, id); err != nil {
-			return err
-		}
-		var deleted bool
-		err := tx.QueryRow(ctx, `WITH removed AS (DELETE FROM todos WHERE id = $1 RETURNING id, require_accepted_after),
+	}
+	if err := cancelTodoAppointmentTx(ctx, tx, id); err != nil {
+		return err
+	}
+	if err := d.closeTrackedTodoTx(ctx, tx, id); err != nil {
+		return err
+	}
+	var deleted bool
+	err := tx.QueryRow(ctx, `WITH removed AS (DELETE FROM todos WHERE id = $1 RETURNING id, require_accepted_after),
 			remembered AS (INSERT INTO deleted_request_gates (id) SELECT id FROM removed WHERE require_accepted_after
 				UNION ALL SELECT $2 || id FROM removed ON CONFLICT DO NOTHING)
 			SELECT EXISTS (SELECT 1 FROM removed)`, id, UntoldTodo("")).Scan(&deleted)
-		if err != nil {
-			return err
-		}
-		if !deleted {
-			return ErrTodoNotFound
-		}
-		_, err = reactivateSatisfiedTodoDoneDependentsTx(ctx, tx, id, nil, time.Now().UTC())
+	if err != nil {
 		return err
-	})
+	}
+	if !deleted {
+		return ErrTodoNotFound
+	}
+	_, err = reactivateSatisfiedTodoDoneDependentsTx(ctx, tx, id, nil, time.Now().UTC())
+	return err
 }
 
 // KeptLinks are the links through a space that its unlink, move or void keeps rather than deletes (#10941: those whose

@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwait"
+	"github.com/nwverse/persona/server/internal/assistant/task/lifecycleapi"
 	"github.com/nwverse/persona/server/internal/assistant/todo/visual"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -225,11 +226,7 @@ const decisionRefMax = 200
 
 // ownerFindingDropRequest reports whether r is a validated non-extension owner-app
 // request allowed to mint owner-finding-drop provenance.
-func ownerFindingDropRequest(r *http.Request) bool {
-	return r.Header.Get(RoleHeader) == roleFull &&
-		strings.TrimSpace(r.Header.Get(ExtensionHeader)) == "" &&
-		r.Header.Get(assistantwire.PersonHeader) == "1"
-}
+func ownerFindingDropRequest(r *http.Request) bool { return lifecycleapi.OwnPersonFullDevice(r) }
 
 // decisionOrigin sets row's source and provenance from who asks: a device's source is manual (the default) or outcome;
 // an extension's is outcome only, its machine "extension:<id>", and with a ref its message "ext:<id>:<ref>" (the key

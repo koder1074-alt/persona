@@ -331,31 +331,17 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 	var closeGuard func(Todo) error
 	if e.Done != nil && *e.Done {
 		evalClose := func(live Todo, allowForceSet bool) error {
-			at := time.Now()
-			work := s.taskCloseWorkSnapshot(live, at)
-			active, forced, forcedReason, err := lifecycleapi.CheckManualCloseContext(ctx, id, s.todoCloseBlockers(live, work, at))
-			if err != nil {
+			forcedReason, forced, err := evalManualClose(ctx, s, id, live, checkActivity)
+			if err != nil || !forced {
 				return err
 			}
-			if active {
-				if rec, ok := ctx.Value(stillRunningRecorderKey{}).(func(*taskCloseWork)); ok && rec != nil {
-					rec(work)
-				}
-				if forced {
-					if allowForceSet {
-						e.DoneReason = &forcedReason
-						ctx = ownerPressedClose(ctx, live)
-					} else if e.DoneReason == nil {
-						return db.ErrTodoStateConflict
-					}
-				}
+			if allowForceSet {
+				e.DoneReason = &forcedReason
+				ctx = ownerPressedClose(ctx, live)
 				return nil
 			}
-			if checkActivity {
-				return s.taskCloseSnapshotError(live, at)
-			}
-			if work := s.unconfirmedTaskClose(ctx, live); work != nil {
-				return &taskCloseHoldError{todo: id, work: work}
+			if e.DoneReason == nil {
+				return db.ErrTodoStateConflict
 			}
 			return nil
 		}
@@ -555,13 +541,33 @@ func (s *Service) deleteTodoChecked(ctx context.Context, id string, check func(T
 	if err := s.removeTodoChecked(ctx, id, check); err != nil {
 		return err
 	}
-	s.todoPushOver(id)
-	s.clearDriftCheck(id)
-	s.clearPlaceholderState(ctx, id, true)
-	s.revokeCompositeOneShotsForTodo(id)
-	s.askTodoClosed(context.WithoutCancel(ctx), id, cur.Title) // a question's to-do deleted unanswered (ask_todo.go)
-	s.onTodoWorkspaceReleased(ctx, cur, false)
+	afterTodoRemoved(ctx, s, cur)
 	return nil
+}
+
+func afterTodoRemoved(ctx context.Context, s *Service, cur Todo) {
+	s.todoPushOver(cur.ID)
+	s.clearDriftCheck(cur.ID)
+	s.clearPlaceholderState(ctx, cur.ID, true)
+	s.revokeCompositeOneShotsForTodo(cur.ID)
+	s.askTodoClosed(context.WithoutCancel(ctx), cur.ID, cur.Title) // a question's to-do deleted unanswered (ask_todo.go)
+	s.onTodoWorkspaceReleased(ctx, cur, false)
+}
+
+func evalManualClose(ctx context.Context, s *Service, id string, live Todo, checkActivity bool) (string, bool, error) {
+	rec, _ := ctx.Value(stillRunningRecorderKey{}).(func(*taskCloseWork))
+	return lifecycleapi.EvalManualClose(ctx, id, checkActivity,
+		func(at time.Time) (*taskCloseWork, []assistantwire.TodoCloseBlocker) {
+			w := s.taskCloseWorkSnapshot(live, at)
+			return w, s.todoCloseBlockers(live, w, at)
+		}, rec,
+		func(at time.Time) error { return s.taskCloseSnapshotError(live, at) },
+		func() error {
+			if w := s.unconfirmedTaskClose(ctx, live); w != nil {
+				return &taskCloseHoldError{todo: id, work: w}
+			}
+			return nil
+		})
 }
 
 // ---- reminders ----
@@ -589,55 +595,21 @@ func (s *Service) remindSoon() {
 
 // remindLoop pushes the todos' reminders when they are due, sleeping until the next one.
 func (s *Service) remindLoop(ctx context.Context) {
-	wake := s.todos.remindWakeup()
-	for ctx.Err() == nil {
-		wait := remindIdle
-		if s.todoDB() != nil && s.ensureTodosLoaded(ctx) == nil || s.todosLoaded() {
-			if next := s.remindDue(ctx, time.Now()); !next.IsZero() {
-				wait = min(wait, max(time.Until(next), 50*time.Millisecond))
-			}
-		}
-		t := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			t.Stop()
-			return
-		case <-wake:
-			t.Stop()
-		case <-t.C:
-		}
-	}
+	lifecycleapi.RunReminderLoop(ctx, s.todos.remindWakeup(), remindIdle,
+		func() bool { return s.todoDB() != nil && s.ensureTodosLoaded(ctx) == nil || s.todosLoaded() },
+		func(now time.Time) time.Time { return s.remindDue(ctx, now) })
 }
 
 // remindDue pushes the reminders due by now and returns when the next one is (zero for none). A mesh member's
 // wait while the center pushes the group's (docs/server/mesh.md), as its scheduled tasks do.
 func (s *Service) remindDue(ctx context.Context, now time.Time) time.Time {
-	type due struct {
-		id string
-		at time.Time
-	}
-	var dues []due
-	var next time.Time
-	s.todos.mu.RLock()
-	for id, t := range s.todos.todos {
-		if t.RemindAt == nil || t.RemindedAt != nil || t.DoneAt != nil {
-			continue
+	return lifecycleapi.DispatchDueReminders(now, func(visit func(string, *time.Time, *time.Time, *time.Time)) {
+		s.todos.mu.RLock()
+		defer s.todos.mu.RUnlock()
+		for id, t := range s.todos.todos {
+			visit(id, t.RemindAt, t.RemindedAt, t.DoneAt)
 		}
-		if !t.RemindAt.After(now) {
-			dues = append(dues, due{id, *t.RemindAt})
-		} else if next.IsZero() || t.RemindAt.Before(next) {
-			next = *t.RemindAt
-		}
-	}
-	s.todos.mu.RUnlock()
-	if len(dues) == 0 || s.hello(ctx).Assistant.Standby {
-		return next
-	}
-	slices.SortFunc(dues, func(a, b due) int { return a.at.Compare(b.at) })
-	for _, d := range dues {
-		s.remind(ctx, d.id, d.at, now)
-	}
-	return next
+	}, func() bool { return s.hello(ctx).Assistant.Standby }, func(id string, at time.Time) { s.remind(ctx, id, at, now) })
 }
 
 // remind pushes todo id's reminder for at, once: claimed in the store first (another manager, or this one before a
@@ -713,36 +685,19 @@ func (s *Service) reminderCopyText(ctx context.Context, private bool, space, tit
 
 // reminderText is the push of t's reminder for at, pushed at now: its title, and its due date, the first line of its
 // notes and how late it is in the body.
-func (s *Service) reminderText(ctx context.Context, t Todo, at, now time.Time) (title, body string) {
+func (s *Service) reminderText(ctx context.Context, t Todo, at, now time.Time) (string, string) {
 	return s.reminderTextWithNotes(ctx, t, at, now, clip(oneLine(t.Notes), 120), " · ")
 }
 
 // reminderLarkText keeps the notes exactly as saved, including line breaks. answerCards paginates them for Feishu;
 // the to-do link remains the way to read anything beyond the existing card budget.
-func (s *Service) reminderLarkText(ctx context.Context, t Todo, at, now time.Time) (title, body string) {
+func (s *Service) reminderLarkText(ctx context.Context, t Todo, at, now time.Time) (string, string) {
 	return s.reminderTextWithNotes(ctx, t, at, now, t.Notes, "\n\n")
 }
 
-func (s *Service) reminderTextWithNotes(ctx context.Context, t Todo, at, now time.Time, notes, sep string) (title, body string) {
-	l, loc := s.lang(ctx), s.location(ctx)
-	var parts []string
-	if due := t.dueText(loc); due != "" {
-		key := "assistant-todos.remind_due"
-		if t.overdue(now, loc) {
-			key = "assistant-todos.remind_overdue"
-		}
-		parts = append(parts, i18n.T(l, key, i18n.Args{"when": due}))
-	}
-	if strings.TrimSpace(notes) != "" {
-		parts = append(parts, notes)
-	}
-	if now.Sub(at) > remindLate {
-		parts = append(parts, i18n.T(l, "assistant-todos.remind_late", i18n.Args{"when": at.In(loc).Format("01-02 15:04")}))
-	}
-	if len(parts) == 0 {
-		parts = append(parts, i18n.T(l, "assistant-todos.remind_body"))
-	}
-	return clip(t.Title, 120), strings.Join(parts, sep)
+func (s *Service) reminderTextWithNotes(ctx context.Context, t Todo, at, now time.Time, notes, sep string) (string, string) {
+	loc := s.location(ctx)
+	return lifecycleapi.FormatReminderText(s.lang(ctx), loc, t.Title, t.dueText(loc), t.overdue(now, loc), notes, sep, at, now, remindLate)
 }
 
 func (s *Service) afterTodoClosed(ctx context.Context, cur, out Todo, row db.TodoRow, cancelled bool, now time.Time) {
@@ -770,65 +725,57 @@ func (s *Service) afterTodoClosed(ctx context.Context, cur, out Todo, row db.Tod
 type stillRunningRecorderKey struct{}
 
 func (s *Service) cancelTodo(ctx context.Context, id, reason string, expectedVersion *int64) (Todo, error) {
-	if err := s.ensureTodosLoaded(ctx); err != nil {
-		return Todo{}, err
-	}
+	return lifecycleapi.RunDirectCancel(ctx, s.store(), id, reason, expectedVersion,
+		func() (Todo, func(), func(context.Context) error, func(context.Context), func(context.Context), error) {
+			if err := s.ensureTodosLoaded(ctx); err != nil {
+				return Todo{}, nil, nil, nil, nil, err
+			}
+			return prepareOutsideCancel(ctx, s, id, false)
+		},
+		func() func() { s.todos.writing.Lock(); return s.todos.writing.Unlock },
+		func() (Todo, int64, bool, bool, bool, bool) {
+			b, ok := s.todoNow(id)
+			return b, b.StateRevision, b.isConcern(), b.DoneAt == nil, b.closedForGood(), ok
+		},
+		func(base Todo) error { return s.receivedFindingsCancelError(ctx, base) },
+		func(base Todo) (db.TodoRow, bool, bool) { return todoRowOf(base), base.isConcern(), true },
+		func(base Todo) func(context.Context, db.TodoRow, *db.TodoSupervisionRow, []db.TodoDecisionRow) error {
+			return lifecycleapi.WrapCancelDecisionGuard(id, func(gctx context.Context, cur db.TodoRow, sup *db.TodoSupervisionRow) error {
+				return s.receivedFindingsCancelError(gctx, refreshCancelTodo(base, cur, sup))
+			})
+		},
+		func(cur Todo, row *db.TodoRow, now time.Time, unlock func()) Todo {
+			wasOpen := false
+			out, doneKeys, applied := s.setTodoRow(id, *row, func(live *Todo) bool { wasOpen = live.DoneAt == nil; return true })
+			unlock()
+			finishCancelledTodo(ctx, s, cur, out, *row, reason, doneKeys, applied, wasOpen, now)
+			return out
+		},
+	)
+}
+
+func prepareOutsideCancel(ctx context.Context, s *Service, id string, remove bool) (Todo, func(), func(context.Context) error, func(context.Context), func(context.Context), error) {
 	cur, ok := s.todoNow(id)
 	if !ok {
-		return Todo{}, db.ErrTodoNotFound
+		return Todo{}, nil, nil, nil, nil, db.ErrTodoNotFound
 	}
 	var ow *ownerOutsideWithdrawal
-	if !cur.closedForGood() && !cur.isConcern() {
+	if (!cur.closedForGood() || remove) && !cur.isConcern() {
 		var err error
-		ow, err = s.beginOwnerOutsideWithdraw(ctx, id)
-		if err != nil {
-			return Todo{}, err
-		}
-		defer ow.release()
-	}
-	s.todos.writing.Lock()
-	base, ok := s.todoNow(id)
-	if !ok {
-		s.todos.writing.Unlock()
-		return Todo{}, db.ErrTodoNotFound
-	}
-	if err := lifecycleapi.CheckCancelCAS(ctx, s.store(), id, expectedVersion, base.StateRevision); err != nil {
-		s.todos.writing.Unlock()
-		return Todo{}, err
-	}
-	if base.isConcern() && base.DoneAt == nil {
-		s.todos.writing.Unlock()
-		return Todo{}, db.ErrConcernUnreported
-	}
-	if !base.closedForGood() {
-		if err := s.receivedFindingsCancelError(ctx, base); err != nil {
-			s.todos.writing.Unlock()
-			return Todo{}, err
+		if ow, err = s.beginOwnerOutsideWithdraw(ctx, id); err != nil {
+			return Todo{}, nil, nil, nil, nil, err
 		}
 	}
-	cancelGuard := lifecycleapi.WrapCancelDecisionGuard(id, func(gctx context.Context, cur db.TodoRow, sup *db.TodoSupervisionRow) error {
-		return s.receivedFindingsCancelError(gctx, refreshCancelTodo(base, cur, sup))
-	})
-	if ow != nil && ow.pending {
-		if err := ow.commit(ctx); err != nil {
-			s.todos.writing.Unlock()
-			return Todo{}, err
+	commitOW := func(c context.Context) error {
+		if ow != nil && ow.pending {
+			return ow.commit(c)
 		}
+		return nil
 	}
-	now := time.Now().UTC()
-	row, err := lifecycleapi.ExecuteCancelGuarded(ctx, s.store(), id, reason, expectedVersion, now, func() (db.TodoRow, bool, bool) {
-		return todoRowOf(base), base.isConcern(), true
-	}, cancelGuard)
-	if err != nil {
-		ow.rollback(ctx)
-		s.todos.writing.Unlock()
-		return Todo{}, err
-	}
-	wasOpen := false
-	out, doneKeys, applied := s.setTodoRow(id, *row, func(live *Todo) bool { wasOpen = live.DoneAt == nil; return true })
-	s.todos.writing.Unlock()
-	ow.release()
-	ow.notify(ctx)
+	return cur, ow.release, commitOW, ow.rollback, ow.notify, nil
+}
+
+func finishCancelledTodo(ctx context.Context, s *Service, cur, out Todo, row db.TodoRow, reason string, doneKeys [][2]string, applied, wasOpen bool, now time.Time) {
 	if applied {
 		s.todoRowSet(ctx, doneKeys)
 		if cur.failedStart() && !out.failedStart() {
@@ -839,9 +786,8 @@ func (s *Service) cancelTodo(ctx context.Context, id, reason string, expectedVer
 		}
 	}
 	if wasOpen && row.DoneAt != nil {
-		s.afterTodoClosed(ctx, cur, out, *row, true, now)
+		s.afterTodoClosed(ctx, cur, out, row, true, now)
 	}
-	return out, nil
 }
 
 func (s *Service) todoCloseBlockers(t Todo, work *taskCloseWork, now time.Time) []assistantwire.TodoCloseBlocker {

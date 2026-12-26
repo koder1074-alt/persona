@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -29,12 +30,9 @@ func (s *Service) ownerCancellationDecision(ctx context.Context, t Todo, id stri
 		func(d db.TodoDecisionRow) bool { return s.verifiedChatCancellation(ctx, t, d) },
 		func(d db.TodoDecisionRow) bool {
 			ask, ok := s.askCopy(t.ID)
-			chosen := ask.Chosen
-			if chosen == "" && ask.Response == "" && ask.TextDelivery == "" {
-				chosen = ask.Recommend
-			}
-			return ok && decideAsk(&ask) && !ask.AcceptedAt.IsZero() && !ask.ByDefault && !ask.ByAssistant && !ask.BySupervisor && !ask.Superseded &&
-				chosen == d.Choice && ask.Reason == d.Question && !d.CreatedAt.Before(ask.AskedAt.Truncate(time.Microsecond)) && !acceptAskStale(&ask, t)
+			return ok && taskapp.OwnerCancelAskMatches(ask.Conclusion, ask.Outcome, ask.AskedAt, ask.AcceptedAt,
+				ask.ByDefault, ask.ByAssistant, ask.BySupervisor, ask.Superseded,
+				ask.Chosen, ask.Response, string(ask.TextDelivery), ask.Recommend, ask.Reason, acceptAskStale(&ask, t), d)
 		}); ok {
 		return d, nil
 	}
@@ -55,12 +53,9 @@ func setDeletedFollowUpAbandonmentsLocked(ctx context.Context, s *Service, child
 		for _, r := range s.investigationReceivedFindings(child.ID) {
 			parents = append(parents, r.ParentID)
 		}
-		slices.Sort(parents)
-		parents = slices.Compact(parents)
 	}
 	load := func() ([]db.TodoDecisionRow, error) { return listTodoDecisions(ctx, s, child.ID) }
-	now, done := time.Now().UTC(), []string(nil)
-	for _, pid := range parents {
+	return lifecycleapi.ArchiveDeletedFollowUpAbandonments(parents, func(pid string, now time.Time) (bool, error) {
 		parentTodo, _ := s.todoNow(pid)
 		var verifyErr error
 		_, changed, err := s.updateSupervisionGuardedLockedAt(ctx, pid, now, nil, func(v *Supervision) bool {
@@ -69,27 +64,19 @@ func setDeletedFollowUpAbandonmentsLocked(ctx context.Context, s *Service, child
 			}
 			var mutated bool
 			for i := range v.Investigation.Items {
-				f := &v.Investigation.Items[i]
-				if !slices.Contains(f.Disposition.followUpIDs(), child.ID) {
-					continue
+				if f := &v.Investigation.Items[i]; slices.Contains(f.Disposition.followUpIDs(), child.ID) {
+					did, aerr := taskapp.UpdateDeletedOwnerAbandonment(&f.DeletedAbandonments, child.ID, mark, f.OwnerAbandonments[child.ID], f.ReportedAt, child.ReopenedAt, findingActionMet(child.Supervision, f.Next) || followUpFact(parentTodo, child).CompletedMet(f.Next), load)
+					if aerr != nil {
+						verifyErr = aerr
+						return false
+					}
+					mutated = mutated || did
 				}
-				did, aerr := taskapp.UpdateDeletedOwnerAbandonment(&f.DeletedAbandonments, child.ID, mark, f.OwnerAbandonments[child.ID], f.ReportedAt, child.ReopenedAt, findingActionMet(child.Supervision, f.Next) || followUpFact(parentTodo, child).CompletedMet(f.Next), load)
-				if aerr != nil {
-					verifyErr = aerr
-					return false
-				}
-				mutated = mutated || did
 			}
 			return mutated
 		}, nil)
-		if err = cmp.Or(verifyErr, err); err != nil {
-			return done, err
-		}
-		if changed {
-			done = append(done, pid)
-		}
-	}
-	return done, nil
+		return changed, cmp.Or(verifyErr, err)
+	})
 }
 
 func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t Todo, decisionID string) error {
@@ -108,8 +95,7 @@ func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t 
 	}
 	if t.Cancelled() {
 		for _, r := range received {
-			id := r.Finding.OwnerAbandonments[t.ID].ID
-			if id != "" && (id != decisionID || !s.ownerAbandonedFollowUp(ctx, t, r.Finding)) {
+			if id := r.Finding.OwnerAbandonments[t.ID].ID; id != "" && (id != decisionID || !s.ownerAbandonedFollowUp(ctx, t, r.Finding)) {
 				return errors.New("the recorded owner cancellation no longer matches this follow-up")
 			}
 		}
@@ -141,25 +127,20 @@ func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t 
 			child, ok := s.todoNow(t.ID)
 			parentAllowed := s.canReviewLedger(ctx, self, parent, parent.Supervision) || parent.DoneAt != nil && s.canReviewLedger(ctx, self, child, child.Supervision) ||
 				takeoverSup != "" && s.isMain(ctx, self) && parent.Supervision != nil && parent.Supervision.Supervisor == takeoverSup
-			return ok && s.canReviewLedger(ctx, self, child, child.Supervision) &&
-				(child.ReopenedAt == nil || !d.CreatedAt.Before(child.ReopenedAt.Truncate(time.Microsecond))) &&
-				parentAllowed
+			return ok && s.canReviewLedger(ctx, self, child, child.Supervision) && (child.ReopenedAt == nil || !d.CreatedAt.Before(child.ReopenedAt.Truncate(time.Microsecond))) && parentAllowed
 		}, func(v *Supervision) bool {
 			if v.Investigation == nil {
 				return false
 			}
 			for i := range v.Investigation.Items {
-				f := &v.Investigation.Items[i]
-				if f.ID != r.Finding.ID || !f.ReportedAt.Equal(r.Finding.ReportedAt) || f.investigationFinding != r.Finding.investigationFinding || !slices.Contains(f.Disposition.followUpIDs(), t.ID) {
-					continue
+				if f := &v.Investigation.Items[i]; f.ID == r.Finding.ID && f.ReportedAt.Equal(r.Finding.ReportedAt) && f.investigationFinding == r.Finding.investigationFinding && slices.Contains(f.Disposition.followUpIDs(), t.ID) {
+					if f.OwnerAbandonments == nil {
+						f.OwnerAbandonments = map[string]db.TodoDecisionRow{}
+					}
+					f.OwnerAbandonments[t.ID], changed = d, true
+					delete(f.DeletedAbandonments, t.ID)
+					return true
 				}
-				if f.OwnerAbandonments == nil {
-					f.OwnerAbandonments = make(map[string]db.TodoDecisionRow)
-				}
-				f.OwnerAbandonments[t.ID] = d
-				delete(f.DeletedAbandonments, t.ID)
-				changed = true
-				return true
 			}
 			return false
 		})
@@ -171,4 +152,104 @@ func (s *Service) recordFollowUpAbandonment(ctx context.Context, self string, t 
 		}
 	}
 	return nil
+}
+
+func recoverOwnerCancelTodo(ctx context.Context, s *Service, id, reason string, expectedVersion *int64, decisionID string, remove, checkManualClose bool) (Todo, error) {
+	var staleChecked []TodoAgent
+	var staleGone bool
+	return lifecycleapi.RunOwnerCancelRecovery(ctx, s.store(), s.todoDB() != nil, id, reason, expectedVersion, decisionID, askDecisionPrefix, timeKeyLayout, remove, checkManualClose,
+		func() (Todo, func(), func(context.Context) error, func(context.Context), func(context.Context), error) {
+			if err := cmp.Or(s.ensureTodosLoaded(ctx), s.todos.warm(ctx, id)); err != nil {
+				return Todo{}, nil, nil, nil, nil, err
+			}
+			cur, rel, com, rb, not, err := prepareOutsideCancel(ctx, s, id, remove)
+			if err == nil && remove {
+				staleChecked, staleGone = s.probeConfirmedStaleWorkers(ctx, cur)
+			}
+			return cur, rel, com, rb, not, err
+		},
+		func() (func(), func()) {
+			s.todos.writing.Lock()
+			s.supervise.writeMu.Lock()
+			return s.supervise.writeMu.Unlock, s.todos.writing.Unlock
+		},
+		func() (Todo, int64, bool, bool, bool) {
+			b, ok := s.todoNow(id)
+			return b, b.StateRevision, b.isConcern(), b.DoneAt == nil, ok
+		},
+		func(base Todo) (string, bool, error) { return evalManualClose(ctx, s, id, base, false) },
+		func(base Todo) error {
+			if err := s.investigationParentDeleteError(ctx, base); err != nil {
+				return err
+			}
+			if base.Supervision != nil && base.Supervision.Investigation != nil && base.Supervision.Investigation.Version != 0 {
+				return s.investigationTransitionErrorWithProbe(ctx, base, base.Supervision, nil, staleChecked, staleGone)
+			}
+			return nil
+		},
+		func(base Todo) (db.TodoRow, *db.TodoSupervisionRow, []db.TodoDecisionRow, json.RawMessage, []db.TodoSupervisionRow, error) {
+			decisions, err := listTodoDecisions(ctx, s, id)
+			if err != nil {
+				return db.TodoRow{}, nil, nil, nil, nil, err
+			}
+			ask, askOK := s.askCopy(id)
+			askRaw, err := lifecycleapi.MarshalOptionalJSON(ask, askOK)
+			if err != nil {
+				return db.TodoRow{}, nil, nil, nil, nil, err
+			}
+			var childSup *db.TodoSupervisionRow
+			if base.Supervision != nil {
+				r := base.Supervision.row(id)
+				childSup = &r
+			}
+			var pids []string
+			for _, r := range s.investigationReceivedFindings(id) {
+				pids = append(pids, r.ParentID)
+			}
+			sources := lifecycleapi.CollectUniqueSourceRows(pids, func(pid string) (db.TodoSupervisionRow, bool) {
+				if p, ok := s.todoNow(pid); ok && p.Supervision != nil {
+					return p.Supervision.row(p.ID), true
+				}
+				return db.TodoSupervisionRow{}, false
+			})
+			return todoRowOf(base), childSup, decisions, askRaw, sources, nil
+		},
+		func(cur Todo, row *db.TodoRow, updatedSources []db.TodoSupervisionRow, finalReason string, now time.Time, unlockSup, unlockWrite func()) (Todo, error) {
+			mutatedIDs := make([]string, 0, len(updatedSources))
+			s.todos.mu.Lock()
+			for _, srcRow := range updatedSources {
+				if parent := s.todos.todos[srcRow.TodoID]; parent != nil {
+					next := supervisionFromRow(srcRow)
+					if s.todos.history.Cold(srcRow.TodoID) {
+						s.todos.history.SetHandoff(srcRow.TodoID, next.handoffOnly())
+					} else {
+						if parent.Supervision != nil {
+							next.Progress = ownCopy(parent.Supervision.Progress)
+						}
+						parent.Supervision = next
+						parent.resetReopenedUserCheck(time.Time{})
+					}
+					mutatedIDs = append(mutatedIDs, srcRow.TodoID)
+				}
+			}
+			if remove {
+				goneSnap := evictDeletedTodoLocked(s, id)
+				s.todos.unlockMutated(mutatedIDs...)
+				unlockSup()
+				s.deleteRolePipeline(ctx, id)
+				unlockWrite()
+				afterDeletedTodo(ctx, s, goneSnap, id, true)
+				afterTodoRemoved(ctx, s, cur)
+				return cur, nil
+			}
+			s.todos.unlockMutated(mutatedIDs...)
+			wasOpen := false
+			out, doneKeys, applied := s.setTodoRow(id, *row, func(live *Todo) bool { wasOpen = live.DoneAt == nil; return true })
+			unlockSup()
+			unlockWrite()
+			s.todosChanged(ctx)
+			finishCancelledTodo(ctx, s, cur, out, *row, finalReason, doneKeys, applied, wasOpen, now)
+			return out, nil
+		},
+	)
 }

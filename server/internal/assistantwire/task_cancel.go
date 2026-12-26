@@ -52,8 +52,9 @@ type TodoCloseBlocker struct {
 
 // TodoCancelRequest is the JSON body of POST /api/v1/todos/{id}/cancel and POST /api/v1/tasks/{id}/cancel.
 type TodoCancelRequest struct {
-	Reason          string `json:"reason,omitempty"`
-	ExpectedVersion *int64 `json:"expected_version,omitempty"`
+	Reason                string          `json:"reason,omitempty"`
+	ExpectedVersion       *int64          `json:"expected_version,omitempty"`
+	OwnerCancelDecisionID OwnerDecisionID `json:"owner_cancel_decision_id,omitempty"`
 }
 
 // TodoVersionConflictReply is the 409 response body when expected_version does not match the stored state_revision.

@@ -354,9 +354,17 @@ func ServeDelete(
 		if !readable(r.Context(), w) {
 			return
 		}
+		decisionID, expectedVersion, ok := parseDeleteOwnerCancel(w, r)
+		if !ok {
+			return
+		}
+		ctx := WithOwnerCancelExpectedVersion(WithOwnerCancelDecision(r.Context(), decisionID), expectedVersion)
 		id := r.PathValue("id")
-		err := deleteAndReply(r.Context(), w, r, id)
+		err := deleteAndReply(ctx, w, r, id)
 		if err == nil {
+			return
+		}
+		if WriteVersionConflict(w, err) {
 			return
 		}
 		switch {
@@ -365,8 +373,12 @@ func ServeDelete(
 		case isStoreErr(err):
 			apierr.WriteCode(w, http.StatusServiceUnavailable, "store_unavailable", err)
 		case isOutsidePending(err):
-			notifyBlocked(r.Context(), id, err)
+			notifyBlocked(ctx, id, err)
 			apierr.WriteCode(w, http.StatusConflict, "outside_decision_pending", err)
+		case errors.Is(err, db.ErrConcernUnreported):
+			apierr.Write(w, http.StatusConflict, err)
+		case errors.Is(err, db.ErrTodoStateConflict):
+			apierr.WriteCode(w, http.StatusConflict, "state_conflict", err)
 		case errors.Is(err, db.ErrCatchupInProgress):
 			apierr.WriteCode(w, http.StatusConflict, "catchup_in_progress", i18n.Err("assistant-todos.catchup_in_progress"))
 		default:
@@ -797,8 +809,16 @@ func ServeCancel(h Host) http.HandlerFunc {
 			apierr.Write(w, http.StatusBadRequest, db.ErrInvalidExpectedVersion)
 			return
 		}
+		ctx := r.Context()
+		if decisionID := strings.TrimSpace(string(in.OwnerCancelDecisionID)); decisionID != "" {
+			if !OwnPersonFullDevice(r) {
+				apierr.Write(w, http.StatusForbidden, errOwnerCancelRequiresDevice)
+				return
+			}
+			ctx = WithOwnerCancelDecision(ctx, decisionID)
+		}
 		id := r.PathValue("id")
-		err := h.CancelAndReply(r.Context(), w, r, id, reason, in.ExpectedVersion)
+		err := h.CancelAndReply(ctx, w, r, id, reason, in.ExpectedVersion)
 		if err != nil {
 			WriteCancelError(w, r, err)
 		}
@@ -943,8 +963,11 @@ func WriteEditCommonError(w http.ResponseWriter, r *http.Request, err error) boo
 		apierr.WriteCode(w, http.StatusConflict, "catchup_in_progress", i18n.Err("assistant-todos.catchup_in_progress"))
 	case errors.Is(err, db.ErrTodoWorkspaceReclaiming):
 		apierr.WriteCode(w, http.StatusConflict, "todo_workspace_reclaiming", i18n.Err("http-status.conflict"))
+	case errors.Is(err, db.ErrTodoStateConflict):
+		apierr.WriteCode(w, http.StatusConflict, "state_conflict", err)
 	case errors.Is(err, db.ErrInvalidExpectedVersion), errors.Is(err, db.ErrInvalidTodoWaitingKind),
-		errors.Is(err, db.ErrTodoWaitingOnTooLong), errors.Is(err, db.ErrTodoWaitingOnRequiresKind):
+		errors.Is(err, db.ErrTodoWaitingOnTooLong), errors.Is(err, db.ErrTodoWaitingOnRequiresKind),
+		errors.Is(err, assistantwire.ErrTodoCancelReasonTooLong):
 		apierr.Write(w, http.StatusBadRequest, err)
 	default:
 		return false
@@ -959,7 +982,7 @@ func ParsePatchRequest(
 	r *http.Request,
 	full, curOwnerRequested bool,
 	curWaitingKind, curWaitingOn string,
-) (edit db.TodoEdit, project *string, partOf, after json.RawMessage, force bool, forceReason string, requireGuard, ok bool) {
+) (edit db.TodoEdit, project *string, partOf, after json.RawMessage, force bool, forceReason, ownerCancelDecisionID string, requireGuard, ok bool) {
 	var in struct {
 		Title                 *string         `json:"title"`
 		Notes                 *string         `json:"notes"`
@@ -968,6 +991,7 @@ func ParsePatchRequest(
 		Force                 bool            `json:"force"`
 		ForceReason           string          `json:"force_reason"`
 		RequireCloseGuard     bool            `json:"require_close_guard"`
+		OwnerCancelDecisionID string          `json:"owner_cancel_decision_id"`
 		Project               *string         `json:"project"`
 		PartOf                json.RawMessage `json:"part_of"`
 		After                 json.RawMessage `json:"after"`
@@ -1015,6 +1039,21 @@ func ParsePatchRequest(
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
+	if decisionID := strings.TrimSpace(in.OwnerCancelDecisionID); decisionID != "" {
+		if !OwnPersonFullDevice(r) {
+			apierr.Write(w, http.StatusForbidden, errOwnerCancelRequiresDevice)
+			return
+		}
+		if in.Done == nil || !*in.Done {
+			apierr.Write(w, http.StatusBadRequest, errOwnerCancelRequiresDone)
+			return
+		}
+		if hasNonClosePatchEdits(e, in.Project, in.PartOf, in.After, in.OwnerRequested, in.OwnerPriorityOverride, in.ItemType) {
+			apierr.Write(w, http.StatusBadRequest, errOwnerCancelConflictingEdits)
+			return
+		}
+		ownerCancelDecisionID = decisionID
+	}
 	if override, err := tododir.EditOwnerOverride(full, curOwnerRequested, in.OwnerRequested, in.OwnerPriorityOverride, e.Priority); err != nil {
 		apierr.Write(w, http.StatusForbidden, err)
 		return
@@ -1043,7 +1082,7 @@ func ParsePatchRequest(
 		}
 		e.ItemType = &it
 	}
-	return e, in.Project, in.PartOf, in.After, in.Force, in.ForceReason, in.RequireCloseGuard, true
+	return e, in.Project, in.PartOf, in.After, in.Force, in.ForceReason, ownerCancelDecisionID, in.RequireCloseGuard, true
 }
 
 // ParseCreatePlan validates the shared POST /api/v1/todos and POST /api/v1/tasks metadata fields.
