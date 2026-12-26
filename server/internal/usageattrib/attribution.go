@@ -51,9 +51,7 @@ func Deduplicate(records []Record) ([]Record, DedupStats) {
 	// First pass: index canonical keys that have a non-mirror observation.
 	canonical := make(map[string]bool)
 	for _, r := range records {
-		if r.MirrorOf != "" {
-			canonical[r.MirrorOf] = true
-		} else if r.DedupKey != "" {
+		if r.MirrorOf == "" && r.DedupKey != "" {
 			canonical[r.DedupKey] = true
 		}
 	}
@@ -72,14 +70,14 @@ func Deduplicate(records []Record) ([]Record, DedupStats) {
 			if key == "" {
 				key = "mirror:" + r.Source + ":" + string(r.RequestID)
 			}
-			merge(key, r, &kept, byKey)
+			merge(key, r, &kept, byKey, drop)
 			continue
 		}
 		if r.DedupKey == "" {
 			kept = append(kept, r)
 			continue
 		}
-		merge(r.DedupKey, r, &kept, byKey)
+		merge(r.DedupKey, r, &kept, byKey, drop)
 	}
 
 	stats.Removed = stats.Input - len(kept)
@@ -87,11 +85,14 @@ func Deduplicate(records []Record) ([]Record, DedupStats) {
 }
 
 // merge folds r into the slot for key, keeping the strongest observation.
-func merge(key string, r Record, kept *[]Record, index map[string]int) {
+func merge(key string, r Record, kept *[]Record, index map[string]int, drop func(Record)) {
 	if i, ok := index[key]; ok {
 		cur := (*kept)[i]
 		if stronger(r, cur) {
+			drop(cur)
 			(*kept)[i] = r
+		} else {
+			drop(r)
 		}
 		return
 	}

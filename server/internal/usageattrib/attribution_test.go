@@ -29,6 +29,9 @@ func TestDeduplicateMirrorAndHighestObservation(t *testing.T) {
 	if stats.Input != 4 || stats.Removed != 2 {
 		t.Fatalf("stats = %+v, want removed 2 (mirror + weaker duplicate)", stats)
 	}
+	if stats.RemovedBySource["magpie_mirror"] != 1 || stats.RemovedBySource["transcript"] != 1 {
+		t.Fatalf("RemovedBySource = %+v, want magpie_mirror=1 transcript=1", stats.RemovedBySource)
+	}
 	if len(got) != 2 {
 		t.Fatalf("kept %d records, want 2: %+v", len(got), got)
 	}
@@ -44,10 +47,21 @@ func TestDeduplicateMirrorAndHighestObservation(t *testing.T) {
 }
 
 func TestDeduplicateOrphanMirrorCountsOnce(t *testing.T) {
-	r := Record{Source: "magpie_mirror", DedupKey: "m9", Start: at(9), Tokens: Tokens{In: 5, Requests: 1}}
+	// An orphan mirror carries MirrorOf pointing at a missing canonical DedupKey.
+	r := Record{Source: "magpie_mirror", DedupKey: "m9", MirrorOf: "r-missing", Start: at(9), Tokens: Tokens{In: 5, Requests: 1}}
 	got, stats := Deduplicate([]Record{r})
-	if stats.Removed != 0 || len(got) != 1 {
+	if stats.Removed != 0 || len(got) != 1 || got[0].DedupKey != "m9" || got[0].Tokens.In != 5 {
 		t.Fatalf("orphan mirror must remain as sole evidence: %+v %+v", got, stats)
+	}
+
+	// Mirror appearing before its canonical record must still be dropped once the canonical exists.
+	pair := []Record{
+		{Source: "magpie_mirror", DedupKey: "m1", MirrorOf: "r1", Start: at(10), Tokens: Tokens{In: 100, Requests: 1}},
+		{Source: "transcript", DedupKey: "r1", Start: at(10), Tokens: Tokens{In: 100, Requests: 1}},
+	}
+	gotPair, pairStats := Deduplicate(pair)
+	if len(gotPair) != 1 || gotPair[0].Source != "transcript" || pairStats.Removed != 1 || pairStats.RemovedBySource["magpie_mirror"] != 1 {
+		t.Fatalf("mirror before canonical: got=%+v stats=%+v", gotPair, pairStats)
 	}
 }
 
