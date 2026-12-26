@@ -89,7 +89,7 @@ import { HubRepository, segment } from './HubRepository';
 import { backgroundActivityFolded, backgroundActivityFoldPatch, backgroundActivityPlacementVisibility, composerModelVariantPatch, conversationHeaderPatch, conversationPlacementPatch, conversationPlacementReset } from '../core/ConversationPlacements';
 import type { ComposerModelChoice, ConversationHeaderAction, ConversationPlacementSection } from '../core/ConversationPlacements';
 import { savedPromptPlacementPatch, savedPromptPlacementReset } from '../core/SavedPromptPlacements';
-import type { OverallAdoptionIdentity, UIPlacementChoice, UIPlacementFormFactor, UIPlacementRegion } from '../core/UIPlacementProjection';
+import type { UIPlacementChoice, UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import { UIPlacementReads } from '../core/UIPlacementReads';
 import type { UIPlacementEditorStatus, UIPlacementOverallOutcome, UIPlacementUndoOutcome } from '../core/UIPlacementReads';
 import { publicPlacementAccess, UI_PLACEMENTS_FEATURE } from '../core/UIPlacementsLegacyCompat';
@@ -104,7 +104,7 @@ import {
 import { isSidebarThreeColumnActive, secondaryPlacementPatch, secondaryPlacementReset, sidebarConversationsVariantPatch } from '../core/SecondaryPlacements';
 import type { SecondaryPlacementGroup, SecondaryPlacementSection, SidebarConversationVariantChoice } from '../core/SecondaryPlacements';
 import type { UIPlacementAccess, UIPlacementRead } from '../core/UIPlacementsLegacyCompat';
-import type { UIPlacementOwnerRef, UIPlacementPatch } from './UIPlacementsWire';
+import type { UIPlacementOwnerRef, UIPlacementPatch, UIPlacementPlan, UIPlacementPlanSource } from './UIPlacementsWire';
 import { groupUserImages, transcriptItemImageVersion, transcriptItemSourceMachine } from '../core/MessageImageGallery';
 import { parseAssistantActionSource } from '../core/CardReplyPlace';
 import type { CardReplyParsed } from '../core/CardReplyPlace';
@@ -1973,10 +1973,15 @@ export class ClientModel {
     await this.placementReads.retry();
   }
 
-  async applyOverallRecommendation(formFactor: UIPlacementFormFactor, selectedKeys: string[],
-    regions?: UIPlacementRegion[], expected?: OverallAdoptionIdentity): Promise<UIPlacementOverallOutcome> {
+  async fetchUIPlacementPlan(formFactor: UIPlacementFormFactor, source: UIPlacementPlanSource): Promise<UIPlacementPlan | undefined> {
+    if (!this.connected || this.viewerRole !== 'full') return undefined;
+    return this.placementReads.fetchPlan(formFactor, source);
+  }
+
+  async applyOverallRecommendation(plan: UIPlacementPlan | undefined,
+    selectedKeys: readonly string[]): Promise<UIPlacementOverallOutcome> {
     if (!this.connected || this.viewerRole !== 'full') return 'unavailable';
-    return this.placementReads.applyRecommendationAdoption(formFactor, selectedKeys, regions, expected);
+    return this.placementReads.applyRecommendationAdoption(plan, selectedKeys);
   }
 
   async undoPublicProtectedPlacement(): Promise<UIPlacementUndoOutcome> {
