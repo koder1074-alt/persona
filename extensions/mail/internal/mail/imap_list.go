@@ -105,7 +105,7 @@ type uidSearch struct {
 	// scannedTo is set when a local search stopped before the oldest message: it is the lowest UID looked at, and
 	// the messages below it have not been looked at yet.
 	scannedTo imap.UID
-	// headersOnly: the server found nothing, so the headers were matched here (searchLocally).
+	// headersOnly: the headers were matched here (searchLocally).
 	headersOnly bool
 }
 
@@ -123,6 +123,12 @@ func (s *IMAP) searchUIDs(ctx context.Context, c *imapclient.Client, a *MailAcco
 			return uidSearch{uids: uids}, nil
 		}
 		s.host.Logf("mail: X-GM-RAW search failed, falling back to TEXT search")
+	}
+	// QQ Mail may stall on non-ASCII TEXT or return every UID for ASCII.
+	// Check the actual server, since account domains can override the preset.
+	host := strings.TrimSuffix(strings.TrimSpace(a.IMAPHost), ".")
+	if query != "" && a.Provider != ProviderGmail && strings.EqualFold(host, qqPreset().IMAPHost) {
+		return s.searchLocally(c, beforeUID, query, want, started)
 	}
 	criteria := belowUID(beforeUID)
 	if query != "" {

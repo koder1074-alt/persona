@@ -90,7 +90,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"kb_agent_read", "kb_agent_search", "kb_folder_read", "kb_folder_search",
 		"kb_get", "kb_graph", "kb_history_status", "kb_list", "kb_search",
 		"larkcli_chats", "larkcli_messages", "larkcli_search",
-		"mail_accounts", "mail_read", "mail_search",
+		"mail_accounts", "mail_mailboxes", "mail_read", "mail_search",
 		"meeting_artifacts", "meeting_earlier", "meeting_lines", "meeting_read_doc",
 		"meeting_bookings", "meeting_upcoming",
 		"lark_image",
