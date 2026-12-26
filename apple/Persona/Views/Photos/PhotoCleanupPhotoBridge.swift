@@ -42,16 +42,31 @@ actor PhotoCleanupThumbnailLoader {
     private var assetsByID: [String: PHAsset] = [:]
     private var lastPreheatedIDs: [String] = []
     private var lastPreheatedSize: CGSize = .zero
+    private var authorizationTask: Task<PHAuthorizationStatus, Never>?
+
+    private func ensureReadWriteAuthorization() async -> PHAuthorizationStatus {
+        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if current != .notDetermined {
+            return current
+        }
+        if let existingTask = authorizationTask {
+            return await existingTask.value
+        }
+        let task = Task.detached(priority: .userInitiated) {
+            await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        }
+        authorizationTask = task
+        let status = await task.value
+        authorizationTask = nil
+        return status
+    }
 
     /// Resolves local `PHAsset`s off the main actor and preheats initial grid thumbnails via `PHCachingImageManager`.
     /// Returns asset IDs that are missing or inaccessible locally (e.g. already deleted or outside Limited access).
     func prepare(ids: [String], thumbnailPixelSize: CGSize) async -> Set<String> {
         guard !ids.isEmpty else { return [] }
 
-        var auth = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        if auth == .notDetermined {
-            auth = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-        }
+        let auth = await ensureReadWriteAuthorization()
         guard auth == .authorized || auth == .limited else {
             assetsByID.removeAll()
             return Set(ids)
@@ -87,6 +102,9 @@ actor PhotoCleanupThumbnailLoader {
         if let cached = thumbnailCache.object(forKey: cacheKey) {
             return cached
         }
+
+        let auth = await ensureReadWriteAuthorization()
+        guard auth == .authorized || auth == .limited else { return nil }
 
         let asset: PHAsset?
         if let existing = assetsByID[assetID] {
@@ -135,6 +153,9 @@ actor PhotoCleanupThumbnailLoader {
 
     /// Loads a local high-resolution image or video poster frame off the main actor (P1 / P8).
     func previewImage(for assetID: String, maxPixelEdge: Int) async -> UIImage? {
+        let auth = await ensureReadWriteAuthorization()
+        guard auth == .authorized || auth == .limited else { return nil }
+
         let asset: PHAsset?
         if let existing = assetsByID[assetID] {
             asset = existing
@@ -237,26 +258,57 @@ nonisolated struct PhotoCleanupLibraryExecutor: PhotoCleanupExecutorProtocol {
         }.value
     }
 
+    /// Distinguishes assets that are genuinely gone under full `.authorized` access from assets
+    /// that may merely be hidden under `.limited` Photos access and remain retryable.
+    static func partitionMissingAssets(
+        _ missing: [String],
+        authorizationStatus: PHAuthorizationStatus
+    ) -> (permanentlyMissing: [String], retryableFailed: [String], errorMessage: String?) {
+        guard !missing.isEmpty else {
+            return ([], [], nil)
+        }
+        if authorizationStatus == .authorized {
+            return (missing, [], nil)
+        }
+        return (
+            [],
+            missing,
+            String(
+                localized: "Some selected items aren't available with Limited Photos access. Expand access in iOS Settings and try again."
+            )
+        )
+    }
+
     private static func run(_ request: PhotoCleanupExecutionRequest) async -> PhotoCleanupExecutionOutcome {
         var auth = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if auth == .notDetermined {
             auth = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         }
         guard auth == .authorized || auth == .limited else {
+            let requestedIDs = PhotoCleanupReviewFormatting.deduplicatedOrdered(
+                request.deleteAssetIDs + request.archiveGroups.flatMap(\.assetIDs)
+            )
             return PhotoCleanupExecutionOutcome(
+                failedIDs: requestedIDs,
                 errorMessage: String(localized: "Photos access is required to clean up or archive items. Enable access in iOS Settings.")
             )
         }
 
         var deletedIDs: [String] = []
         var archivedIDs: [String] = []
+        var permanentlyMissingIDs: [String] = []
         var failedIDs: [String] = []
         var errorMessage: String?
 
         // Run the single system delete prompt first so cancelling leaves the library untouched.
         if !request.deleteAssetIDs.isEmpty {
             let (existing, missing) = fetchAssets(ids: request.deleteAssetIDs)
-            failedIDs.append(contentsOf: missing)
+            let partitioned = partitionMissingAssets(missing, authorizationStatus: auth)
+            permanentlyMissingIDs.append(contentsOf: partitioned.permanentlyMissing)
+            failedIDs.append(contentsOf: partitioned.retryableFailed)
+            if errorMessage == nil, let missingError = partitioned.errorMessage {
+                errorMessage = missingError
+            }
 
             if !existing.isEmpty {
                 let assetsBox = PhotoCleanupSendableBox(value: existing)
@@ -270,15 +322,26 @@ nonisolated struct PhotoCleanupLibraryExecutor: PhotoCleanupExecutorProtocol {
                     return PhotoCleanupExecutionOutcome(deleteCancelledByUser: true)
                 } catch {
                     failedIDs.append(contentsOf: existingIDs)
-                    errorMessage = error.localizedDescription
+                    if errorMessage == nil {
+                        errorMessage = error.localizedDescription
+                    }
                 }
             }
         }
 
+        let deletedSet = Set(deletedIDs)
+
         // Non-destructive archive groups: find or create target user album and batch addAssets.
         for group in request.archiveGroups {
-            let (existing, missing) = fetchAssets(ids: group.assetIDs)
-            failedIDs.append(contentsOf: missing)
+            let candidateIDs = group.assetIDs.filter { !deletedSet.contains($0) }
+            guard !candidateIDs.isEmpty else { continue }
+            let (existing, missing) = fetchAssets(ids: candidateIDs)
+            let partitioned = partitionMissingAssets(missing, authorizationStatus: auth)
+            permanentlyMissingIDs.append(contentsOf: partitioned.permanentlyMissing)
+            failedIDs.append(contentsOf: partitioned.retryableFailed)
+            if errorMessage == nil, let missingError = partitioned.errorMessage {
+                errorMessage = missingError
+            }
             guard !existing.isEmpty else { continue }
 
             let existingIDs = existing.map(\.localIdentifier)
@@ -311,6 +374,7 @@ nonisolated struct PhotoCleanupLibraryExecutor: PhotoCleanupExecutorProtocol {
         return PhotoCleanupExecutionOutcome(
             deletedIDs: PhotoCleanupReviewFormatting.deduplicatedOrdered(deletedIDs),
             archivedIDs: PhotoCleanupReviewFormatting.deduplicatedOrdered(archivedIDs),
+            permanentlyMissingIDs: PhotoCleanupReviewFormatting.deduplicatedOrdered(permanentlyMissingIDs),
             failedIDs: PhotoCleanupReviewFormatting.deduplicatedOrdered(failedIDs),
             deleteCancelledByUser: false,
             errorMessage: errorMessage

@@ -3,6 +3,14 @@ import SwiftUI
 import UIKit
 #endif
 
+/// Composite `.task(id:)` identity for thumbnail and preview loads so SwiftUI automatically
+/// retries when the shared loader finishes binding or when an asset's missing status changes.
+nonisolated struct PhotoCleanupPreviewLoadKey: Sendable, Equatable {
+    let itemID: String
+    let hasLoader: Bool
+    let isMissing: Bool
+}
+
 /// Native grouped-grid visual review & cleanup page opened from `persona://open/photos-review/<id>`
 /// or `persona://photos/review/<id>` via `HubLinkSheet.photoReview(String)`.
 struct PhotoCleanupReviewView: View {
@@ -57,9 +65,13 @@ private struct PhotoCleanupReviewIOSBody: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: viewModel.reviewID) {
             await viewModel.load()
+            guard !Task.isCancelled else { return }
             let ids = viewModel.allAssetIDs
             guard !ids.isEmpty else { return }
             let loader = thumbnailLoader ?? PhotoCleanupThumbnailLoader()
+            if thumbnailLoader == nil {
+                thumbnailLoader = loader
+            }
             let pixelEdge = max(180, Int((Theme.Size.box120 * displayScale).rounded()))
             let missing = await loader.prepare(
                 ids: ids,
@@ -67,7 +79,6 @@ private struct PhotoCleanupReviewIOSBody: View {
             )
             guard !Task.isCancelled else { return }
             viewModel.markMissingAssets(missing)
-            thumbnailLoader = loader
         }
         .onDisappear {
             let loader = thumbnailLoader
@@ -392,6 +403,14 @@ private struct PhotoCleanupGridTile: View {
         return PhotoCleanupReviewFormatting.videoDuration(item.durationSeconds)
     }
 
+    private var thumbnailLoadKey: PhotoCleanupPreviewLoadKey {
+        PhotoCleanupPreviewLoadKey(
+            itemID: item.id,
+            hasLoader: loader != nil,
+            isMissing: missing
+        )
+    }
+
     var body: some View {
         ZStack {
             tileSurface
@@ -452,8 +471,12 @@ private struct PhotoCleanupGridTile: View {
                 }
             }
         }
-        .task(id: "\(item.id)|\(loader != nil)") {
-            guard !missing, let loader else { return }
+        .task(id: thumbnailLoadKey) {
+            if missing {
+                thumbnail = nil
+                return
+            }
+            guard let loader else { return }
             let pixelSide = max(180, Int((Theme.Size.box120 * displayScale).rounded()))
             let loaded = await loader.thumbnail(
                 for: item.id,
@@ -606,6 +629,14 @@ private struct PhotoCleanupPreviewSheet: View {
         selection.action == .delete ? Theme.danger : Theme.accent
     }
 
+    private var previewLoadKey: PhotoCleanupPreviewLoadKey {
+        PhotoCleanupPreviewLoadKey(
+            itemID: selection.item.id,
+            hasLoader: loader != nil,
+            isMissing: isMissing
+        )
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Theme.Space.block) {
@@ -624,11 +655,17 @@ private struct PhotoCleanupPreviewSheet: View {
                 previewDecisionBar
             }
         }
-        .task(id: selection.item.id) {
-            guard !isMissing, let loader else {
+        .task(id: previewLoadKey) {
+            if isMissing {
+                image = nil
                 loading = false
                 return
             }
+            guard let loader else {
+                loading = true
+                return
+            }
+            image = nil
             loading = true
             let edge = max(960, Int((Theme.Size.readable * displayScale).rounded()))
             let loaded = await loader.previewImage(for: selection.item.id, maxPixelEdge: edge)

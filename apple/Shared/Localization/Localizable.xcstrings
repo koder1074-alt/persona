@@ -341375,6 +341375,29 @@
         }
       }
     },
+    "Could not complete the cleanup. Check Photos access or try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not complete the cleanup. Check Photos access or try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "整理を完了できませんでした。写真へのアクセス権を確認するか、もう一度お試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未能完成清理。请检查照片访问权限或重试。"
+          }
+        }
+      }
+    },
     "Could not find or create the target album.": {
       "extractionState": "manual",
       "localizations": {
@@ -342084,6 +342107,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "部分项目已不在相册中，未能更新。"
+          }
+        }
+      }
+    },
+    "Some selected items aren't available with Limited Photos access. Expand access in iOS Settings and try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some selected items aren't available with Limited Photos access. Expand access in iOS Settings and try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択した一部の項目は制限付き写真アクセスでは利用できません。iOSの設定で写真へのアクセスを拡張してからもう一度お試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分选中项目在“受限照片访问”下不可用。请在 iOS 设置中扩展照片访问权限后重试。"
+          }
+        }
+      }
+    },
+    "Some selected items could not be updated. Completed changes were saved; adjust your selection or try again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some selected items could not be updated. Completed changes were saved; adjust your selection or try again."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択した一部の項目を更新できませんでした。完了した変更は保存されています。選択を調整するか、もう一度お試しください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分选中项目未能更新。已完成的操作已保存，请调整选择或重试。"
           }
         }
       }

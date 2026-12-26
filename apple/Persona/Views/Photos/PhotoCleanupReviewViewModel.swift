@@ -36,6 +36,7 @@ nonisolated struct PhotoCleanupExecutionRequest: Sendable, Equatable {
 nonisolated struct PhotoCleanupExecutionOutcome: Sendable, Equatable {
     var deletedIDs: [String]
     var archivedIDs: [String]
+    var permanentlyMissingIDs: [String]
     var failedIDs: [String]
     var deleteCancelledByUser: Bool
     var errorMessage: String?
@@ -43,12 +44,14 @@ nonisolated struct PhotoCleanupExecutionOutcome: Sendable, Equatable {
     init(
         deletedIDs: [String] = [],
         archivedIDs: [String] = [],
+        permanentlyMissingIDs: [String] = [],
         failedIDs: [String] = [],
         deleteCancelledByUser: Bool = false,
         errorMessage: String? = nil
     ) {
         self.deletedIDs = deletedIDs
         self.archivedIDs = archivedIDs
+        self.permanentlyMissingIDs = permanentlyMissingIDs
         self.failedIDs = failedIDs
         self.deleteCancelledByUser = deleteCancelledByUser
         self.errorMessage = errorMessage
@@ -251,7 +254,12 @@ final class PhotoCleanupReviewViewModel {
 
         review = loaded
         if loaded.status == .pending {
-            selectedIDs = Set(loaded.groups.flatMap { $0.items.map(\.id) })
+            let resolved = Self.resolvedIDs(from: loaded.result)
+            selectedIDs = Set(
+                loaded.groups
+                    .flatMap { $0.items.map(\.id) }
+                    .filter { !resolved.contains($0) }
+            )
         } else {
             selectedIDs = []
         }
@@ -314,7 +322,12 @@ final class PhotoCleanupReviewViewModel {
 
     func selectAll() {
         guard canEdit, let review else { return }
-        selectedIDs = Set(review.groups.flatMap { $0.items.map(\.id) })
+        let resolved = Self.resolvedIDs(from: review.result)
+        selectedIDs = Set(
+            review.groups
+                .flatMap { $0.items.map(\.id) }
+                .filter { !resolved.contains($0) }
+        )
         statusBanner = nil
         recomputeDerivedState()
     }
@@ -373,7 +386,11 @@ final class PhotoCleanupReviewViewModel {
 
         let outcome = await executor.execute(request)
 
-        if outcome.deleteCancelledByUser && outcome.deletedIDs.isEmpty && outcome.archivedIDs.isEmpty {
+        if outcome.deleteCancelledByUser
+            && outcome.deletedIDs.isEmpty
+            && outcome.archivedIDs.isEmpty
+            && outcome.permanentlyMissingIDs.isEmpty
+            && outcome.failedIDs.isEmpty {
             statusBanner = Banner(
                 message: String(localized: "Delete was cancelled. No photos were removed; adjust your selection or try again."),
                 tone: .caution
@@ -381,28 +398,99 @@ final class PhotoCleanupReviewViewModel {
             return false
         }
 
-        if outcome.deletedIDs.isEmpty && outcome.archivedIDs.isEmpty && outcome.failedIDs.isEmpty,
+        let roundDeleted = PhotoCleanupReviewFormatting.deduplicatedOrdered(outcome.deletedIDs)
+        let roundArchived = PhotoCleanupReviewFormatting.deduplicatedOrdered(outcome.archivedIDs)
+        let roundSucceededSet = Set(roundDeleted).union(roundArchived)
+        let roundPermanentlyMissing = PhotoCleanupReviewFormatting.deduplicatedOrdered(
+            outcome.permanentlyMissingIDs.filter { !roundSucceededSet.contains($0) }
+        )
+        let roundResolvedSet = roundSucceededSet.union(roundPermanentlyMissing)
+        let retryableFailed = PhotoCleanupReviewFormatting.deduplicatedOrdered(
+            outcome.failedIDs.filter { !roundResolvedSet.contains($0) }
+        )
+
+        let priorDeleted = current.result?.deletedIDs ?? []
+        let priorArchived = current.result?.archivedIDs ?? []
+        let priorPermanentlyMissing = current.result?.failedIDs ?? []
+
+        let mergedDeleted = PhotoCleanupReviewFormatting.deduplicatedOrdered(priorDeleted + roundDeleted)
+        let mergedArchived = PhotoCleanupReviewFormatting.deduplicatedOrdered(priorArchived + roundArchived)
+        let mergedSucceededSet = Set(mergedDeleted).union(mergedArchived)
+        let mergedPermanentlyMissing = PhotoCleanupReviewFormatting.deduplicatedOrdered(
+            (priorPermanentlyMissing + roundPermanentlyMissing).filter { !mergedSucceededSet.contains($0) }
+        )
+        let mergedResolvedSet = mergedSucceededSet.union(mergedPermanentlyMissing)
+
+        let allIDs = PhotoCleanupReviewFormatting.deduplicatedOrdered(
+            current.groups.flatMap { $0.items.map(\.id) }
+        )
+        let allIDSet = Set(allIDs)
+        let hasRoundProgress = !roundDeleted.isEmpty || !roundArchived.isEmpty || !roundPermanentlyMissing.isEmpty
+
+        if !retryableFailed.isEmpty {
+            let failureMessage: String
+            if let errorMessage = outcome.errorMessage, !errorMessage.isEmpty {
+                failureMessage = errorMessage
+            } else if hasRoundProgress {
+                failureMessage = String(
+                    localized: "Some selected items could not be updated. Completed changes were saved; adjust your selection or try again."
+                )
+            } else {
+                failureMessage = String(
+                    localized: "Could not complete the cleanup. Check Photos access or try again."
+                )
+            }
+
+            if hasRoundProgress {
+                let completedAt = clock()
+                let partialResult = PhotoCleanupReviewResult(
+                    deletedIDs: mergedDeleted,
+                    archivedIDs: mergedArchived,
+                    keptIDs: [],
+                    failedIDs: mergedPermanentlyMissing,
+                    updatedAt: completedAt
+                )
+                let nextSelectedIDs = selectedIDs
+                    .subtracting(mergedResolvedSet)
+                    .union(retryableFailed.filter { allIDSet.contains($0) })
+                do {
+                    let updated = try await store.updateStatus(
+                        id: current.id,
+                        status: .pending,
+                        result: partialResult,
+                        now: completedAt
+                    )
+                    review = updated
+                    selectedIDs = nextSelectedIDs
+                    recomputeDerivedState()
+                    statusBanner = Banner(message: failureMessage, tone: .caution)
+                } catch {
+                    selectedIDs = nextSelectedIDs
+                    recomputeDerivedState()
+                    statusBanner = Banner(
+                        message: outcome.errorMessage ?? error.localizedDescription,
+                        tone: .danger
+                    )
+                }
+            } else {
+                statusBanner = Banner(message: failureMessage, tone: .danger)
+            }
+            return false
+        }
+
+        if !hasRoundProgress,
            let errorMessage = outcome.errorMessage, !errorMessage.isEmpty {
             statusBanner = Banner(message: errorMessage, tone: .danger)
             return false
         }
 
-        let deleted = PhotoCleanupReviewFormatting.deduplicatedOrdered(outcome.deletedIDs)
-        let archived = PhotoCleanupReviewFormatting.deduplicatedOrdered(outcome.archivedIDs)
-        let failed = PhotoCleanupReviewFormatting.deduplicatedOrdered(outcome.failedIDs)
-        let handled = Set(deleted).union(archived).union(failed)
-
-        let allIDs = PhotoCleanupReviewFormatting.deduplicatedOrdered(
-            current.groups.flatMap { $0.items.map(\.id) }
-        )
-        let kept = allIDs.filter { !handled.contains($0) }
-
+        let kept = allIDs.filter { !mergedResolvedSet.contains($0) }
         let completedAt = clock()
         let result = PhotoCleanupReviewResult(
-            deletedIDs: deleted,
-            archivedIDs: archived,
+            deletedIDs: mergedDeleted,
+            archivedIDs: mergedArchived,
             keptIDs: kept,
-            failedIDs: failed,
+            failedIDs: mergedPermanentlyMissing,
             updatedAt: completedAt
         )
 
@@ -416,7 +504,7 @@ final class PhotoCleanupReviewViewModel {
             review = updated
             selectedIDs = []
             recomputeDerivedState()
-            if !failed.isEmpty {
+            if !mergedPermanentlyMissing.isEmpty {
                 let message = outcome.errorMessage
                     ?? String(localized: "Some items could not be updated because they are no longer available in Photos.")
                 statusBanner = Banner(message: message, tone: .caution)
@@ -439,12 +527,21 @@ final class PhotoCleanupReviewViewModel {
         let allIDs = PhotoCleanupReviewFormatting.deduplicatedOrdered(
             current.groups.flatMap { $0.items.map(\.id) }
         )
+        let priorDeleted = PhotoCleanupReviewFormatting.deduplicatedOrdered(current.result?.deletedIDs ?? [])
+        let priorArchived = PhotoCleanupReviewFormatting.deduplicatedOrdered(current.result?.archivedIDs ?? [])
+        let priorSucceeded = Set(priorDeleted).union(priorArchived)
+        let priorPermanentlyMissing = PhotoCleanupReviewFormatting.deduplicatedOrdered(
+            (current.result?.failedIDs ?? []).filter { !priorSucceeded.contains($0) }
+        )
+        let resolved = priorSucceeded.union(priorPermanentlyMissing)
+        let kept = allIDs.filter { !resolved.contains($0) }
+
         let cancelledAt = clock()
         let result = PhotoCleanupReviewResult(
-            deletedIDs: [],
-            archivedIDs: [],
-            keptIDs: allIDs,
-            failedIDs: [],
+            deletedIDs: priorDeleted,
+            archivedIDs: priorArchived,
+            keptIDs: kept,
+            failedIDs: priorPermanentlyMissing,
             updatedAt: cancelledAt
         )
 
@@ -466,6 +563,13 @@ final class PhotoCleanupReviewViewModel {
     }
 
     // MARK: - Derived state (P4: computed on mutation, never inside View.body)
+
+    private static func resolvedIDs(from result: PhotoCleanupReviewResult?) -> Set<String> {
+        guard let result else { return [] }
+        return Set(result.deletedIDs)
+            .union(result.archivedIDs)
+            .union(result.failedIDs)
+    }
 
     private func recomputeDerivedState() {
         guard let review else {

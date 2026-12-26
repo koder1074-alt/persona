@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS)
+import Photos
+#endif
 import Testing
 @testable import Persona
 
@@ -229,11 +232,12 @@ struct PhotoCleanupReviewViewModelTests {
         try await realStore.save(Self.makeSampleReview(id: "rev_exec_1"))
 
         let executor = StubPhotoCleanupExecutor { request in
-            // Pretend del_3 was already removed locally and fails while others succeed.
+            // Pretend del_3 was already removed locally under full Photos access while others succeed.
             PhotoCleanupExecutionOutcome(
                 deletedIDs: request.deleteAssetIDs.filter { $0 != "del_3" },
                 archivedIDs: request.archiveGroups.flatMap(\.assetIDs),
-                failedIDs: request.deleteAssetIDs.contains("del_3") ? ["del_3"] : [],
+                permanentlyMissingIDs: request.deleteAssetIDs.contains("del_3") ? ["del_3"] : [],
+                failedIDs: [],
                 deleteCancelledByUser: false,
                 errorMessage: nil
             )
@@ -432,6 +436,227 @@ struct PhotoCleanupReviewViewModelTests {
         #expect(result == .sheet(.photoReview("rev_route_42")))
         #expect(HubLinkSheet.photoReview("rev_route_42").id == "photo-review/rev_route_42")
     }
+
+    @Test func totalRetryableFailureKeepsReviewPendingAndPreservesSelection() async {
+        let store = InMemoryPhotoReviewStore(reviews: [Self.makeSampleReview(id: "rev_all_fail")])
+        let limitedError = "Some selected items aren't available with Limited Photos access. Expand access in iOS Settings and try again."
+        let executor = StubPhotoCleanupExecutor { request in
+            PhotoCleanupExecutionOutcome(
+                failedIDs: request.deleteAssetIDs + request.archiveGroups.flatMap(\.assetIDs),
+                errorMessage: limitedError
+            )
+        }
+        let model = PhotoCleanupReviewViewModel(
+            reviewID: "rev_all_fail",
+            store: store,
+            executor: executor,
+            clock: { Self.fixedNow }
+        )
+        await model.load()
+        model.toggleItem("del_2")
+        let expectedSelection = Set(["del_1", "del_3", "arch_1", "arch_2"])
+        #expect(model.selectedIDs == expectedSelection)
+
+        let executed = await model.executeSelected()
+        #expect(!executed)
+        #expect(model.review?.status == .pending)
+        #expect(model.canEdit)
+        #expect(model.canExecute)
+        #expect(model.selectedIDs == expectedSelection)
+        #expect(model.statusBanner == PhotoCleanupReviewViewModel.Banner(message: limitedError, tone: .danger))
+        #expect(await store.updateCalls.isEmpty)
+
+        // When album creation fails without a custom error message, a clear fallback retry banner is shown.
+        await executor.setHandler { request in
+            PhotoCleanupExecutionOutcome(
+                failedIDs: request.deleteAssetIDs + request.archiveGroups.flatMap(\.assetIDs),
+                errorMessage: nil
+            )
+        }
+        let retriedWithNilError = await model.executeSelected()
+        #expect(!retriedWithNilError)
+        #expect(model.review?.status == .pending)
+        #expect(model.selectedIDs == expectedSelection)
+        #expect(model.statusBanner?.tone == .danger)
+        #expect(!(model.statusBanner?.message.isEmpty ?? true))
+        #expect(await store.updateCalls.isEmpty)
+    }
+
+    @Test func partialSuccessAndRetryableFailurePersistsProgressThenCompletesOnRetry() async throws {
+        let store = InMemoryPhotoReviewStore(reviews: [Self.makeSampleReview(id: "rev_partial_retry")])
+        let albumError = "Could not find or create the target album."
+        let executor = StubPhotoCleanupExecutor { request in
+            // Round 1: del_1 succeeds, del_3 is permanently missing, archive group fails retryably.
+            PhotoCleanupExecutionOutcome(
+                deletedIDs: request.deleteAssetIDs.filter { $0 == "del_1" },
+                archivedIDs: [],
+                permanentlyMissingIDs: request.deleteAssetIDs.contains("del_3") ? ["del_3"] : [],
+                failedIDs: request.archiveGroups.flatMap(\.assetIDs),
+                errorMessage: albumError
+            )
+        }
+        let model = PhotoCleanupReviewViewModel(
+            reviewID: "rev_partial_retry",
+            store: store,
+            executor: executor,
+            clock: { Self.fixedNow }
+        )
+        await model.load()
+
+        // Keep del_2 untouched so we verify unselected items stay unselected across partial retries.
+        model.toggleItem("del_2")
+
+        let round1 = await model.executeSelected()
+        #expect(!round1)
+        #expect(model.review?.status == .pending)
+        #expect(model.canEdit)
+        #expect(model.canExecute)
+        #expect(model.selectedIDs == Set(["arch_1", "arch_2"]))
+        #expect(model.statusBanner == PhotoCleanupReviewViewModel.Banner(message: albumError, tone: .caution))
+
+        let persistedPartial = try #require(await store.load(id: "rev_partial_retry"))
+        #expect(persistedPartial.status == .pending)
+        #expect(persistedPartial.result?.deletedIDs == ["del_1"])
+        #expect(persistedPartial.result?.archivedIDs == [])
+        #expect(persistedPartial.result?.failedIDs == ["del_3"])
+        #expect(persistedPartial.result?.keptIDs == [])
+
+        // Round 2: retry the remaining archive items and verify prior progress merges into .completed.
+        await executor.setHandler { request in
+            PhotoCleanupExecutionOutcome(
+                deletedIDs: request.deleteAssetIDs,
+                archivedIDs: request.archiveGroups.flatMap(\.assetIDs)
+            )
+        }
+        let round2 = await model.executeSelected()
+        #expect(round2)
+
+        let requests = await executor.requests
+        #expect(requests.count == 2)
+        #expect(requests[1].deleteAssetIDs.isEmpty)
+        #expect(requests[1].archiveGroups.flatMap(\.assetIDs) == ["arch_1", "arch_2"])
+
+        let persistedFinal = try #require(await store.load(id: "rev_partial_retry"))
+        #expect(persistedFinal.status == .completed)
+        #expect(persistedFinal.result?.deletedIDs == ["del_1"])
+        #expect(persistedFinal.result?.archivedIDs == ["arch_1", "arch_2"])
+        #expect(persistedFinal.result?.failedIDs == ["del_3"])
+        #expect(persistedFinal.result?.keptIDs == ["del_2"])
+        #expect(model.selectedIDs.isEmpty)
+        #expect(!model.canEdit)
+        #expect(model.statusBanner?.tone == .caution)
+    }
+
+    @Test func permanentlyMissingOnlyCompletesReviewWithoutBlocking() async throws {
+        let store = InMemoryPhotoReviewStore(reviews: [Self.makeSampleReview(id: "rev_perm_missing")])
+        let executor = StubPhotoCleanupExecutor { request in
+            PhotoCleanupExecutionOutcome(
+                permanentlyMissingIDs: request.deleteAssetIDs + request.archiveGroups.flatMap(\.assetIDs)
+            )
+        }
+        let model = PhotoCleanupReviewViewModel(
+            reviewID: "rev_perm_missing",
+            store: store,
+            executor: executor,
+            clock: { Self.fixedNow }
+        )
+        await model.load()
+        model.toggleItem("arch_2")
+
+        let completed = await model.executeSelected()
+        #expect(completed)
+
+        let persisted = try #require(await store.load(id: "rev_perm_missing"))
+        #expect(persisted.status == .completed)
+        #expect(persisted.result?.deletedIDs == [])
+        #expect(persisted.result?.archivedIDs == [])
+        #expect(persisted.result?.failedIDs == ["del_1", "del_2", "del_3", "arch_1"])
+        #expect(persisted.result?.keptIDs == ["arch_2"])
+        #expect(model.selectedIDs.isEmpty)
+        #expect(model.statusBanner?.tone == .caution)
+    }
+
+    @Test func loadPendingReviewWithPartialProgressExcludesAlreadyResolvedItems() async {
+        let partial = PhotoCleanupReviewResult(
+            deletedIDs: ["del_1"],
+            archivedIDs: ["arch_1"],
+            keptIDs: [],
+            failedIDs: ["del_3"],
+            updatedAt: Self.fixedNow.addingTimeInterval(-60)
+        )
+        let review = Self.makeSampleReview(id: "rev_resume_partial", status: .pending, result: partial)
+        let store = InMemoryPhotoReviewStore(reviews: [review])
+        let executor = StubPhotoCleanupExecutor { _ in PhotoCleanupExecutionOutcome() }
+        let model = PhotoCleanupReviewViewModel(
+            reviewID: "rev_resume_partial",
+            store: store,
+            executor: executor,
+            clock: { Self.fixedNow }
+        )
+
+        await model.load()
+
+        #expect(model.loadState == .loaded)
+        #expect(model.canEdit)
+        #expect(model.selectedIDs == Set(["del_2", "arch_2"]))
+        #expect(!model.isSelected("del_1"))
+        #expect(!model.isSelected("arch_1"))
+        #expect(!model.isSelected("del_3"))
+
+        // selectAll() also skips already deleted/archived/permanently missing items.
+        model.deselectAll()
+        model.selectAll()
+        #expect(model.selectedIDs == Set(["del_2", "arch_2"]))
+
+        // Cancelling the rest preserves already-executed deletes/archives instead of marking them kept.
+        let cancelled = await model.cancelReview()
+        #expect(cancelled)
+        #expect(model.review?.status == .cancelled)
+        #expect(model.review?.result?.deletedIDs == ["del_1"])
+        #expect(model.review?.result?.archivedIDs == ["arch_1"])
+        #expect(model.review?.result?.failedIDs == ["del_3"])
+        #expect(model.review?.result?.keptIDs == ["del_2", "arch_2"])
+    }
+
+    @Test func previewLoadKeyChangesWhenLoaderOrMissingStateChanges() {
+        let initial = PhotoCleanupPreviewLoadKey(itemID: "asset_1", hasLoader: false, isMissing: false)
+        let loaderReady = PhotoCleanupPreviewLoadKey(itemID: "asset_1", hasLoader: true, isMissing: false)
+        let markedMissing = PhotoCleanupPreviewLoadKey(itemID: "asset_1", hasLoader: true, isMissing: true)
+        let otherItem = PhotoCleanupPreviewLoadKey(itemID: "asset_2", hasLoader: true, isMissing: false)
+
+        #expect(initial != loaderReady)
+        #expect(loaderReady != markedMissing)
+        #expect(loaderReady != otherItem)
+        #expect(loaderReady == PhotoCleanupPreviewLoadKey(itemID: "asset_1", hasLoader: true, isMissing: false))
+    }
+
+    #if os(iOS)
+    @Test func partitionMissingAssetsDistinguishesAuthorizedFromLimitedAccess() {
+        let authorized = PhotoCleanupLibraryExecutor.partitionMissingAssets(
+            ["a1", "a2"],
+            authorizationStatus: .authorized
+        )
+        #expect(authorized.permanentlyMissing == ["a1", "a2"])
+        #expect(authorized.retryableFailed.isEmpty)
+        #expect(authorized.errorMessage == nil)
+
+        let limited = PhotoCleanupLibraryExecutor.partitionMissingAssets(
+            ["a1", "a2"],
+            authorizationStatus: .limited
+        )
+        #expect(limited.permanentlyMissing.isEmpty)
+        #expect(limited.retryableFailed == ["a1", "a2"])
+        #expect(!(limited.errorMessage?.isEmpty ?? true))
+
+        let empty = PhotoCleanupLibraryExecutor.partitionMissingAssets(
+            [],
+            authorizationStatus: .limited
+        )
+        #expect(empty.permanentlyMissing.isEmpty)
+        #expect(empty.retryableFailed.isEmpty)
+        #expect(empty.errorMessage == nil)
+    }
+    #endif
 
     @Test func formattingHelpersHandleDurationAndByteCounts() {
         #expect(PhotoCleanupReviewFormatting.videoDuration(nil) == nil)
