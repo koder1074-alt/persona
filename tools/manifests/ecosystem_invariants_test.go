@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -58,12 +57,15 @@ var ecoWindowsDrivePattern = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 // extensions (server/internal/extension/points.go plus the per-point init() registrations, and the matching keys in
 // schema/extension/manifest.schema.json $defs/Contributes.properties).
 //
-// Two schema points are deliberately absent:
+// Two schema points are handled outside this table:
 //   - "ui": the hub skips cross-extension id checks for UI routes because every route already names its owning
 //     extension; the catalog ships repeated ids such as "home" and "status".
-//   - "prompts": instruction prompts are additive across extensions; the catalog ships the shared id "instructions".
+//   - "prompts": only the additive "instructions" kind is allowed to share an id across extensions (the hub merges
+//     each extension's instructions into the assistant context). Every other prompt kind (quick, project_context,
+//     inbox_context) is a global namespace and is checked in ecoCheckPromptIDs.
 //
-// Secret reference schemes and repository hosts are claimed by value rather than item id and are checked separately.
+// Secret reference schemes, repository provider hosts and deployment verifier scopes are claimed by value rather than
+// item id and are checked separately.
 var ecoGlobalPoints = []string{
 	"agent_filters",
 	"agent_sources",
@@ -145,6 +147,7 @@ func ecoCheckEcosystem(root string) []ecoFinding {
 		findings = append(findings, ecoCheckIcons(root, exts)...)
 		findings = append(findings, ecoCheckContributionIDs(exts)...)
 		findings = append(findings, ecoCheckGlobalClaims(exts)...)
+		findings = append(findings, ecoCheckDeploymentScopes(exts)...)
 	}
 
 	findings = append(findings, ecoCheckGoMods(root)...)
@@ -363,10 +366,16 @@ func ecoCheckIcons(root string, exts []ecoExtension) []ecoFinding {
 	return findings
 }
 
-// ecoContributionItem extracts an item's string id without depending on the SDK structs.
+// ecoContributionItem extracts an item's string id without depending on the SDK structs. Kind is used to tell the
+// additive prompts "instructions" kind apart from exclusive prompt kinds.
 type ecoContributionItem struct {
-	ID string `json:"id"`
+	ID   string `json:"id"`
+	Kind string `json:"kind"`
 }
+
+// ecoAdditivePromptKind is the only prompts kind whose id may be shared across extensions: instruction files are
+// appended together into the assistant context rather than naming one exclusive contribution.
+const ecoAdditivePromptKind = "instructions"
 
 // ecoCheckContributionIDs enforces unique item ids across extensions for every exclusive global point.
 func ecoCheckContributionIDs(exts []ecoExtension) []ecoFinding {
@@ -404,6 +413,44 @@ func ecoCheckContributionIDs(exts []ecoExtension) []ecoFinding {
 				} else {
 					owner[point][item.ID] = ext.name
 				}
+			}
+		}
+	}
+	findings = append(findings, ecoCheckPromptIDs(exts)...)
+	return findings
+}
+
+// ecoCheckPromptIDs enforces cross-extension uniqueness for every prompts kind except the additive "instructions"
+// kind. Quick prompts and project/inbox contexts name one exclusive contribution, so a shared id is a silent clash.
+func ecoCheckPromptIDs(exts []ecoExtension) []ecoFinding {
+	var findings []ecoFinding
+	firstOwner := map[string]string{} // prompt id -> extension
+	for _, ext := range exts {
+		raw, ok := ext.manifest.Contributes["prompts"]
+		if !ok || len(raw) == 0 || string(raw) == "null" {
+			continue
+		}
+		var items []ecoContributionItem
+		if err := json.Unmarshal(raw, &items); err != nil {
+			findings = append(findings, ecoFinding{
+				Rule:   "contribution_invalid",
+				Path:   ext.rel,
+				Detail: "contributes.prompts must be a list of objects with an id: " + err.Error(),
+			})
+			continue
+		}
+		for _, item := range items {
+			if item.ID == "" || item.Kind == ecoAdditivePromptKind {
+				continue
+			}
+			if first, seen := firstOwner[item.ID]; seen && first != ext.name {
+				findings = append(findings, ecoFinding{
+					Rule:   "contribution_conflict",
+					Path:   ext.rel,
+					Detail: fmt.Sprintf("contributes.prompts id %q (kind %q) is also declared by %s; only instructions may be shared", item.ID, item.Kind, first),
+				})
+			} else {
+				firstOwner[item.ID] = ext.name
 			}
 		}
 	}
@@ -446,6 +493,11 @@ func ecoCheckGlobalClaims(exts []ecoExtension) []ecoFinding {
 					if value == "" {
 						continue
 					}
+					// A "config:<field>" host is resolved at runtime from each extension's own configuration, so two
+					// self-hosted providers may declare the same reference; only literal hosts are exclusive.
+					if claim.point == "repository_providers" && strings.HasPrefix(value, ecoConfigHostPrefix) {
+						continue
+					}
 					if first, seen := claim.owner[value]; seen && first != ext.name {
 						findings = append(findings, ecoFinding{
 							Rule:   claim.rule,
@@ -462,6 +514,77 @@ func ecoCheckGlobalClaims(exts []ecoExtension) []ecoFinding {
 	return findings
 }
 
+// ecoDeploymentVerifierItem is the subset of deployment_verifiers a scope claim expands from.
+type ecoDeploymentVerifierItem struct {
+	ID           string   `json:"id"`
+	Environments []string `json:"environments"`
+	Hosts        []string `json:"hosts"`
+	Repositories []string `json:"repositories"`
+}
+
+// ecoCheckDeploymentScopes enforces cross-extension uniqueness of every claimed (environment, host) and
+// (environment, repository) scope, regardless of the deployment item id. This mirrors the hub's
+// DeploymentVerifierScopes expansion ("<env>:host:<host>" / "<env>:repo:<repo>") in claimClashes.
+func ecoCheckDeploymentScopes(exts []ecoExtension) []ecoFinding {
+	var findings []ecoFinding
+	scopeOwner := map[string]string{}
+	for _, ext := range exts {
+		raw, ok := ext.manifest.Contributes["deployment_verifiers"]
+		if !ok || len(raw) == 0 || string(raw) == "null" {
+			continue
+		}
+		var items []ecoDeploymentVerifierItem
+		if err := json.Unmarshal(raw, &items); err != nil {
+			findings = append(findings, ecoFinding{Rule: "contribution_invalid", Path: ext.rel, Detail: "contributes.deployment_verifiers must be a list of objects: " + err.Error()})
+			continue
+		}
+		for _, item := range items {
+			for _, env := range item.Environments {
+				for _, host := range item.Hosts {
+					scope := env + ":host:" + host
+					if first, seen := scopeOwner[scope]; seen && first != ext.name {
+						findings = append(findings, ecoFinding{
+							Rule:   "deployment_scope_conflict",
+							Path:   ext.rel,
+							Detail: fmt.Sprintf("deployment_verifiers scope %s (item %q) is also claimed by extension %s", ecoFormatScope(scope), item.ID, first),
+						})
+					} else {
+						scopeOwner[scope] = ext.name
+					}
+				}
+				for _, repo := range item.Repositories {
+					scope := env + ":repo:" + repo
+					if first, seen := scopeOwner[scope]; seen && first != ext.name {
+						findings = append(findings, ecoFinding{
+							Rule:   "deployment_scope_conflict",
+							Path:   ext.rel,
+							Detail: fmt.Sprintf("deployment_verifiers scope %s (item %q) is also claimed by extension %s", ecoFormatScope(scope), item.ID, first),
+						})
+					} else {
+						scopeOwner[scope] = ext.name
+					}
+				}
+			}
+		}
+	}
+	return findings
+}
+
+// ecoFormatScope renders a hub scope key ("<env>:host:<target>" / "<env>:repo:<target>") as "<env>@<target>".
+func ecoFormatScope(key string) string {
+	env, rest, ok := strings.Cut(key, ":")
+	if !ok {
+		return key
+	}
+	if target, ok := strings.CutPrefix(rest, "repo:"); ok {
+		return env + "@" + target
+	}
+	if target, ok := strings.CutPrefix(rest, "host:"); ok {
+		return env + "@" + target
+	}
+	return key
+}
+
 // ecoGoMod is the small part of go.mod the build contract needs.
 type ecoGoMod struct {
 	module  string
@@ -473,6 +596,10 @@ var (
 	ecoSDKModule = "github.com/nwverse/persona/sdk/go"
 	ecoPKModule  = "github.com/nwverse/persona-extensions/pluginkit"
 )
+
+// ecoConfigHostPrefix marks a repository_providers host taken from a configuration field rather than a literal name
+// (server/internal/extension/configured.go ConfigNetworkPrefix).
+const ecoConfigHostPrefix = "config:"
 
 // ecoParseGoMod parses module, require and replace directives, including parenthesized blocks.
 func ecoParseGoMod(data []byte) ecoGoMod {
@@ -650,12 +777,15 @@ func ecoRel(root, path string) string {
 // ---------------------------------------------------------------------------
 
 // TestExtensionEcosystemInvariants scans the actual nwverse/persona tree and must stay fully green.
+//
+// go test runs with the package directory as its working directory (even under -trimpath, which rewrites compiled
+// file paths but not the working directory), so the repository root is ../.. relative to it. runtime.Caller is
+// intentionally avoided: under -trimpath it reports a module path rather than a filesystem path.
 func TestExtensionEcosystemInvariants(t *testing.T) {
-	_, thisFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot locate test file")
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
 	}
-	root := filepath.Clean(filepath.Join(filepath.Dir(thisFile), "..", ".."))
 
 	exts, _ := ecoLoadExtensions(root)
 	if len(exts) < 40 {
@@ -917,14 +1047,15 @@ func TestEcoSyntheticContributionConflict(t *testing.T) {
 }
 
 func TestEcoSyntheticScopedPointsAreAllowedToRepeat(t *testing.T) {
-	// "ui" routes name the owning extension and "prompts" instructions are additive; neither is a global namespace.
+	// "ui" routes name the owning extension, and prompts of the additive "instructions" kind are merged together;
+	// neither is a global namespace for the ecosystem gate.
 	tr := ecoNewSyntheticTree(t)
 	tr.writeManifest("alpha", map[string]any{
 		"manifest_version": 1, "id": "alpha", "name": "Alpha", "version": "1.0.0",
 		"icon": "assets/icon.png",
 		"contributes": map[string]any{
 			"ui":      []any{map[string]any{"id": "home"}},
-			"prompts": []any{map[string]any{"id": "instructions"}},
+			"prompts": []any{map[string]any{"id": "instructions", "kind": "instructions"}},
 		},
 	})
 	tr.writeManifest("beta", map[string]any{
@@ -932,7 +1063,7 @@ func TestEcoSyntheticScopedPointsAreAllowedToRepeat(t *testing.T) {
 		"icon": "assets/icon.png",
 		"contributes": map[string]any{
 			"ui":      []any{map[string]any{"id": "home"}},
-			"prompts": []any{map[string]any{"id": "instructions"}},
+			"prompts": []any{map[string]any{"id": "instructions", "kind": "instructions"}},
 		},
 	})
 	tr.write("extensions/beta/assets/icon.png", []byte("icon"))
@@ -957,6 +1088,152 @@ func TestEcoSyntheticSchemeConflict(t *testing.T) {
 	})
 	tr.write("extensions/beta/assets/icon.png", []byte("icon"))
 	ecoAssertRule(t, tr.root, "scheme_conflict")
+}
+
+func TestEcoSyntheticPromptNonInstructionConflict(t *testing.T) {
+	// Every prompts kind except additive instructions names an exclusive id and must not repeat across extensions.
+	for _, kind := range []string{"quick", "project_context", "inbox_context"} {
+		t.Run(kind, func(t *testing.T) {
+			tr := ecoNewSyntheticTree(t)
+			prompt := map[string]any{"id": "shared-prompt", "kind": kind}
+			switch kind {
+			case "quick":
+				prompt["title"] = "Shared"
+				prompt["text"] = "Hello"
+			case "project_context":
+				prompt["dir"] = "context"
+			case "inbox_context":
+				prompt["file"] = "inbox.md"
+			}
+			contributes := map[string]any{"prompts": []any{prompt}}
+			tr.writeManifest("alpha", map[string]any{
+				"manifest_version": 1, "id": "alpha", "name": "Alpha", "version": "1.0.0",
+				"icon": "assets/icon.png", "contributes": contributes,
+			})
+			tr.writeManifest("beta", map[string]any{
+				"manifest_version": 1, "id": "beta", "name": "Beta", "version": "1.0.0",
+				"icon": "assets/icon.png", "contributes": contributes,
+			})
+			tr.write("extensions/beta/assets/icon.png", []byte("icon"))
+			ecoAssertRule(t, tr.root, "contribution_conflict")
+		})
+	}
+}
+
+func TestEcoSyntheticRepositoryHostConfigReferenceAllowed(t *testing.T) {
+	// Two self-hosted providers may share a config:<field> reference: it resolves from each extension's own settings.
+	tr := ecoNewSyntheticTree(t)
+	hosts := []string{"config:instance_url"}
+	tr.writeManifest("alpha", map[string]any{
+		"manifest_version": 1, "id": "alpha", "name": "Alpha", "version": "1.0.0",
+		"icon": "assets/icon.png",
+		"contributes": map[string]any{
+			"repository_providers": []any{map[string]any{"id": "alpha-repo", "name": "Alpha", "hosts": hosts}},
+		},
+	})
+	tr.writeManifest("beta", map[string]any{
+		"manifest_version": 1, "id": "beta", "name": "Beta", "version": "1.0.0",
+		"icon": "assets/icon.png",
+		"contributes": map[string]any{
+			"repository_providers": []any{map[string]any{"id": "beta-repo", "name": "Beta", "hosts": hosts}},
+		},
+	})
+	tr.write("extensions/beta/assets/icon.png", []byte("icon"))
+	ecoAssertNoFindings(t, tr.root)
+}
+
+func TestEcoSyntheticRepositoryHostLiteralConflict(t *testing.T) {
+	tr := ecoNewSyntheticTree(t)
+	hosts := []string{"gitlab.example.test"}
+	tr.writeManifest("alpha", map[string]any{
+		"manifest_version": 1, "id": "alpha", "name": "Alpha", "version": "1.0.0",
+		"icon": "assets/icon.png",
+		"contributes": map[string]any{
+			"repository_providers": []any{map[string]any{"id": "alpha-repo", "name": "Alpha", "hosts": hosts}},
+		},
+	})
+	tr.writeManifest("beta", map[string]any{
+		"manifest_version": 1, "id": "beta", "name": "Beta", "version": "1.0.0",
+		"icon": "assets/icon.png",
+		"contributes": map[string]any{
+			"repository_providers": []any{map[string]any{"id": "beta-repo", "name": "Beta", "hosts": hosts}},
+		},
+	})
+	tr.write("extensions/beta/assets/icon.png", []byte("icon"))
+	ecoAssertRule(t, tr.root, "repository_host_conflict")
+}
+
+func TestEcoSyntheticDeploymentScopeHostConflict(t *testing.T) {
+	tr := ecoNewSyntheticTree(t)
+	tr.writeManifest("alpha", map[string]any{
+		"manifest_version": 1, "id": "alpha", "name": "Alpha", "version": "1.0.0",
+		"icon": "assets/icon.png",
+		"contributes": map[string]any{
+			"deployment_verifiers": []any{map[string]any{
+				"id": "alpha-verify", "name": "A", "environments": []string{"prod"}, "hosts": []string{"code.example.test"},
+			}},
+		},
+	})
+	tr.writeManifest("beta", map[string]any{
+		"manifest_version": 1, "id": "beta", "name": "Beta", "version": "1.0.0",
+		"icon": "assets/icon.png",
+		"contributes": map[string]any{
+			"deployment_verifiers": []any{map[string]any{
+				"id": "beta-verify", "name": "B", "environments": []string{"prod"}, "hosts": []string{"code.example.test"},
+			}},
+		},
+	})
+	tr.write("extensions/beta/assets/icon.png", []byte("icon"))
+	ecoAssertRule(t, tr.root, "deployment_scope_conflict")
+}
+
+func TestEcoSyntheticDeploymentScopeRepositoryConflict(t *testing.T) {
+	tr := ecoNewSyntheticTree(t)
+	tr.writeManifest("alpha", map[string]any{
+		"manifest_version": 1, "id": "alpha", "name": "Alpha", "version": "1.0.0",
+		"icon": "assets/icon.png",
+		"contributes": map[string]any{
+			"deployment_verifiers": []any{map[string]any{
+				"id": "alpha-verify", "name": "A", "environments": []string{"prod"}, "repositories": []string{"acme/svc"},
+			}},
+		},
+	})
+	tr.writeManifest("beta", map[string]any{
+		"manifest_version": 1, "id": "beta", "name": "Beta", "version": "1.0.0",
+		"icon": "assets/icon.png",
+		"contributes": map[string]any{
+			"deployment_verifiers": []any{map[string]any{
+				"id": "beta-verify", "name": "B", "environments": []string{"prod"}, "repositories": []string{"acme/svc"},
+			}},
+		},
+	})
+	tr.write("extensions/beta/assets/icon.png", []byte("icon"))
+	ecoAssertRule(t, tr.root, "deployment_scope_conflict")
+}
+
+func TestEcoSyntheticDeploymentScopesDistinctAreAllowed(t *testing.T) {
+	// Same host under different environments, or different hosts under the same environment, are different scopes.
+	tr := ecoNewSyntheticTree(t)
+	tr.writeManifest("alpha", map[string]any{
+		"manifest_version": 1, "id": "alpha", "name": "Alpha", "version": "1.0.0",
+		"icon": "assets/icon.png",
+		"contributes": map[string]any{
+			"deployment_verifiers": []any{map[string]any{
+				"id": "alpha-verify", "name": "A", "environments": []string{"prod", "staging"}, "hosts": []string{"code.example.test"},
+			}},
+		},
+	})
+	tr.writeManifest("beta", map[string]any{
+		"manifest_version": 1, "id": "beta", "name": "Beta", "version": "1.0.0",
+		"icon": "assets/icon.png",
+		"contributes": map[string]any{
+			"deployment_verifiers": []any{map[string]any{
+				"id": "beta-verify", "name": "B", "environments": []string{"prod"}, "hosts": []string{"other.example.test"},
+			}},
+		},
+	})
+	tr.write("extensions/beta/assets/icon.png", []byte("icon"))
+	ecoAssertNoFindings(t, tr.root)
 }
 
 func TestEcoSyntheticGoModMissingSDKReplace(t *testing.T) {
