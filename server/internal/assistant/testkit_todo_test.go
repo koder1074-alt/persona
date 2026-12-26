@@ -1190,8 +1190,8 @@ type placementTaskStore struct {
 }
 
 func (st *placementTaskStore) TaskPlansQueued(_ context.Context, _ time.Time) ([]db.TaskPlanRow, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
+	st.planMu.Lock()
+	defer st.planMu.Unlock()
 	out := make([]db.TaskPlanRow, 0, len(st.plans))
 	for _, row := range st.plans {
 		out = append(out, row)
