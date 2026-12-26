@@ -58,7 +58,9 @@ People and Agents follow the same steps, each with their own GitHub account. Tem
 - Before pushing, run `scripts/check-fast.sh` once, in the background if it may queue. It is the one local entry for the
   tests a change affects. It includes uncommitted changes, shares the build cache between worktrees, splits the largest
   packages, waits for a build slot and ends with one result line. Each failure has a `rerun:` command: fix it and run that
-  command, not the whole entry. `--compare-main` says whether `main` fails the same test.
+  command, not the whole entry. `--compare-main` says whether `main` fails the same test. For tests you ran by hand, use
+  `python3 scripts/ci/check_fast_compare.py tests ./internal/<package> TestName`, not a checkout of `main` of your own:
+  worktrees on one machine share the answers.
 - Use `-race` only when the change touches goroutines, locks, channels or shared state, and only on the tests that reach
   them. Run a whole package by hand only when the change affects all of it, such as a shared test helper. Prefix either
   with `python3 scripts/heavy_slot.py run --kind go --`.
