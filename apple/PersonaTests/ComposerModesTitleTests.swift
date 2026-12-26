@@ -120,14 +120,14 @@ struct ComposerModesTitleTests {
         #expect(wideAdaptive == wideFull, "wide width must keep full model name")
         #expect(wideAdaptive != wideCompact, "wide width must not prematurely switch to compact name")
 
-        // Narrow width where "Gemini 4 Neon 高 ⌄" overflows but "Neon 高 ⌄" fits: renders identically to compact.
+        // Narrow width where the full model name with the effort overflows but the compact one fits: renders identically to compact.
         let narrowAdaptive = try renderLabel(adaptive, width: 105)
         let narrowCompact = try renderLabel(compactOnly, width: 105)
         let narrowFull = try renderLabel(fullOnly, width: 105)
         #expect(narrowAdaptive == narrowCompact, "narrow width must switch to compact model name")
         #expect(narrowAdaptive != narrowFull, "narrow width must not truncate full model name mid-word")
 
-        // Very narrow width where even "Neon 高 ⌄" cannot fit: falls back to compact with trailing truncation.
+        // Very narrow width where even the compact name with the effort cannot fit: falls back to compact with trailing truncation.
         let tinyAdaptive = try renderLabel(adaptive, width: 64)
         let tinyCompact = try renderLabel(compactOnly, width: 64)
         #expect(tinyAdaptive == tinyCompact, "ultra-narrow width must truncate compact name rather than full name")
@@ -138,8 +138,8 @@ struct ComposerModesTitleTests {
         let menu = ComposerModesMenu(title: adaptive, disclosure: true, items: StaticMenuItems())
 
         // Simulate MenuIsland sizing inside ComposerBoxLayout:
-        // 1. Wide proposal: MenuIsland fits the full "Gemini 4 Neon 高 ⌄".
-        // 2. Narrow proposal: MenuIsland shrinks to fit "Neon 高 ⌄" instead of clipping "Gemini 4 N...".
+        // 1. Wide proposal: MenuIsland fits the full name, "Gemini 4 Neon", with the effort.
+        // 2. Narrow proposal: MenuIsland shrinks to fit "Neon" with the effort instead of clipping "Gemini 4 N...".
         let island = MenuIsland(content: menu)
         let host = UIHostingController(rootView: island)
         host.safeAreaRegions = []
