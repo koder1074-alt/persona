@@ -30,12 +30,12 @@ func TestRoutesAreTheWireOnes(t *testing.T) {
 	needsLarkLayer(t)
 	s := newTestService(t, newFakeHub())
 	got, want := s.Routes(), slices.Concat(assistantwire.Routes, assistantwire.InboxRoutes)
-	if !s.recordingOn() { // the recording module's routes are served only with it (recording.go)
-		want = slices.DeleteFunc(want, func(r string) bool {
-			// Stored photos and shared artifacts' lists and images are the core's own routes (kb_recording_media.go): they stay.
-			return strings.Contains(r, " /api/v1/recordings") && r != "GET /api/v1/recordings/{id}/photos" && r != "GET /api/v1/recordings/{id}/photos/{n}" &&
-				r != "GET /api/v1/recordings/{id}/artifacts" && r != "GET /api/v1/recordings/{id}/artifacts/{n}"
-		})
+	if !s.recordingOn() { // no ready writer: the core's own reads stay in every build, and the phone's sync entries while the module is on (#39166)
+		kept := assistantwire.CoreReservedRecordingReadRoutes
+		if s.recordingModuleOn() {
+			kept = assistantwire.CoreReservedRecordingRoutes
+		}
+		want = slices.DeleteFunc(want, func(r string) bool { return strings.Contains(r, " /api/v1/recordings") && !slices.Contains(kept, r) })
 	}
 	if !s.healthOn() { // legacy Health module retired; compat routes are intercepted by serveHealthCompat in CLAIMED, while permanent history and workouts routes stay in Core
 		want = slices.DeleteFunc(want, func(r string) bool {

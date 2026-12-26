@@ -1299,6 +1299,8 @@ todos.write          POST /api/v1/modules/personal-todos/items
 -                    POST /api/v1/modules/task-workspace/directions
 -                    POST /api/v1/modules/task-workspace/directions/{id}/end
 -                    POST /api/v1/modules/task-workspace/okr/directions/{id}/artifacts
+-                    POST /api/v1/modules/task-workspace/okr/directions/{id}/collection/authorize
+-                    POST /api/v1/modules/task-workspace/okr/directions/{id}/collection/run
 -                    POST /api/v1/modules/task-workspace/okr/directions/{id}/cycles
 -                    POST /api/v1/modules/task-workspace/okr/directions/{id}/cycles/{cycle_id}/rollover
 -                    POST /api/v1/modules/task-workspace/okr/directions/{id}/guidance
