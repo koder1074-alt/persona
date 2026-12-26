@@ -640,6 +640,57 @@ test('TransportBackpressureQueue: soft watermark (48) coalesces/evicts replaceab
   assert.ok(move2.frameId > key2.frameId && click1.frameId < move2.frameId);
 });
 
+test('TransportBackpressureQueue: oversized frames never evict waiting replaceable frames and non-finite inputs never corrupt limits or byte tracking', () => {
+  // 1. Oversized non-replaceable frame (> byteLimit) must reject immediately without evicting waiting replaceable frames.
+  const q = new backpressureCore.TransportBackpressureQueue(4, 10, 1024);
+  const motion1 = q.admit({ opcode: 2, byteLength: 128, replaceable: true, category: 'motion' });
+  const ping1 = q.admit({ opcode: 9, byteLength: 16, replaceable: true, category: 'ping' });
+  assert.equal(motion1.action, 'admit');
+  assert.equal(ping1.action, 'admit');
+  assert.equal(q.queuedFrames, 2);
+  assert.equal(q.queuedBytes, 144);
+
+  const oversized = q.admit({ opcode: 1, byteLength: 2048, replaceable: false });
+  assert.equal(oversized.action, 'reject_full');
+  assert.deepEqual(oversized.evictedFrameIds, []);
+  assert.equal(q.queuedFrames, 2);
+  assert.equal(q.queuedBytes, 144);
+
+  // +Infinity byteLength must also fail closed without evicting queued frames or poisoning totalBytes.
+  const infNonRep = q.admit({ opcode: 1, byteLength: Number.POSITIVE_INFINITY, replaceable: false });
+  assert.equal(infNonRep.action, 'reject_full');
+  assert.deepEqual(infNonRep.evictedFrameIds, []);
+  assert.equal(q.queuedFrames, 2);
+  assert.equal(q.queuedBytes, 144);
+
+  const infRep = q.admit({ opcode: 2, byteLength: Number.POSITIVE_INFINITY, replaceable: true, category: 'motion' });
+  assert.equal(infRep.action, 'drop_incoming');
+  assert.deepEqual(infRep.evictedFrameIds, []);
+  assert.equal(q.queuedFrames, 2);
+  assert.equal(q.queuedBytes, 144);
+
+  // 2. NaN / negative byteLength must not poison totalBytes to NaN (which would disable byteLimit checks).
+  const nanFrame = q.admit({ opcode: 1, byteLength: Number.NaN, replaceable: false });
+  assert.equal(nanFrame.action, 'admit');
+  assert.equal(q.queuedBytes, 144);
+  const fitsAfterEvict = q.admit({ opcode: 1, byteLength: 900, replaceable: false });
+  assert.equal(fitsAfterEvict.action, 'admit');
+  // Evicting motion1 (128 B) is sufficient (16 + 900 = 916 <= 1024 B), leaving ping1 intact.
+  assert.deepEqual(fitsAfterEvict.evictedFrameIds, [motion1.frameId]);
+  assert.equal(q.queuedBytes, 916);
+  // A 200 B frame cannot fit even if ping1 (16 B) were evicted (900 + 200 > 1024 B), so reject without evicting ping1.
+  const stillBounded = q.admit({ opcode: 1, byteLength: 200, replaceable: false });
+  assert.equal(stillBounded.action, 'reject_full');
+  assert.deepEqual(stillBounded.evictedFrameIds, []);
+  assert.equal(q.queuedBytes, 916);
+
+  // 3. Non-finite constructor bounds must fall back to defaults rather than producing NaN limits.
+  const badCtor = new backpressureCore.TransportBackpressureQueue(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN);
+  assert.equal(badCtor.softWatermark, backpressureCore.TRANSPORT_SOFT_WATERMARK_FRAMES);
+  assert.equal(badCtor.hardCeiling, backpressureCore.TRANSPORT_HARD_CEILING_FRAMES);
+  assert.equal(badCtor.defaultByteLimit, backpressureCore.TRANSPORT_DEFAULT_BYTE_LIMIT);
+});
+
 test('HubTransport: uses NativeScreenVideo.fastXorMask and tiered backpressure without false send_queue_full teardowns', async () => {
   nativeXorCalls.length = 0;
   socketWrites.length = 0;
