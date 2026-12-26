@@ -2,7 +2,8 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { PublicPlacementPatchResult, PublicPlacements } from "../../../lib/ui-placements-client";
 import type { UIPlacementEdit } from "../../../lib/ui-placements-edits";
-import type { UIPlacementRevision } from "../../../lib/ui-placements-wire";
+import type { UIPlacementRevision, UIPlacementScope } from "../../../lib/ui-placements-wire";
+import type { PendingPublicPreview } from "./useWorkbenchLayout";
 
 /** Move an edit built before its predecessor was saved onto the revision that save returned. An undo keeps the revision
  * it restores: once another write has passed it, the server must refuse it. */
@@ -31,18 +32,22 @@ export function usePlacementSaveQueue(canonical: () => PublicPlacements | undefi
     failures: 0,
     /** The last saved revision, and the snapshot that was on screen then: until it is replaced, it lacks that save. */
     committed: undefined as { revision: UIPlacementRevision; over: PublicPlacements | undefined } | undefined,
+    /** Every edit still queued, or saved over the snapshot on screen (`savedOver`), oldest first. */
+    edits: [] as PendingPublicPreview[],
   }).current;
 
   /** Resolves to null, without sending anything, when an edit this one was made on top of could not be saved. */
   const enqueue = useCallback(
     async (
       shown: PublicPlacements,
+      scope: UIPlacementScope,
       operations: readonly UIPlacementEdit[],
       send: (base: PublicPlacements, operations: readonly UIPlacementEdit[]) => Promise<PublicPlacementPatchResult>,
     ): Promise<PublicPlacementPatchResult | null> => {
       const follows = queue.length > 0;
       const { failures, tail } = queue;
-      const entry = { operations };
+      const entry: PendingPublicPreview = { scope, operations };
+      queue.edits = [...queue.edits.filter(({ savedOver }) => !savedOver || savedOver === canonical()), entry];
       let done!: () => void;
       queue.tail = new Promise((resolve) => { done = resolve; });
       queue.length++;
@@ -64,11 +69,13 @@ export function usePlacementSaveQueue(canonical: () => PublicPlacements | undefi
         if (result.status === "saved") {
           saved = true;
           queue.committed = { revision: result.revision, over: canonical() };
+          entry.savedOver = canonical();
         }
         return result;
       } finally {
         if (!saved && queue.failures === failures) {
           queue.failures++;
+          queue.edits = queue.edits.filter(({ savedOver }) => savedOver);
           // A conflict has reread the layout, which is now the one to build on.
           if (queue.committed?.over !== canonical()) queue.committed = undefined;
         }
@@ -80,9 +87,17 @@ export function usePlacementSaveQueue(canonical: () => PublicPlacements | undefi
     [canonical, queue],
   );
 
+  /** The edits the snapshot on screen lacks. One that failed, and those made on top of it, are not among them. */
+  const unread = useCallback(
+    (): PendingPublicPreview[] => queue.edits
+      .filter(({ savedOver }) => !savedOver || savedOver === canonical())
+      .map(({ scope, operations }) => ({ scope, operations })),
+    [canonical, queue],
+  );
+
   const savingNow = useMemo(() => new Set(waiting.flatMap(({ operations }) => operations.flatMap(savingKeys))), [waiting]);
   /** Whether an edit of this control is still being saved. `area` is a region, or "timeline" for its classes and leaves. */
   const isSaving = useCallback((area: string, id?: string) => savingNow.has(savingKey(area, id)), [savingNow]);
 
-  return { saving: waiting.length > 0, isSaving, enqueue };
+  return { saving: waiting.length > 0, isSaving, enqueue, unread };
 }

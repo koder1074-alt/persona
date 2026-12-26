@@ -374,7 +374,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
           : { ...patch };
       cancelIndentDebounce();
       const op = buildSetIndentOp(regionId, merged);
-      const preview: PendingPublicPreview = { scope: effectiveScope, operations: [op] };
+      const preview: PendingPublicPreview = { scope: effectiveScope, operations: [op], draft: true };
       setPendingPreviews((list) => [...list, preview]);
       const timer = setTimeout(() => {
         cancelIndentDebounce();

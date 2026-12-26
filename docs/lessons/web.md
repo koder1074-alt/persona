@@ -2704,3 +2704,6 @@ history from IndexedDB, or a reader without the hub has nothing to scroll throug
   be reread before the PATCH answers, so a new marker is not judged while a single edit is in flight.
 - Never disable every control for the length of a save. `usePlacementSaveQueue` sends edits one at a time, moves each
   adoption to the revision the previous save returned, and marks only the control being saved.
+- An undo's "before" is the layout the edit was made on: with every edit already sent, even if it is not reread yet, and
+  without the edit's own preview. Public edits take it from `editBase`, never from `displaySnapshot`, which also shows an
+  indent still being adjusted. Private edits have no preview, so theirs comes from the save queue (`unread`).

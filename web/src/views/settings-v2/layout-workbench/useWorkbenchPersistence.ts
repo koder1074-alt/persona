@@ -44,7 +44,7 @@ import {
 } from "../interface-layout-history";
 import type { UndoToastItem } from "./UndoToast";
 import { usePlacementSaveQueue } from "./usePlacementSaveQueue";
-import type { PendingPublicPreview, WorkbenchLayout } from "./useWorkbenchLayout";
+import { withPendingEdits, type PendingPublicPreview, type WorkbenchLayout } from "./useWorkbenchLayout";
 import { scopeLabelFor } from "./useWorkbenchNavigation";
 
 export interface PendingSingleEditUndo extends UndoToastItem {
@@ -333,7 +333,7 @@ export function extractLeafChangesFromOps(
 
 export function useWorkbenchPersistence(
   {
-    snapshot, displaySnapshot, privateSnapshot, sidebarPrefs, overviewPrefs, shownManagerId, assistantName,
+    snapshot, editBase, privateSnapshot, sidebarPrefs, overviewPrefs, shownManagerId, assistantName,
     effectiveScope, formFactor, explicitPatchScope, readOnlyReason, privateReadOnlyReason,
   }: WorkbenchLayout,
   setPendingPreviews: Dispatch<SetStateAction<readonly PendingPublicPreview[]>>,
@@ -344,7 +344,7 @@ export function useWorkbenchPersistence(
   privateSnapshotRef.current = privateSnapshot;
   const { saving, isSaving, enqueue } = usePlacementSaveQueue(useCallback(() => snapshotRef.current, []));
   const {
-    saving: privateSaving, isSaving: isPrivateSaving, enqueue: enqueuePrivate,
+    saving: privateSaving, isSaving: isPrivateSaving, enqueue: enqueuePrivate, unread: unreadPrivate,
   } = usePlacementSaveQueue(useCallback(() => privateSnapshotRef.current, []));
   /** Revisions this page's own single edits produced. Their undo is the toast, so the grouped notice stays away. */
   const [singleEditRevisions, setSingleEditRevisions] = useState<ReadonlySet<UIPlacementRevision>>(new Set());
@@ -459,7 +459,7 @@ export function useWorkbenchPersistence(
       },
     ): Promise<PublicPlacementPatchResult | null> => {
       if (!operations.length) return null;
-      if (!snapshot || !displaySnapshot || readOnlyReason) {
+      if (!snapshot || !editBase || readOnlyReason) {
         toast(
           t(
             readOnlyReason === "owner_unavailable"
@@ -484,7 +484,7 @@ export function useWorkbenchPersistence(
               overviewPrefs,
             });
       const leafChanges = !opts?.skipUndo
-        ? extractLeafChangesFromOps(displaySnapshot, targetScope, operations)
+        ? extractLeafChangesFromOps(editBase, targetScope, operations)
         : [];
       const patchOwner = ownerOfSnapshot(snapshot);
 
@@ -498,7 +498,7 @@ export function useWorkbenchPersistence(
       const revertPreviews = () => setPendingPreviews((list) => list.filter(({ savedOver }) => savedOver));
       setConflictNotice(null);
       try {
-        const result = await enqueue(displaySnapshot, operations, async (base, queued) => {
+        const result = await enqueue(editBase, targetScope, operations, async (base, queued) => {
           // History restore can legitimately exceed the per-PATCH limit. Small edits keep the exact
           // single-request path; larger ones run serially and thread each returned revision forward.
           const batches = chunkPlacementOperations(queued);
@@ -576,7 +576,7 @@ export function useWorkbenchPersistence(
       }
     },
     [
-      displaySnapshot,
+      editBase,
       effectiveScope,
       enqueue,
       explicitPatchScope,
@@ -612,13 +612,18 @@ export function useWorkbenchPersistence(
       }
       const preEditPayload = latestSessionRef.current.payload;
       const leafChanges = !opts?.skipUndo
-        ? extractLeafChangesFromOps(privateSnapshot, effectiveScope, operations)
+        ? extractLeafChangesFromOps(
+            // Private layouts come without `effective`; a move is only followed there.
+            withPendingEdits({ ...privateSnapshot, effective: effectiveUIPlacements(privateSnapshot, effectiveScope) }, unreadPrivate(), effectiveScope),
+            effectiveScope,
+            operations,
+          )
         : [];
       const patchOwner = ownerOfSnapshot(privateSnapshot);
 
       setPrivateConflictNotice(null);
       try {
-        const result = await enqueuePrivate(privateSnapshot, operations, (base, queued) => patchPrivateUIPlacements({
+        const result = await enqueuePrivate(privateSnapshot, effectiveScope, operations, (base, queued) => patchPrivateUIPlacements({
           base,
           formFactor,
           scope: explicitPatchScope,
@@ -670,7 +675,7 @@ export function useWorkbenchPersistence(
         return null;
       }
     },
-    [assistantName, effectiveScope, enqueuePrivate, explicitPatchScope, formFactor, privateReadOnlyReason, privateSnapshot, shownManagerId],
+    [assistantName, effectiveScope, enqueuePrivate, explicitPatchScope, formFactor, privateReadOnlyReason, privateSnapshot, shownManagerId, unreadPrivate],
   );
 
   const executeSingleEditUndo = useCallback(async () => {

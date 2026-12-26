@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { initI18n } from "../../../i18n";
+import { chooseManager, resetManagerChoice } from "../../../lib/manager-choice";
 import { adoptSidebarPrefs, getSidebarPrefs, resetSidebarPrefs } from "../../../lib/sidebar-pages";
 import * as client from "../../../lib/ui-placements-client";
 import {
@@ -13,6 +14,7 @@ import {
   uIPlacementScope,
   type UIPlacementBucket,
 } from "../../../lib/ui-placements-wire";
+import { COMPOSER_SAVED_PROMPTS_REGION, savedPromptPlacementID } from "../../chat/composer-saved-prompt-placements";
 import { captureLayoutHistoryPayload, layoutHistoryStore } from "../interface-layout-history";
 import { useWorkbenchController, type WorkbenchController } from "./useWorkbenchController";
 
@@ -440,5 +442,64 @@ describe("layout workbench controller", () => {
     expect(calls[2]!.operations).toEqual(calls[1]!.operations);
     expect(calls[2]!.kinds).not.toContain("adopt_recommendation");
     expect(controller.restore.rollbackReport).toBeNull();
+  });
+
+  describe("private saved prompts, edited again before the layout is reread", () => {
+    const [a, b, c] = ["a", "b", "c"].map(savedPromptPlacementID);
+    const saved = (revision: string): client.PrivatePlacementPatchResult => ({ status: "saved", revision: uIPlacementRevision(revision) });
+    const show = (id: string, visibility: "pinned" | "more" | "hidden") =>
+      controller.edits.handlePrivateVisibilityChange(controller.layout.privateResolved.items.find((entry) => entry.id === id)!, visibility);
+    let patch: MockInstance<typeof client.patchPrivateUIPlacements>;
+    const operations = () => patch.mock.calls.at(-1)![0].operations;
+
+    beforeEach(() => {
+      const state = snapshot("p1");
+      const bucket: UIPlacementBucket = {
+        region_id: COMPOSER_SAVED_PROMPTS_REGION, scope: uIPlacementScope("global"),
+        entries: [a, b, c].map((id) => ({ id, binding: { hosts: ["web"] }, visibility: "more" })),
+      };
+      state.layout.owner = { kind: "assistant_private", hub_scope: "test", manager_id: uIPlacementManagerID("owner") };
+      state.layout.baseline = [bucket];
+      state.layout.overrides = [];
+      state.recommendation.baseline = [bucket];
+      vi.mocked(client.usePrivateUIPlacements).mockReturnValue(state);
+      vi.mocked(client.usePrivateUIPlacementsReadOnly).mockReturnValue(undefined);
+      patch = vi.spyOn(client, "patchPrivateUIPlacements");
+      act(() => { chooseManager("owner"); root.render(<Harness />); });
+    });
+    afterEach(() => act(() => resetManagerChoice()));
+
+    it("undoes only the second edit, queued behind the first or made after it was saved", async () => {
+      let answer!: (result: client.PrivatePlacementPatchResult) => void;
+      patch.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; })).mockResolvedValue(saved("p3"));
+      act(() => show(a, "pinned"));
+      act(() => show(a, "hidden"));
+      expect(patch).toHaveBeenCalledTimes(1);
+      await act(async () => answer(saved("p2")));
+      expect(patch).toHaveBeenCalledTimes(2);
+      await act(() => controller.undo.execute());
+      expect(operations()).toMatchObject([{ op: "set_visibility", target: { id: a }, visibility: "pinned" }]);
+
+      await act(async () => show(a, "more"));
+      await act(() => controller.undo.execute());
+      expect(operations()).toMatchObject([{ op: "set_visibility", target: { id: a }, visibility: "pinned" }]);
+    });
+
+    it("undoes only the second move", async () => {
+      patch.mockResolvedValue(saved("p2"));
+      await act(async () => controller.edits.handlePrivateMoveItem(a, b, "after"));
+      await act(async () => controller.edits.handlePrivateMoveItem(c, a, "before"));
+      const order = controller.undo.pending?.changes?.find((change) => change.leaf === "order");
+      expect(order?.before).toEqual([b, a, c]);
+    });
+
+    it("does not count an edit that could not be saved", async () => {
+      patch.mockResolvedValueOnce(saved("p2")).mockResolvedValueOnce({ status: "conflict", reason: "outcome_unknown" }).mockResolvedValue(saved("p3"));
+      await act(async () => show(a, "pinned"));
+      await act(async () => show(a, "hidden"));
+      await act(async () => show(a, "more"));
+      await act(() => controller.undo.execute());
+      expect(operations()).toMatchObject([{ op: "set_visibility", target: { id: a }, visibility: "pinned" }]);
+    });
   });
 });
