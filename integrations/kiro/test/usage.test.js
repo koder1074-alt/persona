@@ -168,26 +168,28 @@ test('usageReport clamps month-end billing cycles to the prior month without rol
 })
 
 test('usageReport validates billingCycleReset strictly and preserves RFC 3339 instants', () => {
-  for (const invalid of ['2027-01-01garbage', '2027-01-01T25:00:00Z', '2026-02-29T00:00:00Z', '2027-01-01T00:00:00+24:00']) {
+  for (const invalid of ['2027-01-01garbage', '2027-01-01T00:00:00', '2027-01-01T25:00:00Z', '2026-02-29T00:00:00Z', '2027-01-01T00:00:00+24:00']) {
     const data = sample()
     data.billingCycleReset = invalid
     data.bonusCredits = []
     assert.deepEqual(usageReport(data, NOW).windows, [], invalid)
   }
 
-  const shifted = sample()
-  shifted.billingCycleReset = '2027-01-01T00:00:00+08:00'
-  shifted.bonusCredits = []
-  assert.deepEqual(usageReport(shifted, NOW).windows, [
-    { label: 'Monthly 1000', window_minutes: 31 * 1_440, used_percent: 25, resets_at: '2026-12-31T16:00:00.000Z' },
-  ])
-
-  const utcInstant = sample()
-  utcInstant.billingCycleReset = '2027-01-01T08:30:00Z'
-  utcInstant.bonusCredits = []
-  assert.deepEqual(usageReport(utcInstant, NOW).windows, [
-    { label: 'Monthly 1000', window_minutes: 31 * 1_440, used_percent: 25, resets_at: '2027-01-01T08:30:00.000Z' },
-  ])
+  for (const [cycleReset, expectedMinutes, expectedIso] of [
+    ['2027-01-01T00:00:00+08:00', 31 * 1_440, '2026-12-31T16:00:00.000Z'],
+    ['2027-03-01T00:00:00+08:00', 28 * 1_440, '2027-02-28T16:00:00.000Z'],
+    ['2028-03-01T00:00:00+08:00', 29 * 1_440, '2028-02-29T16:00:00.000Z'],
+    ['2026-05-01T00:00:00+08:00', 30 * 1_440, '2026-04-30T16:00:00.000Z'],
+    ['2027-03-31T00:00:00-05:00', 31 * 1_440, '2027-03-31T05:00:00.000Z'],
+    ['2027-01-01T08:30:00.250Z', 31 * 1_440, '2027-01-01T08:30:00.250Z'],
+  ]) {
+    const data = sample()
+    data.billingCycleReset = cycleReset
+    data.bonusCredits = []
+    assert.deepEqual(usageReport(data, NOW).windows, [
+      { label: 'Monthly 1000', window_minutes: expectedMinutes, used_percent: 25, resets_at: expectedIso },
+    ], cycleReset)
+  }
 })
 
 test('usageReport formats fractional merged allowance totals cleanly and guards extreme credit values', () => {
