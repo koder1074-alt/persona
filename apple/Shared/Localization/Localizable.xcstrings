@@ -159769,6 +159769,28 @@
       },
       "extractionState": "manual"
     },
+    "Not updated. This list is from %@. [Tasks Kernel]" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Not updated. This list is from %@."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更新できませんでした。この一覧は%@時点のものです。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没更新成。这份列表是 %@ 的。"
+          }
+        }
+      }
+    },
     "Not used here: %@. The launcher or model's own settings apply. [Agent Preset Compatibility]": {
       "extractionState": "manual",
       "localizations": {

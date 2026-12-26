@@ -753,7 +753,8 @@ private struct InboxLinkedWorkDetailSheet: View {
                     PersonalTodoDetailView(
                         itemID: PersonalTodoID(id),
                         store: personalStore,
-                        session: session
+                        session: session,
+                        mayWrite: { true } // confirmed just above
                     )
                     .sheetDone { dismiss() }
                 } else {

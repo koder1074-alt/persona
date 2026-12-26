@@ -383,7 +383,7 @@ struct DirectionOKRViewTests {
         await mock.enqueue(json: #"{"default":"assistant","managers":[{"id":"assistant","online":true,"tasks_contracts_v1":true,"module_features":["modules","module.task-workspace"]}]}"#)
         await mock.enqueue(json: #"{"tasks":[],"counts":{"open":0,"closed":0,"needs_you":0}}"#)
 
-        let session = TasksKernelSession()
+        let session = TasksKernelSession(kept: .forTests())
         session.configure(.init(makeTransport: { _ in mock.makeTransport() }, toast: { _ in }))
 
         let scopeA = TasksKernelScopeKey(
