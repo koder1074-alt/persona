@@ -48,8 +48,17 @@ describe("paths", () => {
     expect(below("C:\\", "c:/")).toEqual([]);
     expect(below("C:\\Users\\me\\repo", "C:\\Users\\me\\repo2\\App")).toBeNull();
     expect(below("C:\\Users\\me\\repo", "D:\\Users\\me\\repo\\App")).toBeNull();
+    expect(below("C:\\Code\\App", "c:\\code\\app\\Src\\Main.ts")).toEqual(["Src", "Main.ts"]);
+    expect(below("C:\\Code\\App", "c:/code/app/")).toEqual([]);
     expect(below("\\\\server\\share\\repo", "\\\\SERVER\\SHARE\\repo\\src\\a.ts")).toEqual(["src", "a.ts"]);
+    expect(below("\\\\server\\share\\Code\\App", "\\\\SERVER\\SHARE\\code\\app\\Src\\a.ts")).toEqual(["Src", "a.ts"]);
+    expect(below("//server/share/repo", "\\\\SERVER\\SHARE\\Repo\\src\\a.ts")).toEqual(["src", "a.ts"]);
+    expect(below("\\\\server\\share\\repo", "//server/share/repo/src/a.ts")).toEqual(["src", "a.ts"]);
+    expect(below("//server/share", "//SERVER/SHARE/")).toEqual([]);
+    expect(below("//server/share", "//server/share2/a.ts")).toBeNull();
     expect(below("\\\\server\\share", "\\\\server\\share2\\a.ts")).toBeNull();
+    expect(below("///var/repo", "///VAR/repo/a.ts")).toBeNull();
+    expect(below("/u/Code/App", "/u/code/app/a.ts")).toBeNull();
   });
 
   it("resolves what a Markdown file refers to against its folder", () => {

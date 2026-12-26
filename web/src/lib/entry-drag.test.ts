@@ -66,7 +66,10 @@ describe("entryPath", () => {
     expect(entryPath(dir("C:\\Users\\me\\proj\\"), "C:\\Users\\me\\proj")).toBe("./");
     expect(entryPath(dir("C:\\Users\\me\\other\\"), "C:\\Users\\me\\proj")).toBe("C:\\Users\\me\\other\\");
     expect(entryPath(dir("C:\\"), "C:\\Users\\me\\proj")).toBe("C:\\");
+    expect(entryPath(file("c:\\code\\app\\src\\a.ts"), "C:\\Code\\App")).toBe("src/a.ts");
     expect(entryPath(file("\\\\server\\share\\proj\\a.ts"), "\\\\SERVER\\SHARE\\proj")).toBe("a.ts");
+    expect(entryPath(file("\\\\SERVER\\SHARE\\Repo\\src\\a.ts"), "//server/share/repo")).toBe("src/a.ts");
+    expect(entryPath(dir("//server/share/other/"), "\\\\server\\share\\repo")).toBe("//server/share/other/");
   });
 });
 

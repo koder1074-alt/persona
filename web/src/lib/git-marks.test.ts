@@ -79,7 +79,9 @@ describe("git-marks", () => {
     expect(markFor(winRepo, "C:\\Users\\me\\repo\\Sources\\App\\main.swift", false)).toBe("M");
     expect(markFor(winRepo, "C:\\Users\\me\\repo\\Sources", true)).toBe("A");
     expect(markFor({ ...winRepo, root: "c:/Users/me/repo/" }, "C:\\Users\\me\\repo\\build", true)).toBe("U");
+    expect(markFor({ ...winRepo, root: "C:\\Code\\App" }, "c:\\code\\app\\Sources\\App\\main.swift", false)).toBe("M");
     expect(markFor({ ...winRepo, root: "\\\\server\\share\\repo" }, "\\\\SERVER\\SHARE\\repo\\Sources\\App\\main.swift", false)).toBe("M");
+    expect(markFor({ ...winRepo, root: "//server/share/repo" }, "\\\\SERVER\\SHARE\\Repo\\Sources\\App\\main.swift", false)).toBe("M");
     expect(markFor({ ...winRepo, root: "C:\\" }, "C:\\Sources\\App\\main.swift", false)).toBe("M");
   });
 

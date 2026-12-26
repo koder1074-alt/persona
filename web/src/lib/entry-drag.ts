@@ -55,7 +55,7 @@ export function droppedEntry(data: Pick<DataTransfer, "getData"> | null | undefi
  * absolute path. A folder ends in a slash.
  */
 export function entryPath(entry: DraggedEntry, cwd: string): string {
-  const win = /^[A-Za-z]:[\\/]|^\\\\/.test(entry.path);
+  const win = /^[A-Za-z]:[\\/]|^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]/.test(entry.path);
   const sep = win && entry.path.includes("\\") ? "\\" : "/";
   const abs = win
     ? entry.path.replace(/[\\/]+$/, "").replace(/^([A-Za-z]:)$/, `$1${sep}`)

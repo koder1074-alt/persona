@@ -1,29 +1,36 @@
 // Lines and kinds of files as the file panels read them, which load after the first screen.
 import { PATH_LINE_END } from "./path-refs";
 
-const WINDOWS_PATH = /^[A-Za-z]:[\\/]|^\\\\/;
+const DRIVE_PATH = /^[A-Za-z]:[\\/]/;
 
-function normWindows(s: string): { raw: string; key: string } {
-  const unc = s.startsWith("\\\\");
-  const body = (unc ? s.slice(2) : s).replace(/[\\/]+/g, "/").replace(/\/+$/, "");
-  const raw = unc ? "//" + body : body;
-  // Drive letters and UNC host/share prefixes are ASCII-case-insensitive on Windows.
-  const key = unc
-    ? raw.replace(/^\/\/[^/]+(?:\/[^/]+)?/, (m) => m.replace(/[A-Z]/g, (c) => c.toLowerCase()))
-    : raw.slice(0, 2).toLowerCase() + raw.slice(2);
-  return { raw, key };
+function parseDrive(s: string): string[] | null {
+  if (!DRIVE_PATH.test(s)) return null;
+  return [s.slice(0, 2), ...s.slice(2).split(/[\\/]+/).filter(Boolean)];
+}
+
+function parseUnc(s: string): string[] | null {
+  if (!(s.startsWith("\\\\") || s.startsWith("//"))) return null;
+  const raw = s.slice(2).replaceAll("\\", "/").split("/");
+  if (raw.length < 2 || !raw[0] || !raw[1] || raw[0] === "." || raw[0] === ".." || raw[1] === "." || raw[1] === "..") {
+    return null;
+  }
+  return [raw[0], raw[1], ...raw.slice(2).filter(Boolean)];
+}
+
+function belowWindows(rootParts: string[], pathParts: string[] | null): string[] | null {
+  if (!pathParts || pathParts.length < rootParts.length) return null;
+  for (let i = 0; i < rootParts.length; i++) {
+    if (pathParts[i].toLowerCase() !== rootParts[i].toLowerCase()) return null;
+  }
+  return pathParts.slice(rootParts.length);
 }
 
 /** The folders of `path` below `root` (["a", "b"] for root/a/b), [] for root itself, null when it is not inside. */
 export function below(root: string, path: string): string[] | null {
-  if (WINDOWS_PATH.test(root)) {
-    if (!WINDOWS_PATH.test(path) || root.startsWith("\\\\") !== path.startsWith("\\\\")) return null;
-    const r = normWindows(root);
-    const p = normWindows(path);
-    if (p.key === r.key) return [];
-    if (!p.key.startsWith(r.key + "/")) return null;
-    return p.raw.slice(r.raw.length + 1).split("/").filter(Boolean);
-  }
+  const driveRoot = parseDrive(root);
+  if (driveRoot) return belowWindows(driveRoot, parseDrive(path));
+  const uncRoot = parseUnc(root);
+  if (uncRoot) return belowWindows(uncRoot, parseUnc(path));
   const r = root.replace(/\/+$/, ""),
     p = path.replace(/\/+$/, "");
   if (p === r) return [];
