@@ -485,6 +485,9 @@ func Needle(text string) string {
 // Seen reports whether a line past offset is a queue-operation, or a line with a
 // peer origin, whose text has needle in it.
 func Seen(path string, offset int64, needle string) bool {
+	if needle == "" {
+		return false
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return false
@@ -577,7 +580,7 @@ func line(br *bufio.Reader) ([]byte, error) {
 // lineSeen reports whether l is a queue-operation, or a peer-origin line, whose
 // text has needle in it.
 func lineSeen(l []byte, needle string) bool {
-	if !bytes.Contains(l, []byte(`"queue-operation"`)) && !bytes.Contains(l, []byte(`"peer"`)) {
+	if needle == "" || (!bytes.Contains(l, []byte(`"queue-operation"`)) && !bytes.Contains(l, []byte(`"peer"`))) {
 		return false
 	}
 	var e struct {
