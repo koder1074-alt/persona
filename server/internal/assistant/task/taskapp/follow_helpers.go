@@ -366,8 +366,14 @@ func (st *SettleTimers[K]) run(ctx, settleCtx context.Context, key K, seq uint64
 
 // Cancel stops and removes any pending timer for key.
 func (st *SettleTimers[K]) Cancel(key K) {
+	st.CancelBefore(key, time.Time{})
+}
+
+// CancelBefore cancels only a turn that ended before cutoff. A zero cutoff cancels any turn.
+// Check the current entry under the lock: a stop can arm a new timer after a deferred start's lookup.
+func (st *SettleTimers[K]) CancelBefore(key K, cutoff time.Time) {
 	st.mu.Lock()
-	if cur := st.timers[key]; cur != nil {
+	if cur := st.timers[key]; cur != nil && (cutoff.IsZero() || cur.endedAt.Before(cutoff)) {
 		delete(st.timers, key)
 		if cur.timer.Stop() {
 			st.wg.Done()
