@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,11 +40,12 @@ const (
 )
 
 type secretUnlockWaitKey struct {
-	convMachine string
-	session     string
-	machine     string
-	site        string
-	provider    string
+	convMachine   string
+	session       string
+	machine       string
+	unlockMachine string
+	site          string
+	provider      string
 }
 
 type secretUnlockTurnKey struct {
@@ -291,19 +293,70 @@ func (h *Manager) resolveUnlockWaitTurn(ctx context.Context, callerMachine strin
 	return fmt.Sprintf("%s:%s:%s%s", physMachine, physSession, epochPrefix, anchor)
 }
 
-// isRecoverableLockError reports whether err indicates a password manager that is locked,
-// unauthorized, or not signed in, and can recover once the owner unlocks it on that computer.
-// Permanent errors (not_found, app_missing, offline, refused, rate_limited, etc.) return false.
+// isRecoverableLockError reports whether err indicates a password manager that is locally locked
+// or awaiting desktop authorization and can recover once the owner unlocks it on that computer.
+// Unrecoverable auth/config errors (not_signed_in, which also covers unconfigured service accounts,
+// revoked or expired tokens, and missing CLI setup) and permanent errors (not_found, app_missing,
+// offline, refused, rate_limited, etc.) return false.
 func isRecoverableLockError(err error) (string, bool) {
 	var se *SecretError
 	if !errors.As(err, &se) {
 		return "", false
 	}
 	switch se.Code {
-	case "locked", opAuthorizeStoreCode, "not_signed_in":
+	case "locked", opAuthorizeStoreCode:
 		return se.Code, true
 	}
 	return "", false
+}
+
+// secretProviderUnlockMachine resolves the single online computer where prov executes its local
+// unlockable password manager. It returns (nil, false) when the provider is not configured on a
+// computer (for example service-account or cloud mode on a remote hub), is configured for multiple
+// computers (ambiguous execution route), or its target computer is unknown, offline, or ineligible.
+func (h *Manager) secretProviderUnlockMachine(ctx context.Context, prov extension.SecretProvider, browserM *Machine) (*Machine, bool) {
+	if h.extensions == nil || h.extensions.reg == nil {
+		return nil, false
+	}
+	p := h.extensions.reg.SnapshotExact(prov.Extension)
+	if p == nil || !p.Record.Enabled || p.Problem != "" || p.Manifest == nil {
+		return nil, false
+	}
+	if p.Manifest.NodeProgram() != nil {
+		var ids []string
+		for _, raw := range h.extensions.nodeMachines(p) {
+			if id := strings.TrimSpace(raw); id != "" && !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) != 1 {
+			return nil, false
+		}
+		target := h.machineByID(ids[0])
+		if target == nil || !target.isOnline() || !h.extensions.nodeRunsOn(ctx, p, target) {
+			return nil, false
+		}
+		return target, true
+	}
+	// Hub-only provider (no node program): it runs on the Hub's own local computer, never on an
+	// unrelated remote computer. Only wait when the Hub has an unambiguous online local machine.
+	if browserM != nil && browserM.config().Kind == "local" && browserM.isOnline() {
+		return browserM, true
+	}
+	var local *Machine
+	for _, cand := range h.machinesNow() {
+		if cand.config().Kind != "local" {
+			continue
+		}
+		if local != nil {
+			return nil, false
+		}
+		local = cand
+	}
+	if local == nil || !local.isOnline() {
+		return nil, false
+	}
+	return local, true
 }
 
 // classifyUnlockResolution enforces that only a fresh, non-expired, owner-in-person allow counts.
@@ -364,32 +417,37 @@ func unlockCardDurationText(d time.Duration, l i18n.Lang) string {
 	return i18n.T(l, "hub-browser.unlock_timeout_seconds", i18n.Args{"count": secs})
 }
 
-// buildUnlockCard builds an owner-only card naming only the provider, site host, computer,
-// required action and time limit. It never includes item names, accounts, references, scripts or values.
-func buildUnlockCard(by asker, m *Machine, prov extension.SecretProvider, siteHost string, now time.Time, ttl time.Duration, l i18n.Lang) proto.Interaction {
+// buildUnlockCard builds an owner-only card naming only the provider, site host, browser computer,
+// unlock computer, required action and time limit. It never includes item names, accounts, references, scripts or values.
+func buildUnlockCard(by asker, browserM, unlockM *Machine, prov extension.SecretProvider, siteHost string, now time.Time, ttl time.Duration, l i18n.Lang) proto.Interaction {
 	timeoutSec := max(1, int((ttl+time.Second-1)/time.Second))
 	input, _ := json.Marshal(struct {
-		Action         string `json:"action"`
-		Machine        string `json:"machine"`
-		MachineName    string `json:"machine_name"`
-		Provider       string `json:"provider"`
-		ProviderName   string `json:"provider_name"`
-		Site           string `json:"site"`
-		TimeoutSeconds int    `json:"timeout_seconds"`
+		Action             string `json:"action"`
+		Machine            string `json:"machine"`
+		MachineName        string `json:"machine_name"`
+		BrowserMachine     string `json:"browser_machine,omitempty"`
+		BrowserMachineName string `json:"browser_machine_name,omitempty"`
+		Provider           string `json:"provider"`
+		ProviderName       string `json:"provider_name"`
+		Site               string `json:"site"`
+		TimeoutSeconds     int    `json:"timeout_seconds"`
 	}{
-		Action:         "unlock_secret_provider",
-		Machine:        m.cfg.ID,
-		MachineName:    m.name(),
-		Provider:       prov.Extension,
-		ProviderName:   prov.Name,
-		Site:           siteHost,
-		TimeoutSeconds: timeoutSec,
+		Action:             "unlock_secret_provider",
+		Machine:            unlockM.cfg.ID,
+		MachineName:        unlockM.name(),
+		BrowserMachine:     browserM.cfg.ID,
+		BrowserMachineName: browserM.name(),
+		Provider:           prov.Extension,
+		ProviderName:       prov.Name,
+		Site:               siteHost,
+		TimeoutSeconds:     timeoutSec,
 	})
 	args := i18n.Args{
-		"provider": prov.Name,
-		"site":     siteHost,
-		"machine":  m.name(),
-		"timeout":  unlockCardDurationText(ttl, l),
+		"provider":        prov.Name,
+		"site":            siteHost,
+		"browser_machine": browserM.name(),
+		"machine":         unlockM.name(),
+		"timeout":         unlockCardDurationText(ttl, l),
 	}
 	return proto.Interaction{
 		ID:             "ix_" + randomHex(6),
@@ -429,39 +487,40 @@ func unlockOutcomeMessage(outcome string, provName, siteHost, machineName string
 }
 
 // waitForBrowserSecretUnlock suspends browser_run behind one owner-only card per
-// (conversation, site, computer, provider) and grants continuation to at most one caller.
-func (h *Manager) waitForBrowserSecretUnlock(ctx context.Context, callerMachine string, by asker, sessionID string, m *Machine, prov extension.SecretProvider, site, pageKey string) (bool, string) {
+// (conversation, site, browser computer, unlock computer, provider) and grants continuation to at most one caller.
+func (h *Manager) waitForBrowserSecretUnlock(ctx context.Context, callerMachine string, by asker, sessionID string, browserM, unlockM *Machine, prov extension.SecretProvider, site, pageKey string) (bool, string) {
 	now := h.unlockNow()
 	ttl := h.unlockWaitTimeout()
 	siteHost := strings.TrimPrefix(site, "https://")
 	convKey := cmp.Or(by.session, sessionID)
 	key := secretUnlockWaitKey{
-		convMachine: by.machine,
-		session:     convKey,
-		machine:     m.cfg.ID,
-		site:        site,
-		provider:    prov.Extension,
+		convMachine:   by.machine,
+		session:       convKey,
+		machine:       browserM.cfg.ID,
+		unlockMachine: unlockM.cfg.ID,
+		site:          site,
+		provider:      prov.Extension,
 	}
 	turn := h.resolveUnlockWaitTurn(ctx, callerMachine, by, sessionID)
-	ix := buildUnlockCard(by, m, prov, siteHost, now, ttl, h.userLang())
+	ix := buildUnlockCard(by, browserM, unlockM, prov, siteHost, now, ttl, h.userLang())
 	entry, leader, blocked := h.secretUnlockWaits.begin(key, turn, ix.ID, pageKey, now, ttl)
 	if blocked != waitOutcomePending {
-		return false, unlockOutcomeMessage(blocked, prov.Name, siteHost, m.name(), ttl)
+		return false, unlockOutcomeMessage(blocked, prov.Name, siteHost, unlockM.name(), ttl)
 	}
 	if !leader {
 		select {
 		case <-entry.done:
 		case <-ctx.Done():
-			return false, unlockOutcomeMessage(waitOutcomeCancelled, prov.Name, siteHost, m.name(), ttl)
+			return false, unlockOutcomeMessage(waitOutcomeCancelled, prov.Name, siteHost, unlockM.name(), ttl)
 		}
 		outcome := entry.resolvedOutcome()
 		if outcome == waitOutcomeApproved {
 			if entry.claimResume() {
 				return true, ""
 			}
-			return false, unlockOutcomeMessage(waitOutcomeAlreadyResumed, prov.Name, siteHost, m.name(), ttl)
+			return false, unlockOutcomeMessage(waitOutcomeAlreadyResumed, prov.Name, siteHost, unlockM.name(), ttl)
 		}
-		return false, unlockOutcomeMessage(outcome, prov.Name, siteHost, m.name(), ttl)
+		return false, unlockOutcomeMessage(outcome, prov.Name, siteHost, unlockM.name(), ttl)
 	}
 	defer h.secretUnlockWaits.abortIfPending(key, turn, entry, waitOutcomeCancelled)
 	askCtx, askCancel := context.WithDeadline(ctx, ix.ExpiresAt)
@@ -469,14 +528,14 @@ func (h *Manager) waitForBrowserSecretUnlock(ctx context.Context, callerMachine 
 	r, askErr := h.opts.Ask(askCtx, ix)
 	endNow := h.unlockNow()
 	outcome := classifyUnlockResolution(ix, r, askErr, ctx.Err(), askCtx.Err(), endNow)
-	h.logf("[%s] browser_run unlock wait for %s (%s): %s in %v",
-		m.cfg.ID, convID(convKey), prov.Extension, outcome, endNow.Sub(now).Round(time.Millisecond))
+	h.logf("[%s] browser_run unlock wait for %s (%s on %s): %s in %v",
+		browserM.cfg.ID, convID(convKey), prov.Extension, unlockM.cfg.ID, outcome, endNow.Sub(now).Round(time.Millisecond))
 	if outcome == waitOutcomeApproved {
 		if h.secretUnlockWaits.finishApprovedAndClaim(key, turn, entry) {
 			return true, ""
 		}
-		return false, unlockOutcomeMessage(waitOutcomeAlreadyResumed, prov.Name, siteHost, m.name(), ttl)
+		return false, unlockOutcomeMessage(waitOutcomeAlreadyResumed, prov.Name, siteHost, unlockM.name(), ttl)
 	}
 	h.secretUnlockWaits.finish(key, turn, entry, outcome)
-	return false, unlockOutcomeMessage(outcome, prov.Name, siteHost, m.name(), ttl)
+	return false, unlockOutcomeMessage(outcome, prov.Name, siteHost, unlockM.name(), ttl)
 }

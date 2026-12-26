@@ -40,7 +40,7 @@ func TestProviderErrorClassifiesSecretCodes(t *testing.T) {
 	}{
 		{"locked", "locked", true, false},
 		{"authorization_required", "authorization_required", true, false},
-		{"not_signed_in", "not_signed_in", true, false},
+		{"not_signed_in", "not_signed_in", false, false},
 		{"app_missing", "app_missing", false, false},
 		{"op_missing", "app_missing", false, false},
 		{"offline", "offline", false, false},
@@ -80,10 +80,26 @@ func TestProviderErrorClassifiesSecretCodes(t *testing.T) {
 	}
 }
 
+func setMachineConfigForTest(m *Machine, name, kind string) {
+	cfg := m.config()
+	if name != "" {
+		cfg.Name = name
+	}
+	cfg.Kind = kind
+	m.listed.Store(&cfg)
+}
+
+func newLocalUnlockFillHarness(t *testing.T) *fillHarness {
+	t.Helper()
+	f := newFillHarness(t)
+	setMachineConfigForTest(f.h.machineByID("mac"), "mac", "local")
+	return f
+}
+
 func TestBrowserRunWaitsWhenProviderLockedAndResumes(t *testing.T) {
-	for _, lockCode := range []string{"locked", "authorization_required", "not_signed_in"} {
+	for _, lockCode := range []string{"locked", "authorization_required"} {
 		t.Run(lockCode, func(t *testing.T) {
-			f := newFillHarness(t)
+			f := newLocalUnlockFillHarness(t)
 			f.h.opts.Lang = func() i18n.Lang { return i18n.En }
 			lockFile := f.providers + ".locked"
 			if err := os.WriteFile(lockFile, []byte(lockCode), 0o600); err != nil {
@@ -151,6 +167,7 @@ func TestBrowserRunPermanentProviderErrorsFailImmediatelyWithoutCard(t *testing.
 		code string
 		want string
 	}{
+		{"not_signed_in", "not signed in"},
 		{"not_found", "has nothing at this reference"},
 		{"app_missing", "not installed"},
 		{"op_missing", "not installed"},
@@ -160,7 +177,7 @@ func TestBrowserRunPermanentProviderErrorsFailImmediatelyWithoutCard(t *testing.
 		{"boom", "could not supply"},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
-			f := newFillHarness(t)
+			f := newLocalUnlockFillHarness(t)
 			f.h.opts.Lang = func() i18n.Lang { return i18n.En }
 			lockFile := f.providers + ".locked"
 			if err := os.WriteFile(lockFile, []byte(tc.code), 0o600); err != nil {
@@ -185,6 +202,33 @@ func TestBrowserRunPermanentProviderErrorsFailImmediatelyWithoutCard(t *testing.
 			}
 		})
 	}
+
+	t.Run("not_signed_in_during_resolve_fails_immediately", func(t *testing.T) {
+		f := newLocalUnlockFillHarness(t)
+		f.h.opts.Lang = func() i18n.Lang { return i18n.En }
+		lockFile := f.providers + ".locked"
+		f.approve = func(proto.SecretHandoffInput) (string, string) {
+			_ = os.WriteFile(lockFile, []byte("not_signed_in"), 0o600)
+			return "device:phone-1", ""
+		}
+		askCount := 0
+		f.h.opts.Ask = func(context.Context, proto.Interaction) (proto.Resolution, error) {
+			askCount++
+			return proto.Resolution{}, errors.New("unexpected unlock card for revoked/unconfigured credentials")
+		}
+
+		out := f.run(fillTestScript)
+		if !out.IsError || !strings.Contains(out.Content[0].Text, "not signed in") {
+			t.Fatalf("resolve not_signed_in = %+v, want not signed in error", out)
+		}
+		if askCount != 0 || len(f.cards) != 1 || f.staged != nil || len(f.calls) != 0 {
+			t.Fatalf("resolve not_signed_in suspended or filled: asks=%d handoff=%d calls=%d",
+				askCount, len(f.cards), len(f.calls))
+		}
+		if got := f.h.secretUnlockWaits.pendingCount(); got != 0 {
+			t.Fatalf("pending waits = %d, want 0", got)
+		}
+	})
 }
 
 func TestBrowserRunUnlockCardOutcomesProduceDistinctNonRetryingErrors(t *testing.T) {
@@ -211,7 +255,7 @@ func TestBrowserRunUnlockCardOutcomesProduceDistinctNonRetryingErrors(t *testing
 		{"remembered_rule_rejected", proto.Resolution{Allow: &yes, Remembered: true}, nil, 0, "only the owner in person"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFillHarness(t)
+			f := newLocalUnlockFillHarness(t)
 			f.h.opts.Lang = func() i18n.Lang { return i18n.En }
 			now := baseTime
 			f.h.secretUnlockNow = func() time.Time { return now }
@@ -243,7 +287,7 @@ func TestBrowserRunUnlockCardOutcomesProduceDistinctNonRetryingErrors(t *testing
 	}
 
 	t.Run("task_context_cancelled", func(t *testing.T) {
-		f := newFillHarness(t)
+		f := newLocalUnlockFillHarness(t)
 		f.h.opts.Lang = func() i18n.Lang { return i18n.En }
 		if err := os.WriteFile(f.providers+".locked", []byte("locked"), 0o600); err != nil {
 			t.Fatal(err)
@@ -287,7 +331,7 @@ func TestBrowserRunUnlockPostConfirmValidationBlocksUnsafeResume(t *testing.T) {
 		{
 			name:     "still_locked",
 			mutate:   func(*testing.T, *fillHarness, string) {},
-			wantErr:  "still locked or not signed in",
+			wantErr:  "still locked",
 			wantAsks: 1,
 		},
 		{
@@ -399,7 +443,7 @@ func TestBrowserRunUnlockPostConfirmValidationBlocksUnsafeResume(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newFillHarness(t)
+			f := newLocalUnlockFillHarness(t)
 			f.h.opts.Lang = func() i18n.Lang { return i18n.En }
 			lockFile := f.providers + ".locked"
 			if err := os.WriteFile(lockFile, []byte("locked"), 0o600); err != nil {
@@ -432,7 +476,7 @@ func TestBrowserRunUnlockPostConfirmValidationBlocksUnsafeResume(t *testing.T) {
 	}
 
 	t.Run("conversation_changed", func(t *testing.T) {
-		f := newFillHarness(t)
+		f := newLocalUnlockFillHarness(t)
 		f.h.opts.Lang = func() i18n.Lang { return i18n.En }
 		lockFile := f.providers + ".locked"
 		if err := os.WriteFile(lockFile, []byte("locked"), 0o600); err != nil {
@@ -458,7 +502,7 @@ func TestBrowserRunUnlockPostConfirmValidationBlocksUnsafeResume(t *testing.T) {
 }
 
 func TestBrowserRunConcurrentLockedCallsShareOneCardAndResumeAtMostOnce(t *testing.T) {
-	f := newFillHarness(t)
+	f := newLocalUnlockFillHarness(t)
 	f.h.opts.Lang = func() i18n.Lang { return i18n.En }
 	lockFile := f.providers + ".locked"
 	if err := os.WriteFile(lockFile, []byte("locked"), 0o600); err != nil {
@@ -551,6 +595,7 @@ func TestBrowserRunMultiRoundAndTurnBoundaryCleanup(t *testing.T) {
 		items:   map[string][]proto.Item{},
 	}
 	f := newFillHarnessWithDevices(t, devs)
+	setMachineConfigForTest(f.h.machineByID("mac"), "mac", "local")
 	f.h.opts.Lang = func() i18n.Lang { return i18n.En }
 	f.h.opts.AssistantMachine = func() string { return "hub-multi" }
 	lockFile := f.providers + ".locked"
@@ -624,7 +669,7 @@ func TestBrowserRunMultiRoundAndTurnBoundaryCleanup(t *testing.T) {
 }
 
 func TestBrowserRunUnlockDuringResolveRestartsWithFreshHandoffCard(t *testing.T) {
-	f := newFillHarness(t)
+	f := newLocalUnlockFillHarness(t)
 	f.h.opts.Lang = func() i18n.Lang { return i18n.En }
 	lockFile := f.providers + ".locked"
 
@@ -704,7 +749,7 @@ func namedSecretProviderPackage(t *testing.T, id, contribID, name, scheme, out s
 }
 
 func TestBrowserRunMultiProviderUnlocksEachProviderOnce(t *testing.T) {
-	f := newFillHarness(t)
+	f := newLocalUnlockFillHarness(t)
 	f.h.opts.Lang = func() i18n.Lang { return i18n.En }
 
 	// Install a second secret provider ("second-vault", scheme "sv2").
@@ -812,6 +857,7 @@ func TestBrowserRunTurnSuppressionUsesLiveSessionItems(t *testing.T) {
 		},
 	}
 	f := newFillHarnessWithDevices(t, devs)
+	setMachineConfigForTest(f.h.machineByID("mac"), "mac", "local")
 	f.h.opts.Lang = func() i18n.Lang { return i18n.En }
 	f.h.opts.AssistantMachine = func() string { return "hub-box" }
 
@@ -919,6 +965,270 @@ func TestBrowserRunTurnSuppressionUsesLiveSessionItems(t *testing.T) {
 	}
 }
 
+func nodeSecretProviderPackage(t *testing.T, id, contribID, name, scheme, out string) string {
+	t.Helper()
+	dir := t.TempDir()
+	self, _ := os.Executable()
+	_ = os.MkdirAll(filepath.Join(dir, "bin"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "bin", "vault"), []byte("#!/bin/sh\nPERSONA_TEST_PLUGIN=secrets exec "+self+" \"$@\"\n"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "bin", "node-vault"), []byte("#!/bin/sh\n"), 0o755)
+	manifest := fmt.Sprintf(`{"manifest_version": 1, "id": %q, "name": %q, "version": "1.0.0",
+		"engines": {"plugin_protocol": 1},
+		"runtime": {"command": {%q: "bin/vault"}, "env": {"SECRETS_OUT": %q, "SECRETS_ID": %q}},
+		"node": {"command": {"darwin-arm64": "bin/node-vault", "linux-amd64": "bin/node-vault"}, "machines": "machines"},
+		"contributes": {"secret_providers": [{"id": %q, "name": %q, "schemes": [%q]}]},
+		"configuration": {"type": "object", "properties": {"machines": {"type": "array", "title": "Computers",
+			"items": {"type": "string", "format": "machine", "x-os": ["darwin", "linux"]}}}}}`,
+		id, name, runtime.GOOS+"-"+runtime.GOARCH, out, id, contribID, name, scheme)
+	_ = os.WriteFile(filepath.Join(dir, extension.ManifestFile), []byte(manifest), 0o644)
+	return dir
+}
+
+func TestBrowserRunUnlockTargetsConfiguredProviderMachine(t *testing.T) {
+	setupCrossMachine := func(t *testing.T, machinesJSON string) (f *fillHarness, macA, macB *Machine, lockFile string) {
+		t.Helper()
+		f = newFillHarness(t)
+		f.h.opts.Lang = func() i18n.Lang { return i18n.En }
+		macA = f.h.machineByID("mac")
+		setMachineConfigForTest(macA, "Mac A", "link")
+		macA.mu.Lock()
+		macA.info.OS, macA.info.Arch = "darwin", "arm64"
+		macA.mu.Unlock()
+
+		macB, _ = extensionNodeMachine(t, f.h, "mac-b", "darwin", "arm64", false)
+		setMachineConfigForTest(macB, "Mac B", "link")
+
+		outPath := filepath.Join(t.TempDir(), "node-vault-calls.jsonl")
+		mux := f.h.routes()
+		pc, pv := call(t, mux, "POST", "/api/v1/plugins/-/preview", f.h.cfg.Token,
+			`{"source": "dir:`+nodeSecretProviderPackage(t, "node-vault", "vault-node", "Node Vault", "nvp", outPath)+`"}`)
+		if pc != 200 {
+			t.Fatalf("preview node provider: %d %v", pc, pv)
+		}
+		if c, body := call(t, mux, "POST", "/api/v1/plugins/-/install", f.h.cfg.Token,
+			fmt.Sprintf(`{"preview_id": %q, "permissions_digest": %q}`, pv["preview_id"], pv["permissions_digest"])); c != 200 {
+			t.Fatalf("install node provider: %d %v", c, body)
+		}
+		if err := f.h.extensions.reg.SetConfig(context.Background(), "node-vault", json.RawMessage(`{"machines":`+machinesJSON+`}`), "test"); err != nil {
+			t.Fatalf("set node-vault config: %v", err)
+		}
+		waitLong(t, "node provider found", func() bool {
+			p, ok := f.h.SecretProviderOf("nvp://Example/Site Login/password")
+			return ok && p.Extension == "node-vault"
+		})
+		return f, macA, macB, outPath + ".locked"
+	}
+
+	const nodeVaultScript = `await page.fill("@3", {secret: "nvp://Example/Site Login/username"});
+await page.fill("@4", {secret: "nvp://Example/Site Login/password"});`
+
+	t.Run("cross_machine_card_names_provider_computer_and_resumes", func(t *testing.T) {
+		f, _, _, lockFile := setupCrossMachine(t, `["mac-b"]`)
+		if err := os.WriteFile(lockFile, []byte("locked"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var cards []proto.Interaction
+		yes := true
+		f.h.opts.Ask = func(_ context.Context, ix proto.Interaction) (proto.Resolution, error) {
+			cards = append(cards, ix)
+			if err := os.Remove(lockFile); err != nil {
+				return proto.Resolution{}, err
+			}
+			return proto.Resolution{Allow: &yes}, nil
+		}
+
+		out := f.run(nodeVaultScript)
+		if out.IsError {
+			t.Fatalf("cross-machine unlock failed: %+v", out)
+		}
+		if len(cards) != 1 {
+			t.Fatalf("unlock cards = %d, want 1", len(cards))
+		}
+		var input struct {
+			Machine            string `json:"machine"`
+			MachineName        string `json:"machine_name"`
+			BrowserMachine     string `json:"browser_machine"`
+			BrowserMachineName string `json:"browser_machine_name"`
+			Provider           string `json:"provider"`
+		}
+		if err := json.Unmarshal(cards[0].ToolInput, &input); err != nil {
+			t.Fatalf("unmarshal card input: %v", err)
+		}
+		if input.Machine != "mac-b" || input.MachineName != "Mac B" {
+			t.Fatalf("unlock card named machine=%q (%q), want mac-b (Mac B)", input.Machine, input.MachineName)
+		}
+		if input.BrowserMachine != "mac" || input.BrowserMachineName != "Mac A" {
+			t.Fatalf("unlock card browser_machine=%q (%q), want mac (Mac A)", input.BrowserMachine, input.BrowserMachineName)
+		}
+		if !strings.Contains(cards[0].Summary, "browser on Mac A") || !strings.Contains(cards[0].Summary, "Unlock Node Vault on Mac B") {
+			t.Fatalf("unlock card summary did not separate browser and provider machines: %q", cards[0].Summary)
+		}
+		for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+			loc := buildUnlockCard(asker{machine: "hub", session: "s1"}, f.h.machineByID("mac"), f.h.machineByID("mac-b"),
+				extension.SecretProvider{Extension: "node-vault", Name: "Node Vault"}, "login.example.com",
+				time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC), 10*time.Minute, lang)
+			if !strings.Contains(loc.Summary, "Mac A") || !strings.Contains(loc.Summary, "Mac B") {
+				t.Fatalf("lang %s summary missing browser/unlock machines: %q", lang, loc.Summary)
+			}
+		}
+		if len(f.cards) != 1 || len(f.calls) != 1 || len(f.staged) != 2 {
+			t.Fatalf("fill after cross-machine unlock: handoffs=%d calls=%d staged=%d", len(f.cards), len(f.calls), len(f.staged))
+		}
+	})
+
+	t.Run("cross_machine_provider_computer_goes_offline_blocks_resume", func(t *testing.T) {
+		f, _, macB, lockFile := setupCrossMachine(t, `["mac-b"]`)
+		if err := os.WriteFile(lockFile, []byte("locked"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		yes := true
+		f.h.opts.Ask = func(context.Context, proto.Interaction) (proto.Resolution, error) {
+			_ = os.Remove(lockFile)
+			macB.mu.Lock()
+			macB.online = false
+			macB.mu.Unlock()
+			return proto.Resolution{Allow: &yes}, nil
+		}
+
+		out := f.run(nodeVaultScript)
+		if !out.IsError || !strings.Contains(out.Content[0].Text, "Mac B went offline") {
+			t.Fatalf("offline provider computer = %+v, want Mac B went offline", out)
+		}
+		if len(f.cards) != 0 || len(f.calls) != 0 {
+			t.Fatalf("resumed despite provider computer offline: handoffs=%d calls=%d", len(f.cards), len(f.calls))
+		}
+	})
+
+	t.Run("cross_machine_provider_route_changes_blocks_resume", func(t *testing.T) {
+		f, _, _, lockFile := setupCrossMachine(t, `["mac-b"]`)
+		if err := os.WriteFile(lockFile, []byte("locked"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		yes := true
+		f.h.opts.Ask = func(context.Context, proto.Interaction) (proto.Resolution, error) {
+			_ = os.Remove(lockFile)
+			if err := f.h.extensions.reg.SetConfig(context.Background(), "node-vault", json.RawMessage(`{"machines":["mac"]}`), "test"); err != nil {
+				return proto.Resolution{}, err
+			}
+			return proto.Resolution{Allow: &yes}, nil
+		}
+
+		out := f.run(nodeVaultScript)
+		if !out.IsError || !strings.Contains(out.Content[0].Text, "changed while waiting") {
+			t.Fatalf("changed provider computer = %+v, want changed while waiting", out)
+		}
+		if len(f.cards) != 0 || len(f.calls) != 0 {
+			t.Fatalf("resumed despite provider route change: handoffs=%d calls=%d", len(f.cards), len(f.calls))
+		}
+	})
+
+	t.Run("cross_machine_still_locked_names_provider_computer", func(t *testing.T) {
+		f, _, _, lockFile := setupCrossMachine(t, `["mac-b"]`)
+		if err := os.WriteFile(lockFile, []byte("locked"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		yes := true
+		asks := 0
+		f.h.opts.Ask = func(context.Context, proto.Interaction) (proto.Resolution, error) {
+			asks++
+			return proto.Resolution{Allow: &yes}, nil
+		}
+
+		out := f.run(nodeVaultScript)
+		if !out.IsError || !strings.Contains(out.Content[0].Text, "still locked on Mac B") {
+			t.Fatalf("still locked = %+v, want still locked on Mac B", out)
+		}
+		if asks != 1 || len(f.cards) != 0 || len(f.calls) != 0 {
+			t.Fatalf("asks=%d handoffs=%d calls=%d, want 1/0/0", asks, len(f.cards), len(f.calls))
+		}
+	})
+
+	t.Run("node_provider_without_configured_machine_skips_wait", func(t *testing.T) {
+		f, _, _, lockFile := setupCrossMachine(t, `[]`)
+		if err := os.WriteFile(lockFile, []byte("locked"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		asks := 0
+		f.h.opts.Ask = func(context.Context, proto.Interaction) (proto.Resolution, error) {
+			asks++
+			return proto.Resolution{}, errors.New("unexpected unlock wait without configured machine")
+		}
+
+		out := f.run(nodeVaultScript)
+		if !out.IsError || !strings.Contains(out.Content[0].Text, "locked") {
+			t.Fatalf("unconfigured node provider = %+v, want immediate locked error", out)
+		}
+		if asks != 0 || len(f.calls) != 0 {
+			t.Fatalf("asks=%d calls=%d, want 0/0", asks, len(f.calls))
+		}
+	})
+
+	t.Run("node_provider_with_multiple_machines_skips_wait", func(t *testing.T) {
+		f, _, _, lockFile := setupCrossMachine(t, `["mac","mac-b"]`)
+		if err := os.WriteFile(lockFile, []byte("locked"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		asks := 0
+		f.h.opts.Ask = func(context.Context, proto.Interaction) (proto.Resolution, error) {
+			asks++
+			return proto.Resolution{}, errors.New("unexpected unlock wait for ambiguous multi-machine route")
+		}
+
+		out := f.run(nodeVaultScript)
+		if !out.IsError || !strings.Contains(out.Content[0].Text, "locked") {
+			t.Fatalf("multi-machine node provider = %+v, want immediate locked error", out)
+		}
+		if asks != 0 || len(f.calls) != 0 {
+			t.Fatalf("asks=%d calls=%d, want 0/0", asks, len(f.calls))
+		}
+	})
+
+	t.Run("node_provider_with_offline_machine_skips_wait", func(t *testing.T) {
+		f, _, macB, lockFile := setupCrossMachine(t, `["mac-b"]`)
+		macB.mu.Lock()
+		macB.online = false
+		macB.mu.Unlock()
+		if err := os.WriteFile(lockFile, []byte("locked"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		asks := 0
+		f.h.opts.Ask = func(context.Context, proto.Interaction) (proto.Resolution, error) {
+			asks++
+			return proto.Resolution{}, errors.New("unexpected unlock wait for offline provider machine")
+		}
+
+		out := f.run(nodeVaultScript)
+		if !out.IsError || !strings.Contains(out.Content[0].Text, "locked") {
+			t.Fatalf("offline node provider = %+v, want immediate locked error", out)
+		}
+		if asks != 0 || len(f.calls) != 0 {
+			t.Fatalf("asks=%d calls=%d, want 0/0", asks, len(f.calls))
+		}
+	})
+
+	t.Run("hub_only_provider_on_remote_browser_without_local_machine_skips_wait", func(t *testing.T) {
+		f := newFillHarness(t)
+		f.h.opts.Lang = func() i18n.Lang { return i18n.En }
+		setMachineConfigForTest(f.h.machineByID("mac"), "Remote Mac", "link")
+		if err := os.WriteFile(f.providers+".locked", []byte("locked"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		asks := 0
+		f.h.opts.Ask = func(context.Context, proto.Interaction) (proto.Resolution, error) {
+			asks++
+			return proto.Resolution{}, errors.New("unexpected unlock wait for hub-only provider on remote machine")
+		}
+
+		out := f.run(fillTestScript)
+		if !out.IsError || !strings.Contains(out.Content[0].Text, "locked") {
+			t.Fatalf("hub-only remote browser = %+v, want immediate locked error", out)
+		}
+		if asks != 0 || len(f.calls) != 0 {
+			t.Fatalf("asks=%d calls=%d, want 0/0", asks, len(f.calls))
+		}
+	})
+}
+
 func TestBrowserSecretUnlockStateMachineProperties(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		var waits browserSecretUnlockWaits
@@ -935,9 +1245,10 @@ func TestBrowserSecretUnlockStateMachineProperties(t *testing.T) {
 		}
 
 		keys := []secretUnlockWaitKey{
-			{convMachine: "hub", session: "s1", machine: "mac1", site: "https://a.example.com", provider: "vault"},
-			{convMachine: "hub", session: "s2", machine: "mac1", site: "https://a.example.com", provider: "vault"},
-			{convMachine: "hub", session: "s1", machine: "mac2", site: "https://b.example.com", provider: "vault"},
+			{convMachine: "hub", session: "s1", machine: "mac1", unlockMachine: "mac1", site: "https://a.example.com", provider: "vault"},
+			{convMachine: "hub", session: "s1", machine: "mac1", unlockMachine: "mac2", site: "https://a.example.com", provider: "vault"},
+			{convMachine: "hub", session: "s2", machine: "mac1", unlockMachine: "mac1", site: "https://a.example.com", provider: "vault"},
+			{convMachine: "hub", session: "s1", machine: "mac2", unlockMachine: "mac2", site: "https://b.example.com", provider: "vault"},
 		}
 		turns := []string{"", "turn-1", "turn-2"}
 		nonApprovedOutcomes := []string{
@@ -950,7 +1261,7 @@ func TestBrowserSecretUnlockStateMachineProperties(t *testing.T) {
 
 		steps := rapid.IntRange(10, 60).Draw(rt, "steps")
 		for step := range steps {
-			op := rapid.IntRange(0, 4).Draw(rt, fmt.Sprintf("op_%d", step))
+			op := rapid.IntRange(0, 5).Draw(rt, fmt.Sprintf("op_%d", step))
 			switch op {
 			case 0: // begin
 				k := keys[rapid.IntRange(0, len(keys)-1).Draw(rt, fmt.Sprintf("k_%d", step))]
@@ -1072,6 +1383,20 @@ func TestBrowserSecretUnlockStateMachineProperties(t *testing.T) {
 				if (got == waitOutcomeApproved) != wantApproved {
 					rt.Fatalf("classifyUnlockResolution=%q, wantApproved=%v (r=%+v exp=%v ctx=%v ask=%v)",
 						got, wantApproved, r, expiredClock, ctxCancelled, askFailed)
+				}
+
+			case 5: // isRecoverableLockError only accepts local lock/authorization codes, never not_signed_in or permanent codes
+				rpcCode := rapid.SampledFrom([]string{
+					"locked", "authorization_required", "not_signed_in", "not_found",
+					"app_missing", "op_missing", "offline", "rate_limited", "refused", "failed", "unknown_code",
+				}).Draw(rt, fmt.Sprintf("code_%d", step))
+				timedOut := rapid.Bool().Draw(rt, fmt.Sprintf("timeout_%d", step))
+				se := providerError(extension.SecretProvider{Extension: "vault", Name: "Vault"}, &rpc.Error{Code: rpcCode, Message: "detail"}, timedOut)
+				_, gotRec := isRecoverableLockError(se)
+				wantRec := !timedOut && (rpcCode == "locked" || rpcCode == "authorization_required")
+				if gotRec != wantRec {
+					rt.Fatalf("isRecoverableLockError(rpc=%q timedOut=%v -> code=%q) = %v, want %v",
+						rpcCode, timedOut, se.Code, gotRec, wantRec)
 				}
 			}
 

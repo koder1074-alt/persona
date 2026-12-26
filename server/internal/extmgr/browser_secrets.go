@@ -172,28 +172,34 @@ func (h *Manager) describeFillFacts(ctx context.Context, refs []string) ([]fillF
 	return facts, "", nil
 }
 
-func (h *Manager) verifyBrowserFillAfterUnlock(ctx context.Context, m *Machine, sessionID, session string, origBy asker, provName, origSite, origPageKey string) error {
+func (h *Manager) verifyBrowserFillAfterUnlock(ctx context.Context, browserM, unlockM *Machine, prov extension.SecretProvider, sessionID, session string, origBy asker, origSite, origPageKey string) error {
 	if ctx.Err() != nil {
-		return fmt.Errorf("the task was cancelled while waiting for %s to unlock", provName)
+		return fmt.Errorf("the task was cancelled while waiting for %s to unlock", prov.Name)
 	}
-	if curBy := h.assistantAsker(sessionID, m.cfg.ID); curBy != origBy {
-		return fmt.Errorf("the conversation changed while waiting for %s to unlock", provName)
+	if curBy := h.assistantAsker(sessionID, browserM.cfg.ID); curBy != origBy {
+		return fmt.Errorf("the conversation changed while waiting for %s to unlock", prov.Name)
 	}
-	if b := h.browserOf(m); b == nil || !b.Enabled {
-		return fmt.Errorf("browser access on %s is no longer allowed", m.name())
+	if b := h.browserOf(browserM); b == nil || !b.Enabled {
+		return fmt.Errorf("browser access on %s is no longer allowed", browserM.name())
 	}
-	if !m.isOnline() {
-		return fmt.Errorf("%s went offline while waiting for %s to unlock", m.name(), provName)
+	if !browserM.isOnline() {
+		return fmt.Errorf("%s went offline while waiting for %s to unlock", browserM.name(), prov.Name)
 	}
-	if err := h.opts.SecretFillReady(ctx, m.cfg.ID); err != nil {
+	if unlockM.cfg.ID != browserM.cfg.ID && !unlockM.isOnline() {
+		return fmt.Errorf("%s went offline while waiting for %s to unlock", unlockM.name(), prov.Name)
+	}
+	if curUnlock, ok := h.secretProviderUnlockMachine(ctx, prov, browserM); !ok || curUnlock.cfg.ID != unlockM.cfg.ID {
+		return fmt.Errorf("the computer running %s changed while waiting to unlock", prov.Name)
+	}
+	if err := h.opts.SecretFillReady(ctx, browserM.cfg.ID); err != nil {
 		return err
 	}
-	newSite, newPageKey, err := h.fillProbePage(ctx, m, session)
+	newSite, newPageKey, err := h.fillProbePage(ctx, browserM, session)
 	if err != nil {
 		return err
 	}
 	if newSite != origSite || newPageKey != origPageKey {
-		return fmt.Errorf("the page on %s changed while waiting for %s to unlock", m.name(), provName)
+		return fmt.Errorf("the page on %s changed while waiting for %s to unlock", browserM.name(), prov.Name)
 	}
 	return nil
 }
@@ -220,7 +226,7 @@ func (h *Manager) callBrowserWithSecrets(ctx context.Context, callerMachine stri
 	}
 	session := in["session"].(string)
 	by := h.assistantAsker(sessionID, m.cfg.ID)
-	waitedProviders := make(map[string]bool)
+	waitedProviders := make(map[string]string)
 
 	for {
 		facts, failedRef, err := h.describeFillFacts(ctx, refs)
@@ -231,26 +237,28 @@ func (h *Manager) callBrowserWithSecrets(ctx context.Context, callerMachine stri
 				if !ok || provName == "" {
 					provName = "the password manager"
 				}
-				if ok && waitedProviders[prov.Extension] {
-					return fail("%s is still locked or not signed in on %s after confirmation. Do not retry automatically", provName, m.name())
-				}
 				if ok {
-					origSite, origPageKey, probeErr := h.fillProbePage(ctx, m, session)
-					if probeErr != nil {
-						return fail("%v", probeErr)
+					if waitedOn, alreadyWaited := waitedProviders[prov.Extension]; alreadyWaited {
+						return fail("%s is still locked on %s after confirmation. Do not retry automatically", provName, waitedOn)
 					}
-					if !strings.HasPrefix(origSite, "https://") {
-						return fail("the page is on %s: Persona fills secrets only over https", origSite)
+					if unlockM, canWait := h.secretProviderUnlockMachine(ctx, prov, m); canWait {
+						origSite, origPageKey, probeErr := h.fillProbePage(ctx, m, session)
+						if probeErr != nil {
+							return fail("%v", probeErr)
+						}
+						if !strings.HasPrefix(origSite, "https://") {
+							return fail("the page is on %s: Persona fills secrets only over https", origSite)
+						}
+						resumed, msg := h.waitForBrowserSecretUnlock(ctx, callerMachine, by, sessionID, m, unlockM, prov, origSite, origPageKey)
+						if !resumed {
+							return fail("%s", msg)
+						}
+						if err := h.verifyBrowserFillAfterUnlock(ctx, m, unlockM, prov, sessionID, session, by, origSite, origPageKey); err != nil {
+							return fail("%v", err)
+						}
+						waitedProviders[prov.Extension] = unlockM.name()
+						continue
 					}
-					resumed, msg := h.waitForBrowserSecretUnlock(ctx, callerMachine, by, sessionID, m, prov, origSite, origPageKey)
-					if !resumed {
-						return fail("%s", msg)
-					}
-					if err := h.verifyBrowserFillAfterUnlock(ctx, m, sessionID, session, by, prov.Name, origSite, origPageKey); err != nil {
-						return fail("%v", err)
-					}
-					waitedProviders[prov.Extension] = true
-					continue
 				}
 			}
 			return fail("%s: %s", fillField(failedRef), secretText(err, h.userLang()))
@@ -312,19 +320,21 @@ func (h *Manager) callBrowserWithSecrets(ctx context.Context, callerMachine stri
 			if err != nil {
 				clearSecretValues(values)
 				if _, locked := isRecoverableLockError(err); locked && h.opts.Ask != nil {
-					if waitedProviders[f.prov.Extension] {
-						return fail("%s is still locked or not signed in on %s after confirmation. Do not retry automatically", f.prov.Name, m.name())
+					if waitedOn, alreadyWaited := waitedProviders[f.prov.Extension]; alreadyWaited {
+						return fail("%s is still locked on %s after confirmation. Do not retry automatically", f.prov.Name, waitedOn)
 					}
-					resumed, msg := h.waitForBrowserSecretUnlock(ctx, callerMachine, by, sessionID, m, f.prov, site, pageKey)
-					if !resumed {
-						return fail("%s", msg)
+					if unlockM, canWait := h.secretProviderUnlockMachine(ctx, f.prov, m); canWait {
+						resumed, msg := h.waitForBrowserSecretUnlock(ctx, callerMachine, by, sessionID, m, unlockM, f.prov, site, pageKey)
+						if !resumed {
+							return fail("%s", msg)
+						}
+						if err := h.verifyBrowserFillAfterUnlock(ctx, m, unlockM, f.prov, sessionID, session, by, site, pageKey); err != nil {
+							return fail("%v", err)
+						}
+						waitedProviders[f.prov.Extension] = unlockM.name()
+						retryUnlock = true
+						break
 					}
-					if err := h.verifyBrowserFillAfterUnlock(ctx, m, sessionID, session, by, f.prov.Name, site, pageKey); err != nil {
-						return fail("%v", err)
-					}
-					waitedProviders[f.prov.Extension] = true
-					retryUnlock = true
-					break
 				}
 				return fail("%s could not be read after the approval: %s", fillName(f), secretText(err, h.userLang()))
 			}
