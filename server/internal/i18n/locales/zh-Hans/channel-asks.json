@@ -22,5 +22,16 @@
   "sent_back_with_note": "已打回，带上了你的话。",
   "sent_back": "已打回。",
   "answered": "已回答。",
-  "an_action": "一个操作"
+  "an_action": "一个操作",
+  "button_allow": "允许",
+  "button_deny": "拒绝",
+  "button_always": "始终允许",
+  "button_dismiss": "忽略",
+  "button_approve_edits": "批准并自动改文件",
+  "button_approve_run": "批准并自动执行",
+  "button_send_back": "退回",
+  "confirm_always": "始终允许？这段对话里同类操作不会再问你。",
+  "confirm_run": "批准并自动执行？之后它会直接往下做，不再逐步问你。",
+  "press_gone": "这个按钮已失效，请到 App 里查看。",
+  "press_unconfirmed": "还没有确认，什么都没有改变。"
 }

@@ -22,5 +22,16 @@
   "sent_back_with_note": "コメントを添えて差し戻しました。",
   "sent_back": "差し戻しました。",
   "answered": "回答しました。",
-  "an_action": "ある操作"
+  "an_action": "ある操作",
+  "button_allow": "許可",
+  "button_deny": "拒否",
+  "button_always": "常に許可",
+  "button_dismiss": "無視",
+  "button_approve_edits": "承認して自動編集",
+  "button_approve_run": "承認して自動実行",
+  "button_send_back": "差し戻す",
+  "confirm_always": "常に許可しますか？この会話では同じ種類の操作を再び確認しません。",
+  "confirm_run": "承認して自動実行しますか？この後は一つずつ確認せずに進めます。",
+  "press_gone": "このボタンは無効になりました。Appで確認してください。",
+  "press_unconfirmed": "確認されていないため、何も変更していません。"
 }

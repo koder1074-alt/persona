@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -70,4 +71,32 @@ func refusedWhere(l i18n.Lang, a *Ask) string {
 		return i18n.T(l, "assistant-codex_delivery.terminal_review")
 	}
 	return i18n.T(l, "assistant-codex_delivery.terminal_only")
+}
+
+// maxPermissionText is how much of what a permission asks to do AskText shows, in characters.
+const maxPermissionText = 1500
+
+// PermissionFits says whether AskText shows all of what permission ix asks to do and why, with nothing cut.
+func PermissionFits(ix proto.Interaction) bool {
+	what := utf8.RuneCountInString(strings.TrimSpace(ix.Summary))
+	const label = 20 // the words before the reason, in any language
+	return what > 0 && what+label+utf8.RuneCountInString(ix.Reason) <= maxPermissionText
+}
+
+// RefuseInApp has a wait as a card this channel may not approve (Ask.Refused), and is the text asking it: ix is answered
+// in the app, with a line on what it is about.
+func RefuseInApp(l i18n.Lang, ix proto.Interaction, a *Ask) string {
+	a.Refused, a.Later = refusedInApp, true
+	a.numberOptions(ix)
+	about := ix.Summary
+	switch {
+	case about != "":
+	case len(ix.Questions) > 0:
+		about = ix.Questions[0].Question
+	case ix.Dialog != nil:
+		about = ix.Dialog.Question
+	case ix.Kind == proto.IxPlan:
+		about = ix.Plan
+	}
+	return AskHead(l, a) + i18n.T(l, "channel-asks.other", i18n.Args{"summary": cmp.Or(FirstLine(about), toolName(l, ix))})
 }

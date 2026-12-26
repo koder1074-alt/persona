@@ -22,5 +22,16 @@
   "sent_back_with_note": "Sent back with your note.",
   "sent_back": "Sent back.",
   "answered": "Answered.",
-  "an_action": "an action"
+  "an_action": "an action",
+  "button_allow": "Allow",
+  "button_deny": "Deny",
+  "button_always": "Always allow",
+  "button_dismiss": "Dismiss",
+  "button_approve_edits": "Approve, auto-edit",
+  "button_approve_run": "Approve and run",
+  "button_send_back": "Send back",
+  "confirm_always": "Always allow this? The same kind of call won't ask you again in this conversation.",
+  "confirm_run": "Approve and run? From here it goes on without asking you step by step.",
+  "press_gone": "This button no longer works. Check the app.",
+  "press_unconfirmed": "Not confirmed, so nothing changed."
 }

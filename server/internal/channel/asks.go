@@ -111,7 +111,7 @@ func AskText(l i18n.Lang, ix proto.Interaction, a *Ask) (string, bool) {
 		if ix.Reason != "" {
 			what += i18n.T(l, "channel-asks.reason", i18n.Args{"reason": ix.Reason})
 		}
-		return head + i18n.T(l, "channel-asks.permission", i18n.Args{"tool": toolName(l, ix), "what": Clip(what, 1500)}), true
+		return head + i18n.T(l, "channel-asks.permission", i18n.Args{"tool": toolName(l, ix), "what": Clip(what, maxPermissionText)}), true
 	case ix.Kind == proto.IxPlan:
 		return head + i18n.T(l, "channel-asks.plan", i18n.Args{"plan": Clip(ix.Plan, 3000)}), true
 	case ix.Kind == proto.IxQuestion && len(ix.Questions) > 0:

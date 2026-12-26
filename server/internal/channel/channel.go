@@ -583,6 +583,8 @@ type (
 		ReplyTo string `json:"reply_to,omitempty"`
 		// Images are sent after Text, only to a channel with ImagesOut.
 		Images []Blob `json:"images,omitempty"`
+		// Ask is a question's buttons, only to a channel with asks: buttons.
+		Ask *wire.ChannelAsk `json:"ask,omitempty"`
 	}
 	SendResult struct {
 		MessageID string `json:"message_id,omitempty"`

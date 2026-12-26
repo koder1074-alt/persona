@@ -8937,8 +8937,8 @@ export type ChannelState = "connected" | "not_connected" | "error" | (string & {
 export const CHANNEL_STATES = ["connected", "not_connected", "error"] as const;
 
 /**
- * What a message the hub sends is: the turn's answer, a note of the hub's own, a question (asks: text), a push the
- * owner did not ask for.
+ * What a message the hub sends is: the turn's answer, a note of the hub's own, a question (asks: text or buttons), a
+ * push the owner did not ask for.
  */
 export type ChannelSendKind = "answer" | "note" | "ask" | "push" | (string & {});
 export const CHANNEL_SEND_KINDS = ["answer", "note", "ask", "push"] as const;
@@ -9144,6 +9144,22 @@ export interface ChannelSendParams {
    * MB each. text may then be empty. They belong to this ref: sent once with it, like the text.
    */
   images?: ChannelBlob[];
+  /**
+   * The buttons under a question (kind ask), to a channel with capabilities.asks buttons only. text asks the question
+   * in full, so it still reads without them.
+   */
+  ask?: ChannelAsk;
+}
+
+/**
+ * The buttons of a question: the program draws actions in this order under the message and decides nothing about
+ * them. A title may be a shortened option; text has it in full. An action with confirm asks the owner to confirm with
+ * that sentence before it counts.
+ */
+export interface ChannelAsk {
+  /** The hub's name for this card, opaque to the program. It only matches a press to its card and grants nothing. */
+  token: string;
+  actions: MessagingAction[];
 }
 
 /**
@@ -9162,7 +9178,8 @@ export interface ChannelTypingParams {
 }
 
 /**
- * channel.edit (capabilities.progress): replace the text of a message sent before.
+ * channel.edit (capabilities.progress, or capabilities.asks buttons): replace the text of a message sent before. On a
+ * message sent with ask it also removes the buttons: the question is over and text says how it ended.
  */
 export interface ChannelEditParams {
   contribution: string;

@@ -8635,7 +8635,7 @@ const (
 var ChannelStates = []string{"connected", "not_connected", "error"}
 
 // ChannelSendKind: what a message the hub sends is: the turn's answer, a note of the hub's own, a question (asks:
-// text), a push the owner did not ask for.
+// text or buttons), a push the owner did not ask for.
 const (
 	ChannelSendKindAnswer = "answer"
 	ChannelSendKindNote   = "note"
@@ -8802,6 +8802,18 @@ type ChannelSendParams struct {
 	// Pictures to send after text, in order, to a channel with capabilities.images_out only: JPEG or PNG of at most 3 MB
 	// each. text may then be empty. They belong to this ref: sent once with it, like the text.
 	Images []ChannelBlob `json:"images,omitempty"`
+	// The buttons under a question (kind ask), to a channel with capabilities.asks buttons only. text asks the question
+	// in full, so it still reads without them.
+	Ask *ChannelAsk `json:"ask,omitempty"`
+}
+
+// ChannelAsk: the buttons of a question: the program draws actions in this order under the message and decides
+// nothing about them. A title may be a shortened option; text has it in full. An action with confirm asks the owner
+// to confirm with that sentence before it counts.
+type ChannelAsk struct {
+	// The hub's name for this card, opaque to the program. It only matches a press to its card and grants nothing.
+	Token   string            `json:"token"`
+	Actions []MessagingAction `json:"actions"`
 }
 
 // ChannelSendResult: channel.send's answer: the chat app's id of what was sent, for channel.edit.
@@ -8815,7 +8827,9 @@ type ChannelTypingParams struct {
 	On           bool   `json:"on"`
 }
 
-// ChannelEditParams: channel.edit (capabilities.progress): replace the text of a message sent before.
+// ChannelEditParams: channel.edit (capabilities.progress, or capabilities.asks buttons): replace the text of a
+// message sent before. On a message sent with ask it also removes the buttons: the question is over and text says how
+// it ended.
 type ChannelEditParams struct {
 	Contribution string `json:"contribution"`
 	MessageID    string `json:"message_id"`
@@ -17521,6 +17535,7 @@ var newDef = map[string]func() any{
 	"ChannelStatusParams":                 func() any { return new(ChannelStatusParams) },
 	"ChannelAccount":                      func() any { return new(ChannelAccount) },
 	"ChannelSendParams":                   func() any { return new(ChannelSendParams) },
+	"ChannelAsk":                          func() any { return new(ChannelAsk) },
 	"ChannelSendResult":                   func() any { return new(ChannelSendResult) },
 	"ChannelTypingParams":                 func() any { return new(ChannelTypingParams) },
 	"ChannelEditParams":                   func() any { return new(ChannelEditParams) },
