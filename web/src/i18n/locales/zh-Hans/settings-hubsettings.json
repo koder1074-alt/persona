@@ -131,6 +131,7 @@
   "dev_auto_footer": "默认关闭。开启后将每小时检查一次，编译选定提交并在备份历史数据后于空闲时更新。切换更新渠道会自动关闭此选项。",
   "computer_auto": "自动更新电脑服务",
   "computer_auto_footer": "默认关闭。开启后，在 Persona 服务器确认提交后，各助手会自动更新受支持电脑上的 Persona 服务；离线电脑将在重新连接后更新。",
+  "computer_auto_release_footer": "默认关闭。开启后，在 Persona 服务器确认更新后，各助手会自动更新受支持电脑上的 Persona 服务；离线电脑将在重新连接后更新。",
   "update_version": "更新版本",
   "latest_main": "最新版本 · main",
   "backup_version": "历史备份",

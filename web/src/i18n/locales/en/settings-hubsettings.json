@@ -131,6 +131,7 @@
   "dev_auto_footer": "Off by default. When enabled, checks hourly, builds the selected commit and backs up history before updating when idle. Switching channels turns this off.",
   "computer_auto": "Update computers automatically",
   "computer_auto_footer": "Off by default. When on, each assistant updates the Persona service on supported computers after the Persona server confirms the commit. Offline computers can update when they reconnect.",
+  "computer_auto_release_footer": "Off by default. When on, each assistant updates the Persona service on supported computers after the Persona server confirms an update. Offline computers can update when they reconnect.",
   "update_version": "Update version",
   "latest_main": "Latest version · main",
   "backup_version": "Backup",

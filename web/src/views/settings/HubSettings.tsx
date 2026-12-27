@@ -680,7 +680,9 @@ function HubUpdates() {
           </Row>
         </Group>
       )}
-      {status.source === "web-dev" && status.auto_update_nodes !== undefined && <Group footer={t("settings-hubsettings.computer_auto_footer")}>
+      {status.auto_update_nodes !== undefined && <Group anchor="hub-computer-auto-update" footer={t(status.source === "web-dev"
+        ? "settings-hubsettings.computer_auto_footer"
+        : "settings-hubsettings.computer_auto_release_footer")}>
         <Row label={t("settings-hubsettings.computer_auto")} wrapHint>
           <Switch on={status.auto_update_nodes} disabled={working || savingSource || savingAuto} label={t("settings-hubsettings.computer_auto")}
             onChange={(on) => void setAuto(on, true)} />

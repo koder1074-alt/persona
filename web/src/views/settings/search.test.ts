@@ -199,6 +199,7 @@ describe("the settings search's index", () => {
     finds(t("settings-notifications.system_always"), "notifications", "notify-system-always");
     finds(t("settings-notifications.input"), "notifications", "notify-input");
     finds(t("settings-hubsettings.auto_update"), "hub", "hub-auto-update");
+    finds(t("settings-hubsettings.computer_auto"), "hub", "hub-computer-auto-update");
     finds(t("settings-hubsettings.hide_update_notice"), "hub", "hub-hide-update-notice");
     finds(t("settings-hubsettings.channel"), "hub", "hub-channel");
     finds(t("settings-hubsettings.check_interval"), "hub", "hub-check-interval");
