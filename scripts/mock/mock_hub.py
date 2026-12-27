@@ -4896,10 +4896,34 @@ def minutes_lang(body):
 
 _MINUTES_CATALOGS = {}
 # The summary card's words in the hub's catalog (kb-minutes.json), for a tree whose catalog does not have them yet.
+# The recording extension owns these labels after the minutes migration. Keep who and photo in sync with
+# server/extensions/recording/summarywriter/labels.go, and untitled with
+# server/extensions/recording/docwriter/naming.go.
 _MINUTES_WORDS = {  # i18n-ignore: the hub's words
-    "en": {"conclusions": "Core conclusions", "decided": "Decided: ", "ai_note": "AI-generated from the recording. Check anything important."},
-    "zh-Hans": {"conclusions": "核心结论", "decided": "已决定：", "ai_note": "由 AI 根据录音生成，重要内容请核对。"},
-    "ja": {"conclusions": "主な結論", "decided": "決定：", "ai_note": "録音から AI が作成しました。重要な内容は確認してください。"},
+    "en": {
+        "untitled": "Recording {when}",
+        "conclusions": "Core conclusions",
+        "decided": "Decided: ",
+        "who": " ({who})",
+        "photo": " (photo {n})",
+        "ai_note": "AI-generated from the recording. Check anything important.",
+    },
+    "zh-Hans": {
+        "untitled": "录音 {when}",
+        "conclusions": "核心结论",
+        "decided": "已决定：",
+        "who": "（{who}）",
+        "photo": "（照片 {n}）",
+        "ai_note": "由 AI 根据录音生成，重要内容请核对。",
+    },
+    "ja": {
+        "untitled": "録音 {when}",
+        "conclusions": "主な結論",
+        "decided": "決定：",
+        "who": "（{who}）",
+        "photo": "（写真 {n}）",
+        "ai_note": "録音から AI が作成しました。重要な内容は確認してください。",
+    },
 }
 
 
