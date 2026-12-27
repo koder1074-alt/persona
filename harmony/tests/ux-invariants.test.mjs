@@ -1774,7 +1774,9 @@ test('U5: shared Markdown single-tilde and stream-chunk fixtures hold and unclos
   assert.equal(nonWhitespace(finalParts.done.join('') + finalParts.tail), nonWhitespace(full));
 });
 
-test('U5: card evaluation is bounded and falls back on malformed or oversized input', () => {
+test('U5: card evaluation is bounded and falls back on malformed or oversized input', (t) => {
+  // Keep valid default-budget expressions independent of host scheduling.
+  t.mock.method(Date, 'now', () => 1_000);
   assert.equal(CardActions.declaredCardActions({ card_class: 'answer', actions: [{ key: 'skip' }] }).cardClass, 'answer');
   for (const malformed of [
     null,

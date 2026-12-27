@@ -387,7 +387,9 @@ test('ExtensionUI advertises UI v17 for assistant cards/HTTP and keeps stream v1
   assert.ok(caps.components.includes('graph'));
 });
 
-test('Phase 2: $expr evaluator supports all 28 allowlisted pure ops accurately', () => {
+test('Phase 2: $expr evaluator supports all 28 allowlisted pure ops accurately', (t) => {
+  // Keep the 1 ms expression guard independent of host scheduling.
+  t.mock.method(Date, 'now', () => 1_000);
   assert.equal(expr.EXPR_ALLOWLIST_OPS.length, 28);
   const model = {
     a: 10,
@@ -517,7 +519,9 @@ test('Phase 2: $expr enforces AST depth <= 8, nodes <= 200, single-level map, pr
   assert.equal(expr.validateDataModel({ big: 'x'.repeat(2001) }).ok, false);
 });
 
-test('Phase 2: RFC 4.4 LLM Decode card evaluates exact values for B=1/32/128/256, zero-roundtrip Action.set, and Action.reply bound values', async () => {
+test('Phase 2: RFC 4.4 LLM Decode card evaluates exact values for B=1/32/128/256, zero-roundtrip Action.set, and Action.reply bound values', async (t) => {
+  // Keep the 1 ms expression guard independent of host scheduling.
+  t.mock.method(Date, 'now', () => 1_000);
   const decodeCard = JSON.parse(
     readFileSync(new URL('../../schema/extension/examples/assistant/v14-llm-decode.json', import.meta.url), 'utf8')
   );
@@ -656,7 +660,9 @@ test('Phase 2: RFC 4.4 LLM Decode card evaluates exact values for B=1/32/128/256
   assert.deepEqual(calls[0].body.values, { selected_batch: '256' });
 });
 
-test('Phase 2: stream protocol 2 (assistant_surface_stream) applies incremental patches and enforces read-only lock before Hub-registered surface_commit', async () => {
+test('Phase 2: stream protocol 2 (assistant_surface_stream) applies incremental patches and enforces read-only lock before Hub-registered surface_commit', async (t) => {
+  // Keep local Action.set evaluation independent of host scheduling.
+  t.mock.method(Date, 'now', () => 1_000);
   const beginFixture = JSON.parse(
     readFileSync(new URL('../../schema/extension/examples/SurfaceStreamFrame.v14-begin.json', import.meta.url), 'utf8')
   );
@@ -1133,7 +1139,9 @@ test('Phase 2: expandSvgPathSegments consumes all repeated implicit SVG coordina
   assert.match(primSrc, /expandSvgPathSegments\(commands\)/);
 });
 
-test('Phase 2: ViewExpr fmt performs single-pass substitution, caps fmt/concat at 32 KB, and eq/ne compare arrays and objects structurally', () => {
+test('Phase 2: ViewExpr fmt performs single-pass substitution, caps fmt/concat at 32 KB, and eq/ne compare arrays and objects structurally', (t) => {
+  // Keep the 1 ms expression guard independent of host scheduling.
+  t.mock.method(Date, 'now', () => 1_000);
   // Single-pass fmt must not re-expand placeholders present in substituted argument values
   const fmtRes = expr.evalExprNode(
     { $expr: ['fmt', '{0}: {1} ({9}) [{01}]', ['get', 'label'], ['get', 'value']] },
@@ -1192,7 +1200,9 @@ test('Phase 2: ViewExpr fmt performs single-pass substitution, caps fmt/concat a
   assert.equal(expr.evalExprNode({ $expr: ['eq', ['get', 'metaA'], ['get', 'metaDiff']] }, model).value, false);
 });
 
-test('ViewExpr mergeDataModelPatch preserves existing null fields, avoids aliasing in applySetAction, and guards percent overflow', () => {
+test('ViewExpr mergeDataModelPatch preserves existing null fields, avoids aliasing in applySetAction, and guards percent overflow', (t) => {
+  // Keep the 1 ms expression guard independent of host scheduling.
+  t.mock.method(Date, 'now', () => 1_000);
   const store = new expr.ViewDataModelStore({
     selected: null,
     count: 1,

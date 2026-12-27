@@ -3,7 +3,9 @@ import test from 'node:test';
 import { resolveViewVisibility, ViewDataModelStore } from '../entry/src/main/ets/core/ViewExpr.ts';
 import { HARMONY_VIEW_UI_VERSION, SurfaceStreamReducer } from '../entry/src/main/ets/core/SurfaceStream.ts';
 
-test('section and component visibility follow local tab, step, and filter changes', () => {
+test('section and component visibility follow local tab, step, and filter changes', (t) => {
+  // Keep the 1 ms expression guard independent of host scheduling.
+  t.mock.method(Date, 'now', () => 1_000);
   const store = new ViewDataModelStore({ tab: 'summary', step: 1, filter: 'all' });
   const section = { visible: { $expr: ['eq', { $expr: ['get', 'tab'] }, 'details'] } };
   const component = { visible: { $expr: ['and',

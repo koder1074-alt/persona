@@ -520,7 +520,9 @@ test('changing the owner, route, host or grant detaches the active visit and its
   }
 });
 
-test('a legacy view can change bound visibility locally without calling the Hub', async () => {
+test('a legacy view can change bound visibility locally without calling the Hub', async (t) => {
+  // Keep the 1 ms expression guard independent of host scheduling.
+  t.mock.method(Date, 'now', () => 1_000);
   const f = fixtureClient();
   const model = createExtensionUI();
   const view = viewWith({ type: 'button', key: 'choose', title: 'Show details', action: { id: 'choose', set: { tab: 'details' } } });
