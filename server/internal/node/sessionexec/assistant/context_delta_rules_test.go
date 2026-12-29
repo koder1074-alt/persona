@@ -685,6 +685,22 @@ func TestContextDeltaKeepsLinesBeforeTheSnapshot(t *testing.T) {
 	}
 }
 
+func TestContextDeltaDoesNotRepeatUnchangedMissedRuns(t *testing.T) {
+	now := "- 现在：2026-12-30 周三 09:30（UTC）"
+	missed := "- 没成功的定时任务（昨天 18:00 以来；仅在早晚报或其他汇报、被问及运行状态时按需提及；勿附在无关回复后，已告知且无新进展的勿重复）：12-30 08:00 Nightly backup 失败了: disk full"
+	snapshot := snapshotOf(now, missed)
+	_, seen := contextDelta(nil, snapshot)
+	block, _ := contextDelta(seen, snapshot)
+	if strings.Contains(block, "Nightly backup") {
+		t.Fatalf("unchanged missed-run section was injected again:\n%s", block)
+	}
+	changed := strings.Replace(missed, "disk full", "permission denied", 1)
+	block, _ = contextDelta(seen, snapshotOf(now, changed))
+	if !strings.Contains(block, changed) {
+		t.Fatalf("new missed-run detail was not delivered:\n%s", block)
+	}
+}
+
 func TestSnapshotRowIDs(t *testing.T) {
 	agent := func(label, session string) prompts.SnapshotAgent {
 		return prompts.SnapshotAgent{Label: label, Machine: "server", Session: session, Line: "等：确认（方案 A；方案 B）", Link: "http://hub.example.com/s/server/" + session}

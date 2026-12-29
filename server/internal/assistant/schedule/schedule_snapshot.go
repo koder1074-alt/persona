@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
@@ -16,6 +17,22 @@ import (
 // another space may now own a task that was in scope when the shared live snapshot was collected. Do not wait on a
 // cold load or a schedule write on the message path, and do not fall back to previously visible rows.
 func (c *Component) FillSnapshot(ctx context.Context, space string, out *prompts.Snapshot) {
+	c.fillSnapshot(ctx, space, "", false, nil, out)
+}
+
+// FillSnapshotForContext keeps the main view complete and limits another enabled viewer to its own runs. An unknown
+// space gains schedule access only for a recognized supervisor; other main-space facts stay separately gated.
+func (c *Component) FillSnapshotForContext(ctx context.Context, space, viewer string, full, enabled bool, owner TodoOwner, out *prompts.Snapshot) {
+	if !enabled {
+		return
+	}
+	c.fillSnapshot(ctx, space, viewer, !full, owner, out)
+}
+
+// TodoOwner returns a resident linked task's origin, supervisor and explicit scope without a store read.
+type TodoOwner func(id string) (origin, supervisor, direction string)
+
+func (c *Component) fillSnapshot(ctx context.Context, space, viewer string, filterMisses bool, owner TodoOwner, out *prompts.Snapshot) {
 	sc := &c.sched
 	if !sc.Mu.TryLock() {
 		return
@@ -67,11 +84,42 @@ func (c *Component) FillSnapshot(ctx context.Context, space string, out *prompts
 	since := time.Date(now.Year(), now.Month(), now.Day()-1, 18, 0, 0, 0, loc)
 	misses := missedRuns(runs, since)
 	slices.SortStableFunc(misses, func(a, b ScheduleRun) int { return b.At.Compare(a.At) })
-	out.MissedTotal = len(misses)
-	for _, r := range misses[:min(len(misses), 6)] {
+	for _, r := range misses {
+		task := sc.Tasks[sc.IndexLocked(r.RefID)]
+		if filterMisses && !missVisibleToViewer(task, r, viewer, owner) {
+			continue
+		}
+		out.MissedTotal++
+		if len(out.Missed) == 6 {
+			continue
+		}
 		out.Missed = append(out.Missed, prompts.SnapshotMiss{At: r.At.In(loc), Label: textfmt.Clip(r.Title, 30),
 			Why: textfmt.Clip(textfmt.OneLine(r.Error), 60), Skipped: r.Status == RunSkipped})
 	}
+}
+
+func missVisibleToViewer(task Task, run ScheduleRun, viewer string, owner TodoOwner) bool {
+	if viewer == "" {
+		return false
+	}
+	if run.OriginSessionID == viewer || task.SessionID == viewer {
+		return true
+	}
+	todoID := strings.TrimSpace(run.TodoID)
+	if todoID == "" && run.TodoProgress != nil {
+		todoID = strings.TrimSpace(run.TodoProgress.TodoID)
+	}
+	if todoID == "" {
+		todoID = strings.TrimSpace(task.TodoID)
+	}
+	if todoID == "" || owner == nil {
+		return false
+	}
+	origin, supervisor, direction := owner(todoID)
+	if machine, session, ok := strings.Cut(supervisor, "/"); ok && machine != "" && session != "" {
+		supervisor = session
+	}
+	return origin == viewer || supervisor == viewer || direction == viewer
 }
 
 func snapshotRoutine(t Task, loc *time.Location, runs []ScheduleRun) prompts.SnapshotRoutine {

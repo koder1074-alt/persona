@@ -3,6 +3,8 @@ package schedule
 import (
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 func TestMissedRunsTimeAndAppendOrder(t *testing.T) {
@@ -25,6 +27,29 @@ func TestMissedRunsTimeAndAppendOrder(t *testing.T) {
 			defer sc.Mu.Unlock()
 			if got := sc.MissedRuns(since); len(got) != tc.want {
 				t.Fatalf("missedRuns = %v, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMissedRunsRecoveryBoundaries(t *testing.T) {
+	since := time.Date(2026, 12, 29, 18, 0, 0, 0, time.UTC)
+	failure := ScheduleRun{ID: "failed", RefID: "job", At: since.Add(time.Hour), Status: RunFailed}
+	for _, tc := range []struct {
+		name  string
+		later ScheduleRun
+		want  int
+	}{
+		{"confirmed automatic success", ScheduleRun{At: failure.At.Add(time.Minute), Status: RunOK, Phase: assistantwire.ScheduleSucceeded}, 0},
+		{"confirmed manual success also recovers the history", ScheduleRun{At: failure.At.Add(time.Minute), Status: RunOK, Phase: assistantwire.ScheduleSucceeded, Manual: true}, 0},
+		{"unconfirmed success does not recover", ScheduleRun{At: failure.At.Add(time.Minute), Status: RunOK, Phase: assistantwire.ScheduleUnconfirmed}, 1},
+		{"later manual failure is a separate miss", ScheduleRun{At: failure.At.Add(time.Minute), Status: RunFailed, Manual: true}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.later.RefID = failure.RefID
+			runs := []ScheduleRun{failure, tc.later}
+			if got := missedRuns(runs, since); len(got) != tc.want {
+				t.Fatalf("missedRuns = %+v, want %d rows", got, tc.want)
 			}
 		})
 	}

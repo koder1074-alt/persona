@@ -92,7 +92,7 @@ func TestSnapshotBoundsAmbientDetail(t *testing.T) {
 		"- 飞书未读会话 203 个",
 		"  - @我：发布群 0（3 条）：@你：第 0 版今天能发吗；发布群 1（3 条）：@你：第 1 版今天能发吗；发布群 2（3 条）",
 		"  - 其他：200 个会话，lark_chats 查",
-		"等用户点「开始」的计划", "没成功的定时任务（昨天 18:00 以来；汇报时要说）：", "周会",
+		"等用户点「开始」的计划", "没成功的定时任务（昨天 18:00 以来；仅在早晚报等每日定时汇报", "周会",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q:\n%s", want, got)

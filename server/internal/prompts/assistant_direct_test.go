@@ -137,6 +137,16 @@ func TestSnapshotDirectGoldens(t *testing.T) {
 					t.Fatalf("direct snapshot misses %q:\n%s", want, got)
 				}
 			}
+			guard := map[string][2]string{
+				"en":      {"never append them to ordinary or unrelated replies", "already-told failure without new progress"},
+				"zh-Hans": {"勿附在普通或无关回复后", "已告知且无新进展的勿重复"},
+				"ja":      {"通常の返信や無関係な返信には付けず", "伝え済みの失敗を新しい進展なしに繰り返さない"},
+			}[tc.name]
+			for _, phrase := range guard {
+				if !strings.Contains(got, phrase) {
+					t.Fatalf("direct snapshot lacks reporting guard %q:\n%s", phrase, got)
+				}
+			}
 			for _, left := range []string{"KNOWLEDGE-DIGEST", "OPEN-TASK-ROW", "OPEN-TODO-ROW", "ACCEPTANCE-ROW", "FOLLOWUP-ROW",
 				"NOTIFIED-ROW", "busy", "c3d4", "iPhone"} {
 				if strings.Contains(got, left) {
@@ -154,6 +164,38 @@ func TestSnapshotDirectWithNothingWaiting(t *testing.T) {
 	got := RenderSnapshotDirect(Snapshot{Now: time.Date(2026, 12, 9, 9, 30, 0, 0, time.UTC), Zone: "UTC"}, "English")
 	if want := "- Now: 2026-12-09 Wed 09:30 (UTC)\n- Everything else (tasks, acceptance, follow-ups, knowledge, Agents, computers): query the tools when you need it."; got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestSnapshotMissedReportingGuardInEveryLanguageAndProfile(t *testing.T) {
+	at := time.Date(2026, 12, 30, 8, 0, 0, 0, time.UTC)
+	s := Snapshot{Now: at, Zone: "UTC", Missed: []SnapshotMiss{{At: at, Label: "Nightly backup", Why: "disk full"}}, MissedTotal: 1}
+	for _, tc := range directLanguages {
+		t.Run(tc.name, func(t *testing.T) {
+			local := s
+			local.Language = tc.lang
+			direct := RenderSnapshotDirect(local, tc.lang)
+			standard := RenderSnapshot(local)
+			for name, got := range map[string]string{"direct": direct, "standard": standard} {
+				want := map[string]string{
+					"en":      "ordinary or unrelated replies",
+					"zh-Hans": "普通或无关回复",
+					"ja":      "通常の返信や無関係な返信",
+				}[tc.name]
+				if !strings.Contains(got, want) {
+					t.Fatalf("%s %s snapshot misses guard %q:\n%s", name, tc.name, want, got)
+				}
+				if !strings.Contains(got, "Nightly backup") || !strings.Contains(got, "disk full") {
+					t.Fatalf("%s %s snapshot lost the failure facts:\n%s", name, tc.name, got)
+				}
+			}
+			if tc.lang != "" && !strings.Contains(standard, map[string]string{
+				"English": "Scheduled runs that did not succeed",
+				"日本語":     "昨日 18:00 以降に成功しなかった定期タスク",
+			}[tc.lang]) {
+				t.Fatalf("standard %s snapshot did not localize its missed-run heading:\n%s", tc.name, standard)
+			}
+		})
 	}
 }
 

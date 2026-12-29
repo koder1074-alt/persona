@@ -80,10 +80,11 @@ func Background(snap prompts.Snapshot) prompts.Snapshot {
 	return snap
 }
 
-// KeepMissed keeps the missed scheduled runs (Missed, MissedTotal) only on the main conversation's snapshot; every
-// other conversation drops them. The briefing reads the missed runs on its own (today.go), so it is not affected.
-func KeepMissed(snap prompts.Snapshot, main bool) prompts.Snapshot {
-	if !main {
+// KeepMissed keeps already scope-filtered missed runs for a foreground conversation and drops them from background
+// supervision. Main and briefing snapshots are unfiltered; FillSnapshotForConversation has already selected a
+// non-main conversation's own runs before the detail cap. The briefing reads misses independently (today.go).
+func KeepMissed(snap prompts.Snapshot, keep bool) prompts.Snapshot {
+	if !keep {
 		snap.Missed, snap.MissedTotal = nil, 0
 	}
 	return snap

@@ -323,16 +323,17 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 	if recentConv == "" && (main || mainKnown) {
 		recentConv = cfg.Main
 	}
-	// The recently notified list and plan states are read live (the cached snapshot may be 45 s behind or waiting on
-	// slow connector refreshes), and numbered with the read: overlapping sends to one conversation may arrive out of
-	// order, and the node drops the older answer (node/assistant_context.go).
+	// Notifications and plans are read live and numbered with that read; the node drops older answers.
 	if mainKnown {
 		s.notifiedView(ctx) // Warm the log before taking the revision lock.
 	}
 	contextbudget.Step(ctx, "plans and notifications")
 	rev := s.live.rev.ReadLive(ctx, func() {
+		s.schedule().FillSnapshotForContext(ctx, "", self, main && !background, mainKnown || s.isLeader(ctx, self), func(id string) (string, string, string) {
+			t, _ := s.todos.resident(id)
+			return t.Origin, supervisorOf(t), t.DirectionID
+		}, &out)
 		if mainKnown {
-			s.schedule().FillSnapshot(ctx, "", &out)
 			var ok bool
 			out.Notified, out.NotifiedTotal, ok = s.readNotified(ctx, time.Now())
 			out.NotifiedUnavailable = !ok
@@ -352,9 +353,8 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 		}
 	}
 	if leaderDirect && !main && !background {
-		// A direction leader under the direct prompt profile (leaderDirectOn): the direct snapshot of the tasks its scope
-		// shows. Without a main conversation the scope is "" and the leader sees every task, as under the standard profile.
-		return prompts.RenderSnapshotDirect(models.BriefingHintsSnapshot(ctx, s.models(), livesnapshot.KeepMissed(livesnapshot.Direct(out, scope, true), false)), out.Language), rev
+		// Direct leader profile: missed runs are already limited to this conversation's own origins and linked tasks.
+		return prompts.RenderSnapshotDirect(models.BriefingHintsSnapshot(ctx, s.models(), livesnapshot.Direct(out, scope, true)), out.Language), rev
 	}
 	visitor := s.visitor(ctx, machine, self)
 	if cfg.Features.On(featurechannel.FeatureCollaborationRoles()) {
@@ -372,7 +372,7 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 	} else if !main && scope == "" && self != "" && (cfg.Main != "" || s.runsScheduledTask(ctx, self)) {
 		out.NoOverview = true
 	}
-	out = livesnapshot.KeepMissed(livesnapshot.Scope(out, scope), main && !background)
+	out = livesnapshot.KeepMissed(livesnapshot.Scope(out, scope), !background)
 	if out.NoOverview && s.live.phone.Active(machine, self, out.Now) && (!background || backgroundKeepsContext(cfg)) {
 		out.NoPhone, out.Apps = false, snap.Apps
 	}
