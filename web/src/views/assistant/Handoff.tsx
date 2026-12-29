@@ -11,6 +11,7 @@ import { useCollaborationRole } from "../../lib/use-collaboration-role";
 import { sameManager, useShownManager } from "../../lib/manager-choice";
 import { field, isConfirmedInboxAutoForward, isInboxAutoForwardFeed, lockedByBody, sentByPersona, startFailure, type DisplayLine, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { isSettledDispatchedFeed } from "../../lib/dispatched-feed";
+import { isLegacyCodexRouteFeed } from "../../lib/compatibility";
 export { isSettledDispatchedFeed, isSettledDispatchedTodo, planTaskRun, planTaskTodo } from "../../lib/dispatched-feed";
 import { startFailureCardLine } from "../../lib/start-failure";
 import { failedToStart, interruption, isSupersededFailedStart, todoStatus, todoStatusLabel, TODO_STATUS_INFO, type Todo, type TodoStatus } from "../../lib/todos";
@@ -81,6 +82,12 @@ export interface Handoff {
   failure?: string;
   placementWait?: string;
   quotaNote?: string;
+  /** An old hub's terminal-fallback notice, kept as one secondary line on the task it belongs to. */
+  routeNote?: string;
+  /** The task's index in its source plan, used to bind an old adjacent notice to that exact plan task. */
+  planTaskIndex?: number;
+  /** The source plan/task feed item, used only to order legacy notices within a hand-off run. */
+  sourceItem?: string;
   /** Waiting on unmet `after` prerequisite tasks before an Agent can start. */
   waitingPrerequisites?: boolean;
   /** Formatted second-line hint naming the unmet prerequisite tasks. */
@@ -426,9 +433,15 @@ export function HandoffCard({ handoff, row, carriedOver }: { handoff: Handoff; r
         </>
       )}
       meta={deviceName || timeText ? <>{deviceNode}{timeNode}</> : undefined}
-      extra={(handoff.quotaNote || hasRolePipeline || ((carriedOver || !result) && sub)) && (
+      extra={(handoff.quotaNote || handoff.routeNote || hasRolePipeline || ((carriedOver || !result) && sub)) && (
         <>
           {handoff.quotaNote && <span className="break-words text-label text-ink-2">{handoff.quotaNote}</span>}
+          {handoff.routeNote && (
+            <span data-handoff-codex-route className="flex min-w-0 items-start gap-1 break-words text-label text-ink-3">
+              <Icon name="info" size={12} className="mt-0.5 shrink-0" />
+              <span>{handoff.routeNote}</span>
+            </span>
+          )}
           {hasRolePipeline && todoItem && (
             <Suspense fallback={null}>
               <LazyPipelineLaunchReceipt todo={todoItem} />
@@ -591,6 +604,8 @@ const isInternalReviewDisplay = (d: DisplayLine, opts: GroupAssistantOptions): d
   && completedInternalCardReview(d.line) !== null;
 
 const isHandoffFeedKind = (item: FeedItem) => item.kind === "plan" || item.kind === "task";
+const isAdjacentRouteNotice = (item: FeedItem) => item.kind === "notice" && Boolean(item.ref) && isLegacyCodexRouteFeed(item);
+const isCodexRouteNoticeDisplay = (d: DisplayLine) => d.kind === "feed" && isAdjacentRouteNotice(d.item);
 
 export const isMainHandover = (item: FeedItem) => item.kind === "task" && item.body?.reason === "handover";
 
@@ -617,6 +632,7 @@ function isVerdictedFeedDisplay(
   opts: GroupAssistantOptions,
 ): d is Extract<DisplayLine, { kind: "feed" }> {
   if (d.kind !== "feed" || opts.timelineVerdictIds === undefined) return false;
+  if (isCodexRouteNoticeDisplay(d)) return false;
   const verdict = opts.timelineVerdictIds.has(d.item.id);
   if (!verdict) return false;
   const verdictEligible = lockedByBody(d.item) || d.item.kind === "routed";
@@ -630,6 +646,7 @@ function isSourceCoalescedFeedDisplay(
   opts: GroupAssistantOptions,
 ): d is Extract<DisplayLine, { kind: "feed" }> {
   if (d.kind !== "feed") return false;
+  if (isCodexRouteNoticeDisplay(d)) return false;
   if (opts.timelineVerdictIds?.has(d.item.id) === true
     && (lockedByBody(d.item) || d.item.kind === "routed")) return false;
   return isAutomatedBackgroundFeed(d.item) || isInsideFeedDisplay(d, opts);
@@ -762,18 +779,19 @@ export function groupAssistantLines(input: readonly DisplayLine[], opts: GroupAs
         continue;
       }
     }
-    if (cur.kind === "feed" && isHandoffFeedKind(cur.item)) {
+    if (cur.kind === "feed" && (isHandoffFeedKind(cur.item) || isAdjacentRouteNotice(cur.item))) {
       let j = i + 1;
       while (j < lines.length) {
         const next = lines[j]!;
-        if (next.kind === "feed" && isHandoffFeedKind(next.item)) j++;
+        if (next.kind === "feed" && (isHandoffFeedKind(next.item) || isAdjacentRouteNotice(next.item))) j++;
         else break;
       }
-      if (j - i >= 2 || isMainHandover(cur.item)) {
+      const run = lines.slice(i, j) as Extract<DisplayLine, { kind: "feed" }>[];
+      if (run.some((d) => isHandoffFeedKind(d.item)) && (j - i >= 2 || isMainHandover(cur.item))) {
         out.push({
           kind: "handoff_run",
           id: cur.id,
-          items: lines.slice(i, j).map((d) => (d as Extract<DisplayLine, { kind: "feed" }>).item),
+          items: run.map((d) => d.item),
         });
         i = j;
         continue;

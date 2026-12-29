@@ -135,6 +135,7 @@
   "assistant-persona.load_failed",
   "assistant-tasks.answered",
   "assistant-tasks.calendar_added",
+  "assistant-tasks.codex_effort_terminal",
   "assistant-tasks.give_back",
   "assistant-tasks.handoff_",
   "assistant-tasks.hours",

@@ -362,5 +362,6 @@
   "plan_machine_pinned_local": "このコンピューターに固定されています（{reason}）。",
   "placement_headroom_memory": "空きメモリ {free}",
   "placement_headroom_active": "稼働中 {count} 件",
-  "placement_headroom_load": "負荷 {load}/{cores} コア"
+  "placement_headroom_load": "負荷 {load}/{cores} コア",
+  "codex_effort_terminal": "指定された推論レベルを使うため、Codex はターミナルで起動します。承認や質問はターミナル画面を通じて行います。"
 }

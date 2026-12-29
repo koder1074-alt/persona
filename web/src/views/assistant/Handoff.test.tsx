@@ -422,6 +422,166 @@ describe("hand-off cards", () => {
     expect(removed!.textContent).toContain(t("assistant-tasks.handoff_gone"));
   });
 
+  it.each(["after", "before"] as const)("folds an adjacent legacy Codex route notice %s its task into one secondary line", async (position) => {
+    served = [linked("route-task", "Route task", [agent])];
+    await act(async () => {
+      applyCompleteSessions([agent]);
+      await refreshTodos();
+    });
+    const task: FeedItem = { id: "route-task-event", conversation, at, kind: "task", ref: "route-task" };
+    const notice: FeedItem = {
+      id: "feed_codex_effort_route", conversation, at, kind: "notice", ref: "route-task",
+      body: { text: "An earlier terminal explanation" },
+    };
+    const items = position === "after" ? [task, notice] : [notice, task];
+    const lines: DisplayLine[] = items.map((item) => ({ kind: "feed", id: `feed-${item.id}`, item }));
+    const grouped = groupAssistantLines(lines);
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]?.kind).toBe("handoff_run");
+    const ordinary: FeedItem = { id: "ordinary-notice", conversation, at, kind: "notice", body: { text: "Between runs" } };
+    expect(groupAssistantLines([...lines, { kind: "feed", id: "ordinary", item: ordinary }])).toHaveLength(2);
+    const folded = groupAssistantLines(lines, {
+      coalesceBackground: true,
+      timelineVerdictIds: new Set([notice.id]),
+      insideFeedIds: new Set([notice.id]),
+    });
+    expect(folded).toHaveLength(1);
+    expect(folded[0]?.kind).toBe("handoff_run");
+
+    await act(async () => root.render(<StrictMode>
+      <HandoffFeedRun items={items} renderOther={(item) => <FeedLineView item={item} simplified />} />
+    </StrictMode>));
+    await settle();
+    expect(cards()).toHaveLength(1);
+    const route = cards()[0]?.querySelector('[data-handoff-codex-route]');
+    expect(route?.textContent).toBe(t("assistant-tasks.codex_effort_terminal"));
+    expect(cards()[0]?.textContent).toContain("Route task");
+    expect(host.querySelectorAll('[data-testid="feed-notice"]')).toHaveLength(0);
+    expect(host.textContent).not.toContain("An earlier terminal explanation");
+  });
+
+  it.each(["after", "before"] as const)("keeps a legacy route notice %s a carried-over task in the same handover group", async (position) => {
+    served = [linked("handover-route-task", "Handover route task", [])];
+    await act(async () => { await refreshTodos(); });
+    const handover: FeedItem = {
+      id: "handover-route-event", conversation, at, kind: "task", ref: "handover-route-task",
+      body: { reason: "handover", wake: "active" },
+    };
+    const notice: FeedItem = {
+      id: "feed_codex_effort_handover_route", conversation, at, kind: "notice", ref: "handover-route-task",
+      body: { text: "An earlier terminal explanation" },
+    };
+    const items = position === "after" ? [handover, notice] : [notice, handover];
+    const lines: DisplayLine[] = items.map((item) => ({ kind: "feed", id: `feed-${item.id}`, item }));
+    const grouped = groupAssistantLines(lines);
+    expect(grouped).toHaveLength(1);
+    expect(grouped[0]?.kind).toBe("handoff_run");
+
+    await act(async () => root.render(<StrictMode>
+      <HandoffFeedRun items={items} renderOther={(item) => <FeedLineView item={item} simplified />} />
+    </StrictMode>));
+    await settle();
+    act(() => host.querySelector<HTMLButtonElement>("[data-handoff-group-toggle]")!.click());
+    await settle();
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0]?.querySelector('[data-handoff-codex-route]')?.textContent)
+      .toBe(t("assistant-tasks.codex_effort_terminal"));
+    expect(cards()[0]?.textContent).toContain("Handover route task");
+    expect(host.querySelectorAll('[data-testid="feed-notice"]')).toHaveLength(0);
+    expect(host.textContent).not.toContain("An earlier terminal explanation");
+  });
+
+  it("attaches a legacy Codex notice to its plan task only once and leaves another task's notice visible", async () => {
+    const plan: TaskPlan = { id: "route-plan", conversation, state: "started", created_at: at, tasks: [
+      { title: "Plan route task", prompt: "p", cwd: "/example", machine: agent.machine_id, todo_id: "plan-route-task" },
+    ] };
+    getFeedState().plans[plan.id] = plan;
+    served = [linked("plan-route-task", "Plan route task", [agent])];
+    await act(async () => {
+      applyCompleteSessions([agent]);
+      await refreshTodos();
+    });
+    const planItem: FeedItem = { id: "route-plan-event", conversation, at, kind: "plan", ref: plan.id };
+    const mine: FeedItem = { id: "feed_codex_effort_plan", conversation, at, kind: "notice", ref: "plan-route-task", body: { text: "old" } };
+    const other: FeedItem = { id: "feed_codex_effort_other", conversation, at, kind: "notice", ref: "other-task", body: { text: "old other" } };
+    await act(async () => root.render(<StrictMode>
+      <HandoffFeedRun items={[planItem, mine, other]} renderOther={(item) => <FeedLineView item={item} simplified />} />
+    </StrictMode>));
+    await settle();
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0]?.querySelectorAll('[data-handoff-codex-route]')).toHaveLength(1);
+    const standalone = host.querySelectorAll('[data-testid="feed-notice"]');
+    expect(standalone).toHaveLength(1);
+    expect(standalone[0]?.textContent).toContain(t("assistant-tasks.codex_effort_terminal"));
+    expect(standalone[0]?.textContent).not.toContain("Plan route task");
+  });
+
+  it("does not let notice(B) cross task(A) to reach task(B)", async () => {
+    served = [linked("task-a", "Task A", []), linked("task-b", "Task B", [])];
+    await act(async () => { await refreshTodos(); });
+    const taskA: FeedItem = { id: "task-a-event", conversation, at, kind: "task", ref: "task-a" };
+    const taskB: FeedItem = { id: "task-b-event", conversation, at, kind: "task", ref: "task-b" };
+    const noticeB: FeedItem = { id: "feed_codex_effort_b", conversation, at, kind: "notice", ref: "task-b", body: { text: "old B" } };
+    await act(async () => root.render(<HandoffFeedRun items={[noticeB, taskA, taskB]} renderOther={(item) => <FeedLineView item={item} simplified />} />));
+    await settle();
+    act(() => host.querySelector<HTMLButtonElement>("[data-handoff-group-toggle]")!.click());
+    const byTodo = (id: string) => cards().find((card) => card.getAttribute("data-handoff-card") === `todo:${id}`);
+    expect(byTodo("task-a")?.querySelector("[data-handoff-codex-route]")).toBeNull();
+    expect(byTodo("task-b")?.querySelector("[data-handoff-codex-route]")).toBeNull();
+    expect(host.querySelectorAll('[data-testid="feed-notice"]')).toHaveLength(1);
+  });
+
+  it("binds a trailing notice(T) to the adjacent second task(T), not the first", async () => {
+    served = [linked("task-t", "Task T", [])];
+    await act(async () => { await refreshTodos(); });
+    const first: FeedItem = { id: "task-t-event-1", conversation, at, kind: "task", ref: "task-t" };
+    const second: FeedItem = { id: "task-t-event-2", conversation, at, kind: "task", ref: "task-t" };
+    const notice: FeedItem = { id: "feed_codex_effort_t", conversation, at, kind: "notice", ref: "task-t", body: { text: "old T" } };
+    await act(async () => root.render(<HandoffFeedRun items={[first, second, notice]} />));
+    await settle();
+    act(() => host.querySelector<HTMLButtonElement>("[data-handoff-group-toggle]")!.click());
+    const rendered = [...host.querySelectorAll<HTMLElement>("[data-handoff-card]")];
+    const firstCard = rendered[0];
+    const secondCard = rendered[1];
+    expect(firstCard?.querySelector("[data-handoff-codex-route]")).toBeNull();
+    expect(secondCard?.querySelector("[data-handoff-codex-route]")).not.toBeNull();
+    expect(rendered.filter((card) => card.querySelector("[data-handoff-codex-route]"))).toHaveLength(1);
+  });
+
+  it("binds a plan notice(B) only to B and keeps a non-adjacent plan notice standalone", async () => {
+    const plan: TaskPlan = { id: "multi-route-plan", conversation, state: "started", created_at: at, tasks: [
+      { title: "Plan A", prompt: "p", cwd: "/example", machine: agent.machine_id, todo_id: "plan-a" },
+      { title: "Plan B", prompt: "p", cwd: "/example", machine: agent.machine_id, todo_id: "plan-b" },
+    ] };
+    getFeedState().plans[plan.id] = plan;
+    served = [linked("plan-a", "Plan A", []), linked("plan-b", "Plan B", [])];
+    await act(async () => { await refreshTodos(); });
+    const planItem: FeedItem = { id: "multi-route-plan-event", conversation, at, kind: "plan", ref: plan.id };
+    const noticeB: FeedItem = { id: "feed_codex_effort_plan_b", conversation, at, kind: "notice", ref: "plan-b", body: { text: "old B" } };
+    const laterA: FeedItem = { id: "feed_codex_effort_plan_a", conversation, at, kind: "notice", ref: "plan-a", body: { text: "old A" } };
+    await act(async () => root.render(<HandoffFeedRun items={[planItem, noticeB, laterA]} renderOther={(item) => <FeedLineView item={item} simplified />} />));
+    await settle();
+    act(() => host.querySelector<HTMLButtonElement>("[data-handoff-group-toggle]")!.click());
+    const [cardA, cardB] = cards();
+    expect(cardA?.querySelector("[data-handoff-codex-route]")).toBeNull();
+    expect(cardB?.querySelector("[data-handoff-codex-route]")).not.toBeNull();
+    expect(host.querySelectorAll('[data-testid="feed-notice"]')).toHaveLength(1);
+  });
+
+  it("keeps an unmatched notice in its original position between task A and task B", async () => {
+    served = [linked("task-a", "Task A", []), linked("task-b", "Task B", [])];
+    await act(async () => { await refreshTodos(); });
+    const taskA: FeedItem = { id: "task-a-event", conversation, at, kind: "task", ref: "task-a" };
+    const taskB: FeedItem = { id: "task-b-event", conversation, at, kind: "task", ref: "task-b" };
+    const missing: FeedItem = { id: "feed_codex_effort_missing", conversation, at, kind: "notice", ref: "missing-task", body: { text: "old missing" } };
+    await act(async () => root.render(<HandoffFeedRun items={[taskA, missing, taskB]} renderOther={(item) => <FeedLineView item={item} simplified />} />));
+    await settle();
+    const marks = [...host.querySelectorAll<HTMLElement>('[data-handoff-card], [data-testid="feed-notice"]')]
+      .filter((el) => !el.parentElement?.closest("[data-handoff-card]"))
+      .map((el) => el.dataset.handoffCard ?? "notice");
+    expect(marks).toEqual(["todo:task-a", "notice", "todo:task-b"]);
+  });
+
   it("shows a failed continuation without making its previous to-do the destination", async () => {
     const plan: TaskPlan = { id: "plan-failed", conversation, state: "started", created_at: at, tasks: [
       { title: "Carry on the task", prompt: "a", cwd: "/example", machine: "example-computer", continues: "previous-task", error: "continues: cannot stop agent example-computer/session on to-do previous-task: exit status 1" },

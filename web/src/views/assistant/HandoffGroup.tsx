@@ -11,6 +11,7 @@ import { CodingAgentAvatar } from "../../ui/CodingAgentAvatar";
 import type { CodingAgentAvatarSession } from "../../lib/coding-agent-avatar";
 import { stateCount } from "../../lib/state-labels";
 import { conversationManager, defaultManager, routedConversationManager } from "../../lib/manager-choice";
+import { isLegacyCodexRouteFeed } from "../../lib/compatibility";
 import { taskPlacementWait } from "../../lib/start-retry";
 import { taskSessionLookup, useStore, type State } from "../../lib/store";
 import type { MissingTodoSync } from "../../lib/handoff-todo-sync";
@@ -660,6 +661,7 @@ export function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, st
         || undefined;
       return [{
         key: `${plan.id}/${i}`,
+        planTaskIndex: i,
         title: task.title,
         wake: task.continues ? "continuation" : "created",
         covered: true,
@@ -671,6 +673,7 @@ export function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, st
     if (task.skipped) {
       return [{
         key: `${plan.id}/${i}`,
+        planTaskIndex: i,
         title: task.title,
         wake: task.continues ? "continuation" : "created",
         covered: true,
@@ -710,7 +713,8 @@ export function planHandoffs(plan: TaskPlan, plans: Record<string, TaskPlan>, st
       waitingPrerequisiteLine: prereq.line,
       waitingPrerequisiteTitles: prereq.tooltip,
       startingFromQueue,
-    }, task.continues ? "continuation" : "started", plans, todoSync(state), since);
+    }, task.continues ? "continuation" : "started", plans, todoSync(state), since)
+      .map((h) => ({ ...h, planTaskIndex: i }));
   });
 }
 
@@ -738,15 +742,52 @@ function HandoffCards({ handoffs, groupKey, carriedOver }: { handoffs: Handoff[]
   );
 }
 
-function FeedHandoffsBatch({ groupKey, items, plans }: { groupKey: string; items: readonly FeedItem[]; plans: Record<string, TaskPlan> }) {
-  const carriedOver = Boolean(items[0] && isMainHandover(items[0]));
-  const handoffs = useStoreRows((s) => {
+/** Bind each old startup notice to the matching source row immediately before or after it. A row can yield several
+ *  Agent cards; the notice belongs to that row and is shown once on the first card of the matching plan task. */
+function attachAdjacentRouteNotices(items: readonly FeedItem[], handoffs: readonly Handoff[]): { notes: Map<Handoff, string>; consumed: Set<string> } {
+  const byItem = new Map<string, Handoff[]>();
+  for (const handoff of handoffs) {
+    if (!handoff.sourceItem) continue;
+    const list = byItem.get(handoff.sourceItem) ?? [];
+    list.push(handoff);
+    byItem.set(handoff.sourceItem, list);
+  }
+  const notes = new Map<Handoff, string>();
+  const consumed = new Set<string>();
+  for (let i = 0; i < items.length; i++) {
+    const notice = items[i]!;
+    if (notice.kind !== "notice" || !notice.ref || !isLegacyCodexRouteFeed(notice)) continue;
+    for (const j of [i - 1, i + 1]) {
+      const row = items[j] ? byItem.get(items[j]!.id) : undefined;
+      const target = row?.find((h) => h.todo === notice.ref);
+      if (!target) continue;
+      const planTaskIndex = target.planTaskIndex;
+      const card = planTaskIndex === undefined ? target : row!.find((h) => h.planTaskIndex === planTaskIndex);
+      if (!card || notes.has(card)) continue;
+      notes.set(card, t("assistant-tasks.codex_effort_terminal"));
+      consumed.add(notice.id);
+      break;
+    }
+  }
+  return { notes, consumed };
+}
+
+function FeedHandoffsBatch({ groupKey, items, plans, renderOther }: {
+  groupKey: string;
+  items: readonly FeedItem[];
+  plans: Record<string, TaskPlan>;
+  renderOther?: (item: FeedItem) => React.ReactNode;
+}) {
+  const firstHandover = items.find((item) => isMainHandover(item));
+  const carriedOver = Boolean(firstHandover);
+  const handoffs = useStoreRows((s): Handoff[] => {
     const seen = new Set<string>();
     const out: Handoff[] = [];
     const lookup = carriedOver ? taskSessionLookup(s) : undefined;
     const supersededTargets = carriedOver ? undefined : supersededFailedStartTargets(s.todos, Date.now());
     for (const item of items) {
       if (carriedOver) {
+        if (item.kind !== "task") continue;
         const id = item.ref;
         if (!id || seen.has(id)) continue;
         seen.add(id);
@@ -761,7 +802,7 @@ function FeedHandoffsBatch({ groupKey, items, plans }: { groupKey: string; items
             legacyElapsedMs: legacyElapsed(legacy.firstSeenAt, item.at),
           },
         }) === "gone";
-        out.push({
+        out.push({ sourceItem: item.id,
           key: id, todo: todo?.id, title: todo?.title ?? "", wake: "active",
           taskStatus: todo && todoStatus(todo, lookup), ended: !todo && legacy.deleted, checking: checking || undefined,
           missingTodoId: todo ? undefined : id, todoWriteSeq: item.todo_write_seq,
@@ -774,7 +815,7 @@ function FeedHandoffsBatch({ groupKey, items, plans }: { groupKey: string; items
         for (const h of planHandoffs(plan, plans, s, item.at, supersededTargets)) {
           const key = seen.has(h.key) ? `${item.id}:${h.key}` : h.key;
           seen.add(key);
-          out.push(key === h.key ? h : { ...h, key });
+          out.push({ ...(key === h.key ? h : { ...h, key }), sourceItem: item.id });
         }
       } else if (item.kind === "task" && item.ref) {
         if (plannedTaskItem(item, plans)) continue;
@@ -799,15 +840,38 @@ function FeedHandoffsBatch({ groupKey, items, plans }: { groupKey: string; items
         }, wake, plans, todoSync(s), item.at, TASK_LINE_SLACK_MS)) {
           const key = seen.has(h.key) ? `${item.id}:${h.key}` : h.key;
           seen.add(key);
-          out.push(key === h.key ? h : { ...h, key });
+          out.push({ ...(key === h.key ? h : { ...h, key }), sourceItem: item.id });
         }
       }
     }
     return out;
   });
-  const first = items[0];
-  const key = carriedOver && first ? `handover:${first.conversation}:${first.at}` : groupKey;
-  return <HandoffCards handoffs={handoffs} groupKey={key} carriedOver={carriedOver} />;
+  const { notes: routeNotes, consumed: consumedRouteNotices } = attachAdjacentRouteNotices(items, handoffs);
+  const key = carriedOver && firstHandover ? `handover:${firstHandover.conversation}:${firstHandover.at}` : groupKey;
+  const output: React.ReactNode[] = [];
+  let batch: Handoff[] = [];
+  let batchStart = 0;
+  const flush = (end: number) => {
+    if (batch.length === 0) return;
+    output.push(<HandoffCards key={`${key}:${items[batchStart]?.id ?? end}`} handoffs={batch} groupKey={key} carriedOver={carriedOver} />);
+    batch = [];
+  };
+  for (const [index, item] of items.entries()) {
+    const owned = handoffs.filter((h) => h.sourceItem === item.id);
+    if (owned.length > 0) {
+      if (batch.length === 0) batchStart = index;
+      batch.push(...owned.map((h) => {
+        const routeNote = routeNotes.get(h);
+        return routeNote ? { ...h, routeNote } : h;
+      }));
+      continue;
+    }
+    if (item.kind === "notice" && consumedRouteNotices.has(item.id)) continue;
+    flush(index);
+    output.push(<Fragment key={item.id}>{renderOther?.(item)}</Fragment>);
+  }
+  flush(items.length);
+  return <>{output}</>;
 }
 
 /** Renders a contiguous run of `plan` / `task` feed items, splitting around any non-started plan (open or dismissed)
@@ -823,14 +887,17 @@ export const HandoffFeedRun = memo(function HandoffFeedRun({
   const segments = useMemo(() => {
     const out: ({ kind: "other"; item: FeedItem } | { kind: "handoffs"; key: string; items: FeedItem[] })[] = [];
     let batch: FeedItem[] = [];
+    let batchHandover: boolean | undefined;
     const flush = () => {
       if (batch.length > 0) {
         out.push({ kind: "handoffs", key: batch[0]!.id, items: batch });
         batch = [];
+        batchHandover = undefined;
       }
     };
     for (const item of items) {
-      if (batch.length && isMainHandover(batch[0]!) !== isMainHandover(item)) flush();
+      const handover = item.kind === "task" || item.kind === "plan" ? isMainHandover(item) : undefined;
+      if (handover !== undefined && batchHandover !== undefined && batchHandover !== handover) flush();
       if (item.kind === "plan") {
         const shown = (item.ref ? plans[item.ref] : undefined) ?? itemPlan(item);
         if (!shown) continue;
@@ -839,8 +906,12 @@ export const HandoffFeedRun = memo(function HandoffFeedRun({
           out.push({ kind: "other", item });
         } else {
           batch.push(item);
+          batchHandover = handover;
         }
       } else if (item.kind === "task") {
+        batch.push(item);
+        batchHandover = handover;
+      } else if (item.kind === "notice" && isLegacyCodexRouteFeed(item)) {
         batch.push(item);
       }
     }
@@ -853,7 +924,7 @@ export const HandoffFeedRun = memo(function HandoffFeedRun({
       {segments.map((seg) =>
         seg.kind === "other"
           ? <Fragment key={seg.item.id}>{renderOther?.(seg.item)}</Fragment>
-          : <FeedHandoffsBatch key={seg.key} groupKey={seg.key} items={seg.items} plans={plans} />,
+          : <FeedHandoffsBatch key={seg.key} groupKey={seg.key} items={seg.items} plans={plans} renderOther={renderOther} />,
       )}
     </>
   );

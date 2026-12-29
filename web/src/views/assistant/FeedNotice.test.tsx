@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FeedItem } from "../../lib/feed";
 import { closePanel, getPanel } from "../../lib/panel";
 import { refresh } from "../../lib/store";
+import { t } from "../../i18n";
 import { FeedLineView } from "./Tasks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -70,6 +71,23 @@ describe("FeedLineView notice", () => {
   it("draws nothing without words", () => {
     act(() => root.render(<FeedLineView item={item("notice", { text: " " })} />));
     expect(host.innerHTML).toBe("");
+  });
+
+  it("normalizes an old per-task Codex notice id whose stored wording changed", () => {
+    act(() => root.render(<FeedLineView item={{
+      ...item("notice", { text: "An earlier terminal explanation" }, TODO.id),
+      id: "feed_codex_effort_0011",
+    }} simplified />));
+    const card = host.querySelector('[data-testid="feed-notice"]');
+    expect(card?.textContent).toBe(t("assistant-tasks.codex_effort_terminal"));
+    expect(card?.textContent).not.toContain("An earlier terminal explanation");
+  });
+
+  it("keeps a recognized Codex notice without the old deterministic id when it has no adjacent task card", () => {
+    const text = "为使用指定的推理强度，Codex 将通过终端启动。审批和提问将通过终端画面处理。"; // i18n-ignore: legacy hub payload
+    act(() => root.render(<FeedLineView item={item("notice", { text }, "another-task")} simplified />));
+    const card = host.querySelector('[data-testid="feed-notice"]');
+    expect(card?.textContent).toBe(text);
   });
 
   it("still skips a kind it does not know", () => {

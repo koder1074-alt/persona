@@ -384,5 +384,6 @@
   "plan_machine_pinned_local": "Pinned to this computer ({reason}).",
   "placement_headroom_memory": "{free} free RAM",
   "placement_headroom_active": "{count} active",
-  "placement_headroom_load": "load {load}/{cores} cores"
+  "placement_headroom_load": "load {load}/{cores} cores",
+  "codex_effort_terminal": "Codex will start in the terminal to use the requested reasoning effort. Approvals and questions will use the terminal screen."
 }

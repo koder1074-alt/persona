@@ -276,13 +276,33 @@ export const canonicalTool = (name: string): string => TOOL_ALIASES[name] ?? nam
 export const managedProvider = (source?: string): boolean => source === "persona" || source === "jarvis";
 /** A launcher's explicit model ID; older nodes sent Chinese display text when they meant no override. */
 export const explicitLauncherModel = (model?: string): string | undefined => model && model !== "默认" ? model : undefined; // i18n-ignore: legacy wire value, never displayed
-/** Legacy hubs wrote the Codex terminal fallback notice into Supervision.Progress and report feed items (#14822). */
+/** Legacy hubs wrote the Codex terminal fallback notice into Supervision.Progress, notice and report feed items (#14822). */
 const LEGACY_CODEX_ROUTE_NOTICES = new Set([
   "Codex will start in the terminal to use the requested reasoning effort. Approvals and questions will use the terminal screen.",
   "为使用指定的推理强度，Codex 将通过终端启动。审批和提问将通过终端画面处理。", // i18n-ignore: legacy hub notice literal, never displayed
   "指定された推論レベルを使うため、Codex はターミナルで起動します。承認や質問はターミナル画面を通じて行います。", // i18n-ignore: legacy hub notice literal, never displayed
 ]);
 export const isLegacyCodexRouteNotice = (text?: string): boolean => Boolean(text && LEGACY_CODEX_ROUTE_NOTICES.has(text.trim()));
+
+/** The deterministic id older hubs used for one conversation/todo notice; its stored wording changed over time. */
+export const CODEX_ROUTE_FEED_PREFIX = "feed_codex_effort_";
+
+type LegacyCodexRouteItem = {
+  id: string;
+  kind: string;
+  ref?: string;
+  body?: Record<string, unknown>;
+};
+
+/** Whether a persisted notice row is an old Codex terminal fallback. The id prefix is authoritative; older rows with
+ *  another id are recognized by their exact localized text. Legacy report/progress rows never reach this renderer:
+ *  drawnFeed filters reports and FeedLineView returns null for them. */
+export function isLegacyCodexRouteFeed(item: LegacyCodexRouteItem): boolean {
+  if (item.kind === "notice" && item.id.startsWith(CODEX_ROUTE_FEED_PREFIX)) return true;
+  if (!item.ref || item.kind !== "notice") return false;
+  const text = typeof item.body?.text === "string" ? item.body.text : undefined;
+  return isLegacyCodexRouteNotice(text);
+}
 export const legacyBuiltins = ["jarvis", "jarvis-circuit", "jarvis-pixel", "jarvis-facet", "jarvis-blob"];
 
 /** Normalize REST/session-event envelopes, not arbitrary keys within messages or tool arguments. */

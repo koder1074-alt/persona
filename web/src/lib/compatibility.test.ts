@@ -10,7 +10,7 @@ import { linkRoute } from "./links";
 import { parseUserText } from "./turns";
 import { isPersonaTool, personaToolVerb } from "./tool-chips";
 import { mcpServerLabel } from "./turn-words";
-import { canonicalBuiltin, compatibleEnvelope, managedProvider, setCompatibilityFeatures } from "./compatibility";
+import { canonicalBuiltin, compatibleEnvelope, isLegacyCodexRouteFeed, managedProvider, setCompatibilityFeatures } from "./compatibility";
 
 // Message spellings captured from baseline 39a706a338: historical user content still renders unchanged.
 const SESSION = { machine_id: "test-machine", session_id: "test-session", started_by_persona: true, title: "jarvis is a user title" };
@@ -18,6 +18,21 @@ const OLD_MESSAGE = '<jarvis-context kind="workspace" title="Project" url="jarvi
 afterEach(() => { vi.unstubAllGlobals(); setCompatibilityFeatures([]); });
 
 describe("baseline naming compatibility", () => {
+  it("recognizes persisted Codex terminal notices by their old id or exact localized progress text", () => {
+    expect(isLegacyCodexRouteFeed({ id: "feed_codex_effort_0011", kind: "notice", ref: "todo_1", body: { text: "old wording" } })).toBe(true);
+    for (const text of [
+      "Codex will start in the terminal to use the requested reasoning effort. Approvals and questions will use the terminal screen.",
+      "为使用指定的推理强度，Codex 将通过终端启动。审批和提问将通过终端画面处理。", // i18n-ignore: legacy hub payload
+      "指定された推論レベルを使うため、Codex はターミナルで起動します。承認や質問はターミナル画面を通じて行います。", // i18n-ignore: legacy hub payload
+    ]) {
+      expect(isLegacyCodexRouteFeed({ id: "feed_other", kind: "notice", ref: "todo_1", body: { text } })).toBe(true);
+      expect(isLegacyCodexRouteFeed({ id: "feed_report", kind: "report", ref: "todo_1", body: { kind: "progress", text } })).toBe(false);
+    }
+    expect(isLegacyCodexRouteFeed({ id: "feed_done", kind: "report", ref: "todo_1", body: { kind: "done", text: "done" } })).toBe(false);
+    expect(isLegacyCodexRouteFeed({ id: "feed_message", kind: "message", ref: "todo_1", body: { text: "ordinary" } })).toBe(false);
+    expect(isLegacyCodexRouteFeed({ id: "feed_notice", kind: "notice", ref: "todo_1", body: { text: "Another move" } })).toBe(false);
+  });
+
   it("keeps session envelopes and tool JSON intact, and reads the canonical started field", () => {
     const value = compatibleEnvelope({ sessions: [SESSION, { ...SESSION, started_by_persona: false }] });
     expect(value.sessions.map(s => (s as typeof s & { started_by_persona: boolean }).started_by_persona)).toEqual([true, false]);
