@@ -283,6 +283,12 @@ func WriteTodoStateTx(ctx context.Context, tx pgx.Tx, prior TodoStateRow, next T
 	if err != nil {
 		return err
 	}
+	if legacy.DoneAt != nil && legacy.StartError == "" &&
+		(prior.Legacy.DoneAt == nil || prior.Legacy.StartError != "") {
+		if err := clearTodoQueuedPlansTx(ctx, tx, prior.id); err != nil {
+			return err
+		}
+	}
 	if (prior.Legacy.DoneAt == nil) != (legacy.DoneAt == nil) || projection.Supervision != nil {
 		if err := projectMatterReviewTx(ctx, tx, prior.id, legacy.DoneAt != nil, projection.Supervision); err != nil {
 			return err

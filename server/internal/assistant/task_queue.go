@@ -344,6 +344,20 @@ func (s *Service) sweepAdmissionQueue(ctx context.Context) {
 	for _, e := range entries {
 		p, i, pt := e.plan, e.idx, e.pt
 		q := pt.Queue
+		todo, ok, loaded, readErr := s.todoNowResult(cctx, pt.TodoID)
+		if readErr != nil {
+			s.logf("task %s: admission queue: read todo: %v", pt.TodoID, readErr)
+			continue
+		}
+		if loaded && (!ok || todo.DoneAt != nil || todo.Cancelled()) {
+			if q.Key == pendingPlacementQueueKey {
+				s.placementSched.cooldowns.ClearTask(pt.TodoID)
+			}
+			if err := s.patchPlanTask(cctx, p.ID, i, func(t *PlanTask) { t.Queue = nil }); err != nil {
+				s.logf("task %s: admission queue: clear ended task: %v", pt.TodoID, err)
+			}
+			continue
+		}
 		s.noticeLongPrerequisiteQueue(cctx, p, pt, now)
 		if pt.reconnectQueued() {
 			s.sweepReconnectStart(cctx, p, i, pt, now)
@@ -371,8 +385,7 @@ func (s *Service) sweepAdmissionQueue(ctx context.Context) {
 		if stopLossCtrl(s).Evaluate(stopLossTarget(s, cctx, pt.TodoID, "", pt.Machine, pt.Launcher, pt.Model, "")).DrainsNewOnly() {
 			continue
 		}
-		todo, ok := s.todoNow(pt.TodoID)
-		if !ok || todo.DoneAt != nil || todo.Cancelled() || db.TodoPutOff(todo.SomedayUntil) || pt.RequestGate != "" && todo.ReopenedAt != nil && todo.ReopenedAt.After(q.QueuedAt) {
+		if db.TodoPutOff(todo.SomedayUntil) || pt.RequestGate != "" && todo.ReopenedAt != nil && todo.ReopenedAt.After(q.QueuedAt) {
 			if err := s.patchPlanTask(cctx, p.ID, i, func(t *PlanTask) { t.Queue = nil }); err != nil {
 				s.logf("task %s: admission queue: clear ended task: %v", pt.TodoID, err)
 			}

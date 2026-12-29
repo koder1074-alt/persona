@@ -1077,10 +1077,10 @@ func (d *DB) SetTodoSomeday(ctx context.Context, id string, until *time.Time) (r
 	return row, err
 }
 
-// clearTodoQueuedPlansTx removes the queued start of a put-off to-do from its started task plans in the same
-// transaction as the mark: the plan queue and the mark change together or not at all (#39660). The affected
-// plans are locked in id order before they are read and rewritten, so a sibling task another transaction edits
-// and commits while this one waits on the row lock is kept rather than overwritten by a stale snapshot.
+// clearTodoQueuedPlansTx removes a to-do's queued start from its started task plans in the same transaction as
+// the state change: the plan queue and the to-do change together or not at all (#39660). The affected plans are
+// locked in id order before they are read and rewritten, so a sibling task another transaction edits and commits
+// while this one waits on the row lock is kept rather than overwritten by a stale snapshot.
 func clearTodoQueuedPlansTx(ctx context.Context, tx pgx.Tx, todoID string) error {
 	rows, err := tx.Query(ctx, `SELECT id FROM task_plans
 		WHERE state = 'started' AND has_queue IS NOT FALSE AND jsonb_typeof(tasks) = 'array'
@@ -1690,6 +1690,18 @@ func (d *DB) deleteTodoTx(ctx context.Context, tx pgx.Tx, id string) error {
 		}
 	}
 	if err := cancelTodoAppointmentTx(ctx, tx, id); err != nil {
+		return err
+	}
+	// Keep the appointment -> todo -> plan order used by state transitions and
+	// queue claims. Lock the row before queue cleanup; deleting it only after
+	// locking plans would otherwise form a plan -> todo cycle.
+	var lockedID string
+	if err := tx.QueryRow(ctx, `SELECT id FROM `+todosTable+` WHERE id = $1 FOR UPDATE`, id).Scan(&lockedID); errors.Is(err, pgx.ErrNoRows) {
+		return ErrTodoNotFound
+	} else if err != nil {
+		return err
+	}
+	if err := clearTodoQueuedPlansTx(ctx, tx, id); err != nil {
 		return err
 	}
 	if err := d.closeTrackedTodoTx(ctx, tx, id); err != nil {

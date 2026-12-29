@@ -1266,10 +1266,21 @@ func (b *todoBook) read(ctx context.Context, ids map[string]bool, keep func(*Tod
 
 // todoNow is the in-memory projection for state and linkage checks. Use todo for full details.
 func (s *Service) todoNow(id string) (Todo, bool) {
-	if s == nil || s.todos.window.Ensure(context.Background(), id) != nil {
-		return Todo{}, false
+	todo, found, _, _ := s.todoNowResult(context.Background(), id)
+	return todo, found
+}
+
+// todoNowResult distinguishes a confirmed absence from a cold-read failure.
+// loaded is false when the projection could not establish whether id exists.
+func (s *Service) todoNowResult(ctx context.Context, id string) (todo Todo, found, loaded bool, err error) {
+	if s == nil {
+		return Todo{}, false, true, nil
 	}
-	return s.todos.resident(id)
+	if err = s.todos.window.Ensure(ctx, id); err != nil {
+		return Todo{}, false, false, err
+	}
+	todo, found = s.todos.resident(id)
+	return todo, found, true, nil
 }
 
 // resident is todoNow for a to-do already in memory. It never reads the store, so a transaction may call it.
