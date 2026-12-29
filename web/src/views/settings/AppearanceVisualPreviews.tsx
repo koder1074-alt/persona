@@ -199,7 +199,7 @@ export function WindowMaterialPreview({ value, translucency, options, onChange, 
  *  keeps them in step. Both bars scale against Wide's wider message box (1224 px), so the overhang always reads. */
 const CHAT_WIDTH_PIXELS: Record<ChatWidth, { stream: number; wider: number }> = {
   focus: { stream: 760, wider: 824 },
-  comfort: { stream: 880, wider: 944 },
+  comfort: { stream: 1040, wider: 1104 },
   wide: { stream: 1160, wider: 1224 },
 };
 

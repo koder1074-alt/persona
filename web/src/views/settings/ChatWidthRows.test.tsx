@@ -58,15 +58,15 @@ it("offers the three reading widths and the two message-box widths, with both de
 });
 
 it("draws equal columns in match and a 64 px overhang in wider, following both choices at once", async () => {
-  // Comfort + match: 880 / 1224 (the widest message box) gives equal bars.
-  expect([bar("stream"), bar("composer")]).toEqual([71.9, 71.9]);
+  // Comfort + match: 1040 / 1224 (the widest message box) gives equal bars.
+  expect([bar("stream"), bar("composer")]).toEqual([84.97, 84.97]);
   const [focus, , wide] = radios("chat-width");
   const [, wider] = radios("chat-composer-width");
   await act(async () => wider.click());
   expect(localStorage.getItem(CHAT_COMPOSER_WIDTH_KEY)).toBe("wide");
   expect(document.documentElement.dataset.chatComposer).toBe("wide");
-  // Comfort + wider: 880 / 944 of 1224.
-  expect([bar("stream"), bar("composer")]).toEqual([71.9, 77.12]);
+  // Comfort + wider: 1040 / 1104 of 1224.
+  expect([bar("stream"), bar("composer")]).toEqual([84.97, 90.2]);
   await act(async () => wide.click());
   expect(localStorage.getItem(CHAT_WIDTH_KEY)).toBe("wide");
   expect(document.documentElement.dataset.chatWidth).toBe("wide");

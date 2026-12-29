@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeLocalUILab } from "../../lib/ui-lab-preferences";
 import { segments } from "../../lib/turns";
 import type { Item } from "../../lib/types";
+import { Icon } from "../../ui/icons";
 import { SegmentView } from "./SegmentView";
+import { SourceMessage, type SourceProps } from "./SourceMessage";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: { root: ReturnType<typeof createRoot>; host: HTMLDivElement }[] = [];
@@ -19,6 +22,25 @@ const render = async (input: Item[]) => {
   return host;
 };
 const input = (seq: number, text: string, kind = "conversation"): Item => ({ id: `${seq}#0`, seq, role: "user", kind: "text", text, source: { kind, title: "Build review", conversation_id: "test-source" } });
+const WARNING_PATH = renderToStaticMarkup(<Icon name="warning" />).match(/ d="([^"]+)"/)![1];
+
+const renderPromotedSource = async (seq: number, state: "warning" | "critical" | "normal") => {
+  const promoted: Item = {
+    ...input(seq, "Extension reported an event", "extension"),
+    injected: { kind: "extension_event", state, line: `Build review · ${state} event`, detail: "Extension event details." },
+  };
+  const seg = segments([promoted])[0];
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  mounted.push({ root, host });
+  act(() => root.render(<SourceMessage msg={{ ...seg.user!, promotedRelay: true, compactAutomated: true }} mid="test" sid="test" />));
+  await act(async () => vi.dynamicImportSettled());
+  const card = host.querySelector<HTMLElement>(".chat-source")!;
+  const label = card.querySelector<HTMLElement>(".chat-source-label")!;
+  const toggle = card.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+  return { card, label, toggle };
+};
 
 describe("source messages in the actual transcript renderer", () => {
   it.each(["supervision", "scheduled_task"])("updates the %s mark when the icon pack changes", async (kind) => {
@@ -89,6 +111,73 @@ describe("source messages in the actual transcript renderer", () => {
     const host = await render([input(1, "First report"), input(2, "Second report")]);
     expect(host.querySelectorAll(".chat-source-label")).toHaveLength(1);
     expect(host.querySelectorAll("[data-message-source]")).toHaveLength(2);
+  });
+
+  it("keeps a promoted automated summary on the reply's left guide and restores the padded reader when open", async () => {
+    const promoted: Item = {
+      ...input(1, "Review the release summary", "followup"),
+      injected: { kind: "followup", state: "once", line: "Review the release summary", detail: "Review the release summary and report the result." },
+    };
+    const seg = segments([promoted])[0];
+    const props: SourceProps = {
+      msg: { ...seg.user!, promotedRelay: true, compactAutomated: true },
+      mid: "test",
+      sid: "test",
+    };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    mounted.push({ root, host });
+    act(() => root.render(<SourceMessage {...props} />));
+    await act(async () => vi.dynamicImportSettled());
+    const card = host.querySelector<HTMLElement>(".chat-source")!;
+    const label = card.querySelector<HTMLElement>(".chat-source-label")!;
+    const toggle = card.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    expect(card.dataset.sourceSummary).toBe("true");
+    expect(card.classList.contains("chat-source-summary")).toBe(true);
+    expect(label.textContent).toBe("Build review");
+    expect(label.querySelector("svg")).toBeNull();
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-controls")).toBeTruthy();
+
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(card.dataset.sourceSummary).toBeUndefined();
+    expect(card.classList.contains("chat-source-summary")).toBe(false);
+    expect(card.querySelector(".chat-source-body")).not.toBeNull();
+    expect(label.querySelector("svg")).not.toBeNull();
+    expect(label.querySelector(".inline-flex .truncate")?.textContent).toBe("Build review");
+
+    act(() => toggle.click());
+    expect(card.dataset.sourceSummary).toBe("true");
+    expect(card.querySelector(".chat-source-body")).toBeNull();
+    expect(label.querySelector("svg")).toBeNull();
+  });
+
+  it.each([
+    { state: "warning" as const, tone: "text-accent" },
+    { state: "critical" as const, tone: "text-red" },
+  ])("keeps the $state severity symbol in a collapsed promoted extension summary", async ({ state, tone }) => {
+    const { label, toggle } = await renderPromotedSource(10 + (state === "warning" ? 0 : 1), state);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    const icon = label.querySelector("svg")!;
+    expect(icon).not.toBeNull();
+    expect(icon.classList.contains(tone)).toBe(true);
+    expect(icon.querySelector("path")?.getAttribute("d")).toBe(WARNING_PATH);
+  });
+
+  it("hides a normal extension icon while collapsed and restores it only while open", async () => {
+    const { label, toggle } = await renderPromotedSource(12, "normal");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(label.querySelector("svg")).toBeNull();
+
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(label.querySelector("svg")?.classList.contains("text-ink-3")).toBe(true);
+
+    act(() => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(label.querySelector("svg")).toBeNull();
   });
 
   it("defaults long content to folded, with an accessible reversible toggle", async () => {

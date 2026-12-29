@@ -98,7 +98,7 @@ it("measures prose without constraining the ancestors of wide blocks", () => {
   expect(properties(".prose-j table")["overflow-x"]).toBe("auto");
 });
 
-it("lifts the prose measure in conversations only at the Wide chat width", () => {
+it("uses the transcript column as the prose measure in conversations at every chat width", () => {
   const measure = css.nodes.find(node => node.type === "rule" && node.selector.startsWith(".prose-j :is(p, li, blockquote, h1"));
   const caps: { selector: string; value: string }[] = [];
   if (measure?.type === "rule") measure.walkDecls("max-width", decl => {
@@ -113,11 +113,11 @@ it("lifts the prose measure in conversations only at the Wide chat width", () =>
   const [reply, outside] = host.querySelectorAll("p");
   const lang = root.lang;
   try {
-    for (const [language, normal] of [["en", "65ch"], ["zh-Hans", "42ic"]]) {
+    for (const language of ["en", "zh-Hans"]) {
       root.lang = language;
-      for (const [width, expected] of [[undefined, normal], ["focus", normal], ["wide", "none"]]) {
+      for (const width of [undefined, "focus", "comfort", "wide"]) {
         if (width) root.dataset.chatWidth = width; else delete root.dataset.chatWidth;
-        expect(cap(reply)).toBe(expected);
+        expect(cap(reply)).toBe("none");
         expect(cap(outside)).toBe("65ch");
       }
     }

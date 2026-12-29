@@ -60,13 +60,13 @@ export default function ScheduledTaskMessage({ msg, mid, sid }: SourceProps) {
     const summaryRaw = plainMarkdown(firstLine).replace(/^(?:🔔|⏰|📋|⚠️)\s*/u, "").trim();
     const summary = summaryRaw && summaryRaw.toLowerCase() !== label.toLowerCase() ? summaryRaw : "";
     return (
-      <div className="chat-source py-1.5" data-message-source="scheduled_task" data-compact-automated="true" data-items={ids.join(" ")}>
+      <div className={cx("chat-source", open ? "py-1.5" : "chat-source-summary")} data-message-source="scheduled_task" data-compact-automated="true" data-source-summary={open ? undefined : "true"} data-items={ids.join(" ")}>
         <div className="flex w-full min-w-0 items-center gap-2">
           <span className={cx("chat-source-label min-w-0", summary && "shrink-0 max-w-[45%]")} title={label}>
-            <span className="inline-flex min-w-0 items-center gap-1.5">
+            {open ? <span className="inline-flex min-w-0 items-center gap-1.5">
               {rpgIcons ? <rpgIcons.RpgRoleIcon role="courier" size={26} decorative /> : <Icon name="clock" size={12} className="shrink-0 text-ink-3" />}
               <span className="min-w-0 truncate">{label}</span>
-            </span>
+            </span> : label}
           </span>
           {summary && <span data-compact-summary className="min-w-0 flex-1 truncate text-[length:var(--chat-secondary)] text-ink-3" title={summary}>{summary}</span>}
           {msg.ts && <span className="shrink-0 tabular-nums text-[length:var(--chat-secondary)] text-ink-3 max-sm:hidden">{clock(msg.ts)}</span>}

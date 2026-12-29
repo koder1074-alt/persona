@@ -228,12 +228,14 @@ function RelayedSourceMessage({ msg, mid, sid }: SourceProps) {
   const headerClass = cx("chat-source-label", role && "text-accent-ink", promoted && "min-w-0", compactSummary && "shrink-0 max-w-[45%]");
   const contexts = (parsed?.contexts ?? msg.contexts).filter((context) => context.kind !== "message-source" && !isRelayContext(context));
   const extTone = msg.injected?.state === "critical" ? "text-red" : msg.injected?.state === "warning" ? "text-accent" : "text-ink-3";
+  const extSeverity = compactAutomated && source.kind === "extension" && (msg.injected?.state === "critical" || msg.injected?.state === "warning");
   const leadIcon = role && rpgIcons ? <rpgIcons.RpgRoleIcon role="watcher-eye" size={26} decorative />
     : compactAutomated && (source.kind === "patrol" || source.kind === "followup") ? <Icon name="clock" size={12} className="shrink-0 text-ink-3" />
     : compactAutomated && source.kind === "extension" ? <Icon name={msg.injected?.state === "critical" || msg.injected?.state === "warning" ? "warning" : "extension"} size={12} className={cx("shrink-0", extTone)} />
     : compactAutomated && source.kind === "notice" ? <Icon name="info" size={12} className="shrink-0 text-ink-3" />
     : null;
-  const caption = leadIcon ? <span className="inline-flex min-w-0 items-center gap-1.5">{leadIcon}<span className="min-w-0 truncate">{header}</span></span> : header;
+  // Collapsed promoted summaries omit decorative icons; extension alerts keep their severity symbol.
+  const caption = leadIcon && (!promoted || open || extSeverity) ? <span className="inline-flex min-w-0 items-center gap-1.5">{leadIcon}<span className="min-w-0 truncate">{header}</span></span> : header;
   const sourceHeader = (!msg.continuedSource || promoted) && (source.conversation_id ? (
     <button
       type="button"
@@ -254,7 +256,7 @@ function RelayedSourceMessage({ msg, mid, sid }: SourceProps) {
     className={promoted ? "ml-auto shrink-0 whitespace-nowrap" : "-ml-2"} controls={promoted ? detail : undefined}
     onToggle={toggleExpanded} />;
   return (
-    <div className={cx("chat-source", promoted && "py-1.5")} data-message-source={source.kind} data-compact-automated={compactAutomated ? "true" : undefined} data-source-conversation={source.conversation_id} data-items={ids.join(" ")}>
+    <div className={cx("chat-source", promoted && (open ? "py-1.5" : "chat-source-summary"))} data-message-source={source.kind} data-compact-automated={compactAutomated ? "true" : undefined} data-source-summary={promoted && !open ? "true" : undefined} data-source-conversation={source.conversation_id} data-items={ids.join(" ")}>
       {promoted ? (
         <div className="flex w-full min-w-0 items-center gap-2">
           {sourceHeader}

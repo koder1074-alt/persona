@@ -203,11 +203,11 @@ it("sets both chat widths from the Appearance rows and moves their shared sketch
   const [match, wider] = host.querySelectorAll<HTMLButtonElement>(`${row("chat-composer-width")} [role="radio"]`);
   const bar = (part: "stream" | "composer") => Number.parseFloat(preview("chat-width").querySelector<HTMLElement>(`[data-preview-chat-${part}]`)!.style.width);
   expect([comfort.getAttribute("aria-checked"), match.getAttribute("aria-checked")]).toEqual(["true", "true"]);
-  expect([bar("stream"), bar("composer")]).toEqual([71.9, 71.9]);
+  expect([bar("stream"), bar("composer")]).toEqual([84.97, 84.97]);
   act(() => wider.click());
   expect(localStorage.getItem(CHAT_COMPOSER_WIDTH_KEY)).toBe("wide");
   expect(document.documentElement.dataset.chatComposer).toBe("wide");
-  expect([bar("stream"), bar("composer")]).toEqual([71.9, 77.12]);
+  expect([bar("stream"), bar("composer")]).toEqual([84.97, 90.2]);
   act(() => wide.click());
   expect(localStorage.getItem(CHAT_WIDTH_KEY)).toBe("wide");
   expect(document.documentElement.dataset.chatWidth).toBe("wide");
@@ -221,7 +221,7 @@ it("sets both chat widths from the Appearance rows and moves their shared sketch
   act(() => match.click());
   expect(localStorage.getItem(CHAT_COMPOSER_WIDTH_KEY)).toBeNull();
   expect(document.documentElement.dataset.chatComposer).toBeUndefined();
-  expect([bar("stream"), bar("composer")]).toEqual([71.9, 71.9]);
+  expect([bar("stream"), bar("composer")]).toEqual([84.97, 84.97]);
 });
 
 it("keeps the appearance hints readable even in the compact Settings shell", () => {

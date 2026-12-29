@@ -225,7 +225,7 @@ describe("对话列宽", () => {
 
   it("keeps the orthogonal stream/composer rules and the call cover's 680px dock", () => {
     const css = readFileSync(resolve(import.meta.dirname, "../styles.css"), "utf8");
-    expect(css).toContain(":root { --chat-stream-max: 880px; --chat-composer-max: var(--chat-stream-max); }");
+    expect(css).toContain(":root { --chat-stream-max: 1040px; --chat-composer-max: var(--chat-stream-max); }");
     expect(css).toContain(':root[data-chat-width="focus"] { --chat-stream-max: 760px; }');
     expect(css).toContain(':root[data-chat-width="wide"] { --chat-stream-max: 1160px; }');
     expect(css).toContain(':root[data-chat-composer="wide"] { --chat-composer-max: calc(var(--chat-stream-max) + 64px); }');

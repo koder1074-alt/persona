@@ -369,6 +369,11 @@
   .chat-source {
     @apply flex min-w-0 flex-col items-start gap-1.5 rounded-card bg-inset p-3 text-ink-2;
   }
+  /* A folded promoted/automated row is quiet chrome, not a contained card. Keep its words on the same
+     vertical guide as the reply and BackgroundActivity; expanding restores the padded reading surface. */
+  .chat-source-summary {
+    @apply gap-0 rounded-none bg-transparent px-0 py-1;
+  }
   .chat-source-label {
     @apply max-w-full truncate font-medium text-ink-2;
     font-size: var(--chat-secondary);
@@ -1329,9 +1334,9 @@ button:disabled { cursor: default; }
   &:is(p, li, blockquote) { text-wrap: pretty; }
   &:not(:has(.code-block, pre, .md-table, .md-table-wrap, table, .katex-display, img, .card-ui)) {
     max-width: 65ch;
-    &:where([data-chat-scroll] [data-answer] > .prose-j:lang(zh) *) { max-width: 42ic; }
-    /* Wide is an explicit choice to use the whole column. */
-    &:where(:root[data-chat-width="wide"] [data-chat-scroll] *) { max-width: none; }
+    /* The transcript column itself is the measure: its source rows, cards and reply edges stay aligned at every
+       width. Public shares and other prose surfaces keep their independent reading measure. */
+    &:where([data-chat-scroll] [data-answer] *) { max-width: none; }
   }
 }
 .prose-j :is(h1, h2, h3, h4) { font-weight: 600; }
@@ -1591,9 +1596,9 @@ a.path-link { text-decoration-color: transparent; }
 
 [data-question-body] { --question-body-limit: 220px; }
 /* Chat reading width (Settings › Appearance, ui/look.ts; ChatView's header): the transcript column, and the message box
-   either matching it (the default) or, with data-chat-composer="wide", overhanging it by 64 px. Focus 760, Comfort 880,
+   either matching it (the default) or, with data-chat-composer="wide", overhanging it by 64 px. Focus 760, Comfort 1040,
    Wide 1160; the orthogonal composer rule follows whichever transcript width is chosen. */
-:root { --chat-stream-max: 880px; --chat-composer-max: var(--chat-stream-max); }
+:root { --chat-stream-max: 1040px; --chat-composer-max: var(--chat-stream-max); }
 :root[data-chat-width="focus"] { --chat-stream-max: 760px; }
 :root[data-chat-width="wide"] { --chat-stream-max: 1160px; }
 :root[data-chat-composer="wide"] { --chat-composer-max: calc(var(--chat-stream-max) + 64px); }
