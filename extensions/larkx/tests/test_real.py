@@ -22,7 +22,8 @@ UPSTREAM = os.environ.get("LARKX_UPSTREAM", "")
 DEPS = os.environ.get("LARKX_DEPS", "")
 
 from larkx_persona.real import (PinPreparationError, RateLimitedError, RealBackend, SendPreparationError,
-                               SendRejectedError, mute_state, parse_markdown_rich_text)
+                               SendRejectedError, mention_parts, mute_state, normalize_at_all_text,
+                               parse_markdown_rich_text)
 
 
 class OutboundMarkdownTest(unittest.TestCase):
@@ -146,6 +147,31 @@ class OutboundMarkdownTest(unittest.TestCase):
         self.assertTrue(has_rich)
         self.assertFalse(has_md)
         self.assertEqual(blocks[0][1], [("at", {"id": "7001", "name": "Alice"}), ("text", " check https://example.com/@Alice")])
+
+    def test_leading_blank_lines_do_not_merge_at_all_into_markdown_block(self):
+        for text in (
+            "\n# 公告",
+            "\n\n> 引用",
+            "\n- 列表",
+            "\n1. 列表",
+            "\n```python\nprint(1)\n```",
+            "\n| A | B |\n| --- | --- |\n| 1 | 2 |",
+            "\n---",
+        ):
+            with self.subTest(text=text):
+                normalized = normalize_at_all_text(text, True)
+                self.assertTrue(normalized.startswith("@所有人\n"), normalized)
+                first_content = next(line for line in text.splitlines() if line.strip())
+                self.assertEqual(normalized.splitlines()[1], first_content)
+                _, _, _, has_markdown = parse_markdown_rich_text(normalized, (), True)
+                self.assertTrue(has_markdown)
+
+    def test_at_all_match_does_not_hide_a_missing_named_mention(self):
+        mentions = [{"id": "7001", "name": "Alice"}]
+        with self.assertRaises(ValueError):
+            parse_markdown_rich_text("@所有人 请看", mentions, True)
+        with self.assertRaises(ValueError):
+            mention_parts("@所有人 请看", mentions, True)
 
     def test_hr_and_gfm_tables_parse_as_markdown_while_pipes_without_sep_stay_plain(self):
         md = "---\n\n| Col | Val |\n| --- | :---: |\n| a | b |"
@@ -1295,6 +1321,138 @@ class RealTest(unittest.TestCase):
             backend.send("6001", "@Example hi", None, mentions=[{"id": "ou_not_numeric", "name": "Example"}])
         mock_client.send_msg.assert_not_called()
         mock_client._gateway_post.assert_not_called()
+
+    def test_at_all_builds_one_special_at_and_only_numeric_notifications(self):
+        from larkx.proto import lark_all_pb2 as L
+        from larkx_persona.real import RealBackend
+        response = self.P.Packet(payload=self.P.PutMessageResponse(message=self.P.entities.Message(id="9101")).SerializeToString())
+        for text, expected_inner in (
+            ("周五维护", "@所有人 周五维护"),
+            ("@All 周五维护", "@所有人 周五维护"),
+            ("@所有人 请确认，@All 不要重复", "@所有人 请确认，@All 不要重复"),
+        ):
+            with self.subTest(text=text):
+                backend = RealBackend(ROOT, self.home.name, "feishu")
+                backend._client = self.larkx.LarkClient.__new__(self.larkx.LarkClient)
+                backend._client.is_thread_chat = lambda chat: False
+                sent = []
+                backend._client._gateway_post = lambda packet: sent.append(packet) or response.SerializeToString()
+                mentions = [{"id": "7001", "name": "Example"}]
+                body = text + " @Example"
+                self.assertEqual(backend.send("6001", body, None, mentions=mentions, at_all=True), "9101")
+                req = L.messages.PutMessageRequest.FromString(sent[0].payload)
+                self.assertEqual(list(req.atUserIdList), [7001])
+                self.assertEqual(req.content.richText.innerText, expected_inner + " @Example")
+                props = [L.entities.RichTextElement.AtProperty.FromString(
+                    req.content.richText.elements.dictionary[eid].property) for eid in req.content.richText.atIds]
+                self.assertEqual([(p.userId, p.content) for p in props],
+                                 [("all", "@所有人"), ("7001", "@Example")])
+                if text.startswith("@所有人 请确认"):
+                    self.assertEqual(len(req.content.richText.atIds), 2)
+                    self.assertIn("@All", req.content.richText.innerText)
+
+    def test_at_all_false_and_code_tokens_stay_text(self):
+        from larkx_persona.real import RealBackend
+        backend = RealBackend(ROOT, self.home.name, "feishu")
+        backend._client = self.larkx.LarkClient.__new__(self.larkx.LarkClient)
+        backend._client.is_thread_chat = lambda chat: False
+        backend._client.send_msg = unittest.mock.Mock(return_value="m1")
+        text = "@所有人 请确认"
+        backend.send("6001", text, None)
+        backend._client.send_msg.assert_called_once_with(text, "6001", root_id=None)
+
+        backend._client = self.larkx.LarkClient.__new__(self.larkx.LarkClient)
+        backend._client.is_thread_chat = lambda chat: False
+        sent = []
+        ok = self.P.Packet(payload=self.P.PutMessageResponse(message=self.P.entities.Message(id="9102")).SerializeToString())
+        backend._client._gateway_post = lambda packet: sent.append(packet) or ok.SerializeToString()
+        markdown = "```\n@All\n```\n正文"
+        backend.send("6001", markdown, None, at_all=True)
+        req = self.full_lark.messages.PutMessageRequest.FromString(sent[0].payload)
+        props = [self.full_lark.entities.RichTextElement.AtProperty.FromString(
+            req.content.richText.elements.dictionary[eid].property) for eid in req.content.richText.atIds]
+        self.assertEqual([(p.userId, p.content) for p in props], [("all", "@所有人")])
+        self.assertTrue(req.content.richText.innerText.startswith("@所有人\n"))
+        self.assertIn("@All", req.content.richText.innerText)
+
+    def test_edit_at_all_builds_the_same_at_without_a_top_level_notification_list(self):
+        from larkx_persona.real import RealBackend
+        backend = RealBackend(ROOT, self.home.name, "feishu")
+        backend._client = mock.Mock()
+        ok_pkt = self.P.Packet(status=0, payload=b"").SerializeToString()
+        captured = []
+        backend._client._gateway_post = lambda packet: captured.append(packet) or ok_pkt
+        self.assertTrue(backend.edit_message("6001", "70001", "公告", at_all=True))
+        req = self.full_lark.messages.EditMessageRequest.FromString(captured[0].payload)
+        self.assertEqual(req.type, 4)
+        props = [self.full_lark.entities.RichTextElement.AtProperty.FromString(
+            req.content.richText.elements.dictionary[eid].property) for eid in req.content.richText.atIds]
+        self.assertEqual([(p.userId, p.content) for p in props], [("all", "@所有人")])
+        self.assertEqual(req.content.richText.innerText, "@所有人 公告")
+
+    def test_plain_fallback_never_ats_all_inside_code_or_links(self):
+        from larkx_persona.real import RealBackend
+        cases = (
+            "`@所有人` code\n\n@All real",
+            "[@所有人](https://example.com/docs) @All real",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                backend = RealBackend(ROOT, self.home.name, "feishu")
+                backend._client = self.larkx.LarkClient.__new__(self.larkx.LarkClient)
+                backend._client.is_thread_chat = lambda chat: False
+                sent = []
+                rejected = self.P.Packet(status=1).SerializeToString()
+                ok = self.P.Packet(payload=self.P.PutMessageResponse(
+                    message=self.P.entities.Message(id="9103")).SerializeToString()).SerializeToString()
+                responses = iter([rejected, rejected, ok])
+                backend._client._gateway_post = lambda packet: sent.append(packet) or next(responses)
+                self.assertEqual(backend.send("6001", text, None, at_all=True), "9103")
+                self.assertEqual(len(sent), 3)
+                req = self.full_lark.messages.PutMessageRequest.FromString(sent[2].payload)
+                self.assertEqual(req.type, 4)
+                rich = req.content.richText
+                props = [self.full_lark.entities.RichTextElement.AtProperty.FromString(
+                    rich.elements.dictionary[eid].property) for eid in rich.atIds]
+                self.assertEqual([(p.userId, p.content) for p in props], [("all", "@所有人")])
+                plain_text = "".join(
+                    self.full_lark.entities.RichTextElement.TextProperty.FromString(
+                        rich.elements.dictionary[eid].property).content
+                    for eid in rich.elementIds if rich.elements.dictionary[eid].tag == 1
+                )
+                protected = text.split("@All real", 1)[0]
+                self.assertIn(protected, plain_text)
+
+    def test_plain_fallback_adds_external_at_when_only_code_or_link_contains_all(self):
+        from larkx_persona.real import RealBackend
+        cases = (
+            "`@所有人` code only",
+            "[@所有人](https://example.com/docs) link only",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                backend = RealBackend(ROOT, self.home.name, "feishu")
+                backend._client = self.larkx.LarkClient.__new__(self.larkx.LarkClient)
+                backend._client.is_thread_chat = lambda chat: False
+                sent = []
+                rejected = self.P.Packet(status=1).SerializeToString()
+                ok = self.P.Packet(payload=self.P.PutMessageResponse(
+                    message=self.P.entities.Message(id="9104")).SerializeToString()).SerializeToString()
+                responses = iter([rejected, rejected, ok])
+                backend._client._gateway_post = lambda packet: sent.append(packet) or next(responses)
+                self.assertEqual(backend.send("6001", text, None, at_all=True), "9104")
+                req = self.full_lark.messages.PutMessageRequest.FromString(sent[2].payload)
+                rich = req.content.richText
+                props = [self.full_lark.entities.RichTextElement.AtProperty.FromString(
+                    rich.elements.dictionary[eid].property) for eid in rich.atIds]
+                self.assertEqual([(p.userId, p.content) for p in props], [("all", "@所有人")])
+                self.assertEqual(rich.innerText, "@所有人 " + text)
+                plain_text = "".join(
+                    self.full_lark.entities.RichTextElement.TextProperty.FromString(
+                        rich.elements.dictionary[eid].property).content
+                    for eid in rich.elementIds if rich.elements.dictionary[eid].tag == 1
+                )
+                self.assertIn(text, plain_text)
 
     def test_bold_link_packet_does_not_notify_label(self):
         from larkx.proto import ids

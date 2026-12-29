@@ -1425,13 +1425,17 @@ class RealBackend:
         thread_chat = self._thread_chat_for(client, v)
         return self._decode_raw_message(v, chat, thread_chat, at_me=at_me)
 
-    def send(self, chat, text, root, mentions=(), reply_in_thread=True, *, plain_reply_to=None, plain=False):
+    def send(self, chat, text, root, mentions=(), reply_in_thread=True, *, plain_reply_to=None, plain=False, at_all=False):
         # Keep LarkAgentX's single-TEXT fast path when there are neither explicit mentions nor Markdown formatting,
         # the caller does not request an in-chat quoted reply (root set with reply_in_thread=False), and the message
         # is not opening a new topic in a topic-mode group (which requires PutMessageRequest.isThreadGroupTopic=True).
+        at_all = _validate_at_all(at_all)
+        if at_all and (plain_reply_to is not None or plain):
+            raise SendPreparationError("at_all is not available on the plain transport")
+        text = normalize_at_all_text(text, at_all)
         try:
             if plain_reply_to is None and not plain:
-                blocks, inner_text, has_rich, has_markdown = parse_markdown_rich_text(text, mentions)
+                blocks, inner_text, has_rich, has_markdown = parse_markdown_rich_text(text, mentions, at_all)
             else:
                 blocks, inner_text, has_rich, has_markdown = [("line", [("text", text)])], text, False, False
         except Exception as error:
@@ -1511,7 +1515,7 @@ class RealBackend:
                 # Starting a new topic in a topic-mode group requires isThreadGroupTopic=True on PutMessageRequest.
                 req.isThreadGroupTopic = True
             if msg_type == 2:
-                tags = _populate_markdown_rich_text(req, text, mentions, inner_text, L, ids)
+                tags = _populate_markdown_rich_text(req, text, mentions, inner_text, L, ids, at_all)
             else:
                 tags = _populate_rich_text(req, use_blocks, use_inner, L, P, ids, as_post=False)
             return builders.wrap_packet(5, req, generate_long_request_id()), tags
@@ -1568,7 +1572,7 @@ class RealBackend:
             print("larkx: inline fallback rejected: type=4 status=%s tags=%s %s" % (fb_status, fb_tags, fb_hint), file=sys.stderr, flush=True)
             if not fb_rejected:
                 return None
-            plain_blocks = [("line", mention_parts(text, mentions) if mentions else [("text", text)])]
+            plain_blocks = [("line", mention_parts(text, mentions, at_all) if mentions or at_all else [("text", text)])]
             p_id, p_status, p_rejected, p_tags, p_hint, p_code, p_msg = build_and_post(4, plain_blocks, text)
             if p_id:
                 return p_id
@@ -2157,15 +2161,17 @@ class RealBackend:
             out[tid] = int(parse_thread_summary_response({"threads": {tid: thread}}, tid).get("reply_count") or 0)
         return out
 
-    def edit_message(self, chat, message_id, text, mentions=()):
+    def edit_message(self, chat, message_id, text, mentions=(), at_all=False):
         """Edit one message sent by the signed-in user via messages.EditMessageRequest (cmd 900010)."""
         from larkx.proto import builders, ids, lark_all_pb2 as L, proto_pb2 as P
         from larkx.proto.ids import generate_long_request_id
         mid = str(message_id or "").strip()
         if not mid.isdecimal() or int(mid) <= 0:
             raise SendPreparationError("invalid message_id")
+        at_all = _validate_at_all(at_all)
+        text = normalize_at_all_text(text, at_all)
         try:
-            blocks, inner_text, _, has_markdown = parse_markdown_rich_text(text, mentions)
+            blocks, inner_text, _, has_markdown = parse_markdown_rich_text(text, mentions, at_all)
         except Exception as error:
             raise SendPreparationError("message formatting failed") from error
         req = L.messages.EditMessageRequest()
@@ -2173,7 +2179,7 @@ class RealBackend:
         req.cid = generate_long_request_id()
         req.type = 2 if has_markdown else 4
         if has_markdown:
-            _populate_markdown_rich_text(req, text, mentions, inner_text, L, ids)
+            _populate_markdown_rich_text(req, text, mentions, inner_text, L, ids, at_all)
         else:
             _populate_rich_text(req, blocks, inner_text, L, P, ids, as_post=False)
         packet = builders.wrap_packet(900010, req, generate_long_request_id())
@@ -3208,17 +3214,108 @@ def _validate_mentions(mentions):
     return targets
 
 
-def mention_parts(text, mentions):
+AT_ALL_ID = "all"
+AT_ALL_NAME = "所有人"
+_AT_ALL_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_.-])@(?:所有人|all)(?![\w-])", re.IGNORECASE)
+
+
+def _validate_at_all(value):
+    if type(value) is not bool:
+        raise ValueError("at_all must be a boolean")
+    return value
+
+
+def _mention_excluded_spans(text):
+    """Source ranges whose @text is code, a valid Markdown link or a bare URL."""
+    excluded = []
+    fence = None
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        end = offset + len(line)
+        if fence is not None:
+            excluded.append((offset, end))
+            if _is_fence_close(line, fence):
+                fence = None
+        else:
+            opened = _is_fence_open(line)
+            if opened:
+                fence = opened[0]
+                excluded.append((offset, end))
+        offset = end
+    for match in _MD_CODE_SPAN_RE.finditer(text):
+        excluded.append((match.start(), match.end()))
+    for match in _MD_LINK_SPAN_RE.finditer(text):
+        if _safe_http_url(match.group(1)):
+            excluded.append((match.start(), match.end()))
+    for match in _MD_URL_SPAN_RE.finditer(text):
+        excluded.append((match.start(), match.end()))
+    return excluded
+
+
+def _at_all_spans(text):
+    """Literal @all tokens outside fenced/inline code, Markdown links and bare URLs."""
+    excluded = _mention_excluded_spans(text)
+    return [match.span() for match in _AT_ALL_TOKEN_RE.finditer(text)
+            if not any(start <= match.start() < end for start, end in excluded)]
+
+
+def normalize_at_all_text(text, at_all=False):
+    """Use one eligible literal @all, or add one at the start; never change text unless enabled."""
+    if not _validate_at_all(at_all):
+        return text
+    if not at_all:
+        return text
+    if not text:
+        return "@" + AT_ALL_NAME
+    spans = _at_all_spans(text)
+    if spans:
+        start, end = spans[0]
+        return text[:start] + "@" + AT_ALL_NAME + text[end:]
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    first_line = next((line for line in lines if line.strip()), "")
+    first_index = lines.index(first_line) if first_line else 0
+    if (_is_fence_open(first_line) or _HEADING_RE.match(first_line) or _QUOTE_RE.match(first_line)
+            or _UL_RE.match(first_line) or _OL_RE.match(first_line) or _HR_RE.match(first_line)
+            or _is_table_start(lines, first_index)):
+        return "@" + AT_ALL_NAME + "\n" + text.lstrip("\n")
+    return "@" + AT_ALL_NAME + " " + text.lstrip()
+
+
+def _mention_targets(mentions, at_all=False):
+    targets = _validate_mentions(mentions) if mentions else []
+    if at_all:
+        if any(name.casefold() in (AT_ALL_NAME.casefold(), "all") for _, name in targets):
+            raise ValueError("an explicit person mention cannot use the reserved at-all display name")
+        targets.append((AT_ALL_ID, AT_ALL_NAME))
+    return targets
+
+
+def mention_parts(text, mentions, at_all=False):
     """Split only exact @name occurrences of explicit, numeric user ids; longest names win at the same position."""
-    targets = _validate_mentions(mentions)
+    targets = _mention_targets(mentions, at_all)
     pattern = re.compile("(" + "|".join("@" + re.escape(name) for _, name in targets) + r")(?![\w-])") if targets else None
     by_name = {name: {"id": user_id, "name": name} for user_id, name in targets}
     out = []
-    for part in pattern.split(text) if pattern else [text]:
-        if not part:
-            continue
-        out.append(("at", by_name[part[1:]]) if part.startswith("@") and part[1:] in by_name else ("text", part))
-    if targets and not any(kind == "at" for kind, _ in out):
+    matched_ids = set()
+    if not pattern:
+        return [("text", text)] if text else []
+    excluded = _mention_excluded_spans(text)
+    cursor = 0
+    for match in pattern.finditer(text):
+        if match.start() > cursor:
+            out.append(("text", text[cursor:match.start()]))
+        raw = match.group(0)
+        cursor = match.end()
+        mention = by_name.get(raw[1:])
+        protected = any(start <= match.start() < end for start, end in excluded)
+        if mention and not protected and mention["id"] == AT_ALL_ID and AT_ALL_ID in matched_ids:
+            mention = None
+        if mention and not protected:
+            matched_ids.add(mention["id"])
+        out.append(("at", mention) if mention and not protected else ("text", raw))
+    if cursor < len(text):
+        out.append(("text", text[cursor:]))
+    if any(user_id != AT_ALL_ID and user_id not in matched_ids for user_id, _ in targets):
         raise ValueError("write @name in text for every person to mention")
     return out
 
@@ -3301,7 +3398,7 @@ def _safe_http_url(url):
 def _make_inline_parser(targets=()):
     mention_re = re.compile("(" + "|".join("@" + re.escape(name) for _, name in targets) + r")(?![\w-])") if targets else None
     by_name = {name: {"id": user_id, "name": name} for user_id, name in targets}
-    state = {"matched_at": False, "has_rich": False, "has_markdown": False}
+    state = {"matched_ids": set(), "has_rich": False, "has_markdown": False}
 
     def split_mentions(segment, style="text"):
         if not segment:
@@ -3315,10 +3412,13 @@ def _make_inline_parser(targets=()):
         for part in mention_re.split(segment):
             if not part:
                 continue
-            if part.startswith("@") and part[1:] in by_name:
-                state["matched_at"] = True
+            target = by_name.get(part[1:]) if part.startswith("@") else None
+            if target and target["id"] == AT_ALL_ID and AT_ALL_ID in state["matched_ids"]:
+                nodes.append((style, part))
+            elif target:
+                state["matched_ids"].add(target["id"])
                 state["has_rich"] = True
-                nodes.append(("at", by_name[part[1:]]))
+                nodes.append(("at", target))
             else:
                 nodes.append((style, part))
         return nodes
@@ -3415,14 +3515,14 @@ def _line_has_mention(line, mention_re):
     return pos < len(line) and bool(mention_re.search(line[pos:]))
 
 
-def parse_markdown_rich_text(text, mentions=()):
+def parse_markdown_rich_text(text, mentions=(), at_all=False):
     """Parse common Markdown plus explicit mentions into an intermediate Feishu rich-text tree.
 
     Returns (blocks, inner_text, has_rich, has_markdown). Plain text without mentions or Markdown formatting keeps
     has_rich=False so callers stay on the original single-TEXT fast path; has_markdown distinguishes messages that
     carry Markdown formatting (sent as Feishu POST type=2 with empty title) from mentions-only TEXT (type=4).
     """
-    targets = _validate_mentions(mentions) if mentions else []
+    targets = _mention_targets(mentions, at_all)
     _, state, parse_inline = _make_inline_parser(targets)
 
     lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
@@ -3515,7 +3615,7 @@ def parse_markdown_rich_text(text, mentions=()):
         blocks.append(("line", parse_inline(line)))
         i += 1
 
-    if targets and not state["matched_at"]:
+    if any(user_id != AT_ALL_ID and user_id not in state["matched_ids"] for user_id, _ in targets):
         raise ValueError("write @name in text for every person to mention")
 
     def inline_plain(nodes):
@@ -3724,10 +3824,11 @@ def _rich_text_emitters(req, L, ids, as_post=False):
             m = node[1]
             eid = add_element(5, rte.AtProperty(userId=m["id"], content="@" + m["name"]).SerializeToString(), top=top)
             rich.atIds.append(eid)
-            user_id = int(m["id"])
-            if user_id not in notified:
-                req.atUserIdList.append(user_id)
-                notified.add(user_id)
+            if m["id"] != AT_ALL_ID:
+                user_id = int(m["id"])
+                if user_id not in notified:
+                    req.atUserIdList.append(user_id)
+                    notified.add(user_id)
             return eid
         if kind == "bold":
             return add_element(1, rte.TextProperty(content=node[1]).SerializeToString(), style={"fontWeight": "bold"}, top=top)
@@ -3828,10 +3929,10 @@ def _populate_rich_text(req, blocks, inner_text, L, P, ids, as_post=False):
     return used_tags
 
 
-def _populate_markdown_rich_text(req, text, mentions, inner_text, L, ids):
+def _populate_markdown_rich_text(req, text, mentions, inner_text, L, ids, at_all=False):
     """Populate POST type=2 with native MARKDOWN(49), mixing P(3)+AT(5) only on explicit mention lines."""
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
-    targets = _validate_mentions(mentions) if mentions else []
+    targets = _mention_targets(mentions, at_all)
     rich, rte, used_tags, add_element, _, wrap_paragraph = _rich_text_emitters(req, L, ids, as_post=True)
 
     def emit_markdown(md_text):

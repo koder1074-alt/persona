@@ -25,7 +25,8 @@ from .hooks import delivery_id
 from .perspective import PerspectiveConfig, build_perspective_section
 from .real import (
     PinPreparationError, TYPING_REACTION, HistoryUnreadableError, RateLimitedError, SendPreparationError,
-    SendRejectedError, UploadError, _post_blocks, owner_reaction_keys, parse_markdown_rich_text,
+    SendRejectedError, UploadError, AT_ALL_NAME, _post_blocks, normalize_at_all_text, owner_reaction_keys,
+    parse_markdown_rich_text,
 )
 from .render import HookConfigChanged
 from .routes import DIRECT_KINDS, Route, load_route_config, route_file_signature, routes_path
@@ -156,6 +157,7 @@ SEND_SCHEMA = {
                      "items": {"type": "object", "additionalProperties": False, "required": ["id", "name"],
                                "properties": {"id": {"type": "string", "description": "The person or bot numeric id from larkx_members or larkx_search."},
                                               "name": {"type": "string", "description": "The exact display name from larkx_members or larkx_search."}}}},
+        "at_all": {"type": "boolean", "description": "Explicitly notify everyone in a group or topic group. Defaults to false. The literal text @所有人 or @All alone never notifies anyone. Cannot be used in a direct chat or with larkx_send_dm."},
         "reply_to": {"type": "string", "description": "A message's id (from larkx_messages), to answer in its topic; the picture and file go into the topic too."},
         "reply_in_thread": {"type": "boolean", "description": "With reply_to, true (the default when omitted) answers as a native topic reply; false sends a quoted reply in the main chat stream instead, and image and file follow the same placement."},
         "image": {"type": "string", "description": "Absolute path of a local picture on the hub's machine (PNG, JPEG, GIF, WebP or BMP, at most 10 MB), sent as its own Feishu image message after the text."},
@@ -186,7 +188,7 @@ SEND_DM_SCHEMA = {
 }
 ACTIONS = [
     {"name": "larkx_send", "input_schema": SEND_SCHEMA,
-     "description": "Send a Feishu message to a chat as the user themself, not a bot. To really @ a person or bot, pass their id and exact name from larkx_members or larkx_search in mentions and write @name in text; @name alone is ordinary text. reply_to answers in that message's topic by default; pass reply_in_thread=false to send a quoted reply in the main chat stream instead. image and file send a local picture or file (absolute path) as messages of their own after the text. The user confirms the full text and each file's name, type and size on the phone first; nothing is uploaded before that."},
+     "description": "Send a Feishu message to a chat as the user themself, not a bot. To really @ a person or bot, pass their id and exact name from larkx_members or larkx_search in mentions and write @name in text; @name alone is ordinary text. Set at_all=true only after the user explicitly asks to notify everyone in a group; it is forbidden in direct chats and adds or converts one @所有人 node. reply_to answers in that message's topic by default; pass reply_in_thread=false to send a quoted reply in the main chat stream instead. image and file send a local picture or file (absolute path) as messages of their own after the text. The user confirms the full text and each file's name, type and size on the phone first; nothing is uploaded before that."},
     {"name": "larkx_send_dm", "input_schema": SEND_DM_SCHEMA,
      "description": "Send a Feishu direct message to a person as the user themself, not a bot. image and file send a local picture or file (absolute path) as messages of their own after the text. The user confirms the full text and each file's name, type and size on the phone first; nothing is uploaded before that."},
     {"name": "larkx_react", "description": "Add or remove the signed-in user's reaction on a known message after confirmation.",
@@ -202,7 +204,8 @@ ACTIONS = [
          "chat": {"type": "string", "description": "The chat id."},
          "message_id": {"type": "string", "description": "The message id of your own message to edit."},
          "text": {"type": "string", "description": "The updated message text (plain text or Markdown)."},
-         "mentions": SEND_SCHEMA["properties"]["mentions"]},
+         "mentions": SEND_SCHEMA["properties"]["mentions"],
+         "at_all": SEND_SCHEMA["properties"]["at_all"]},
          "required": ["chat", "message_id", "text"]}},
     {"name": "larkx_pin", "description": "Pin a known message in a Feishu chat after phone confirmation. System, recalled and deleted messages cannot be pinned.",
      "input_schema": {"type": "object", "properties": {
@@ -310,11 +313,11 @@ TOOLS = [
 ]
 
 
-def _mentions(args, text):
-    if not args.get("mentions"):
+def _mentions(args, text, at_all=False):
+    if not args.get("mentions") and not at_all:
         return []
     try:
-        parse_markdown_rich_text(text, args.get("mentions") or [])
+        parse_markdown_rich_text(text, args.get("mentions") or [], at_all)
     except ValueError as e:
         raise RpcError(str(e), "invalid_params") from e
     return args.get("mentions") or []
@@ -328,6 +331,25 @@ def _reply_in_thread(args):
     if type(value) is not bool:
         raise RpcError("reply_in_thread 要是 true 或 false", "invalid_params")
     return value
+
+
+def _at_all_arg(args):
+    value = args.get("at_all", False)
+    if type(value) is not bool:
+        raise RpcError("at_all 必须是布尔值（true 或 false）。", "invalid_params")
+    return value
+
+
+def _action_text(args, text):
+    at_all = _at_all_arg(args)
+    try:
+        return normalize_at_all_text(text, at_all), at_all
+    except (TypeError, ValueError) as e:
+        raise RpcError(str(e), "invalid_params") from e
+
+
+AT_ALL_CONFIRM_LINE = ("📣 提醒：@所有人（全体成员都会收到强提醒） / "
+                       "Notify everyone (all members) / 全員に通知（メンバー全員に強い通知が届きます）\n")
 
 
 def rfc3339(at):
@@ -3487,14 +3509,37 @@ class Connector:
             targets.append((ident, _title(chat_row)))
         return row, targets
 
+    def _require_group_for_at_all(self, chat, enabled):
+        if not enabled:
+            return
+        try:
+            info = self.backend.chat_info(chat) or {}
+        except Exception as e:
+            raise RpcError("无法确认这是群聊；@所有人 只允许用于已确认的群聊，本次没有构造确认卡或发送消息。", "cannot_send") from e
+        kind = info.get("kind") or ("dm" if info.get("chat_kind") == "dm" else "group" if info.get("chat_kind") == "group" else "")
+        if not kind and info.get("scope") == "group":
+            kind = "group"
+        if not kind:
+            raise RpcError("无法确认这是群聊；@所有人 只允许用于已确认的群聊，本次没有构造确认卡或发送消息。", "cannot_send")
+        if kind != "group":
+            raise RpcError("@所有人 只能用于群聊或话题群，不能用于私聊；本次没有构造确认卡或发送消息。", "invalid_params")
+
     def _edit_target(self, args):
         self._need_signed_in()
         chat, mid, text = _required(args, "chat"), _required(args, "message_id"), _required(args, "text")
-        mentions = _mentions(args, text)
+        text, at_all = _action_text(args, text)
+        self._require_group_for_at_all(chat, at_all)
+        mentions = _mentions(args, text, at_all)
         row = self._same_chat_message(chat, mid)
         if not row or not row["mine"] or row["type"] == "SYSTEM" or row.get("recalled"):
             raise RpcError("只能编辑本人发出且未撤回的已知消息。", "invalid_params")
-        return row, text, mentions
+        return row, text, mentions, at_all
+
+    def _replay_existing_claim(self, key):
+        """Replay a completed or uncertain request before live destination verification."""
+        if not self.store.claimed(key):
+            return False, ""
+        return True, self._claim(key)
 
     def _pin_target(self, args):
         self._need_signed_in()
@@ -3613,13 +3658,14 @@ class Connector:
     def actions_describe(self, p):
         name, args = p.get("name"), p.get("args") or {}
         if name == "larkx_edit":
-            row, text, _ = self._edit_target(args)
+            row, text, _, at_all = self._edit_target(args)
             chat_row = self.store.chat(row["chat"]) or {}
             title = _title(chat_row)
+            warning = AT_ALL_CONFIRM_LINE if at_all else ""
             return {
                 "action": {"name": name, "visible": title},
-                "summary": "以你的身份编辑『%s』里你发出的消息。\n原内容：%s\n\n修改后（全文）：\n%s" % (
-                    title, (row["text"] or "")[:120], text),
+                "summary": "以你的身份编辑『%s』里你发出的消息。\n%s原内容：%s\n\n修改后（全文）：\n%s" % (
+                    title, warning, (row["text"] or "")[:120], text),
                 "preview": self._edit_preview(row, chat_row, title, text, args),
             }
         if name == "larkx_forward":
@@ -3656,6 +3702,7 @@ class Connector:
                 title, verb, row["sender_name"] or UNKNOWN_SENDER, local_time(row["at"]), (row["text"] or "")[:200])
             return {"action": {"name": name, "visible": title}, "summary": summary}
         text, specs = _content(args)
+        text, at_all = _action_text(args, text)
         quoted = ""
         reply_to = ""
         reply_preview = ""
@@ -3666,6 +3713,7 @@ class Connector:
             row = self.store.chat(chat) or {}
             kind = row.get("kind") or "group"
             title = row.get("name") or (DM_UNKNOWN if kind == "dm" and row else chat)
+            self._require_group_for_at_all(chat, at_all)
             if kind == "dm" and not row.get("name"):
                 where = "这个私聊里的对方（还不知道是谁）"
             else:
@@ -3678,6 +3726,8 @@ class Connector:
                 reply_to, reply_preview, quote_trunc, quote_runes = self._quoted_preview(args["reply_to"])
         elif name == "larkx_send_dm":
             user = _required(args, "user")
+            if _at_all_arg(args):
+                raise RpcError("@所有人 不能用于私聊；请改用群聊的 larkx_send。", "invalid_params")
             title = self.store.name(user) or user
             where = "『%s』一个人" % title
             target = "%s〔私聊〕" % title
@@ -3685,8 +3735,9 @@ class Connector:
         else:
             raise RpcError("没有这个操作：%s" % name)
         mentions = _preview_mentions(args)
+        warning = AT_ALL_CONFIRM_LINE if at_all else ""
         if not specs:
-            summary = "以你本人的身份发飞书消息\n发给：%s\n%s内容（全文）：\n%s" % (target, quoted, text)
+            summary = "以你本人的身份发飞书消息\n发给：%s\n%s%s内容（全文）：\n%s" % (target, quoted, warning, text)
             preview = self._preview_common(
                 name, "send", text,
                 target_name=target_name, target_id=target_id, target_kind=target_kind,
@@ -3702,7 +3753,7 @@ class Connector:
         lines.append("按%s的顺序发，每样各是一条消息" % "、".join(order) if len(order) > 1 else "只发这一条消息")
         # The text comes last, as without media: nothing it says can pass for a line above it.
         body = "内容（全文）：\n%s" % text if text else "内容：没有文字"
-        summary = "以你本人的身份发飞书消息\n发给：%s\n%s%s\n%s" % (target, quoted, "\n".join(lines), body)
+        summary = "以你本人的身份发飞书消息\n发给：%s\n%s%s%s\n%s" % (target, quoted, warning, "\n".join(lines), body)
         preview = self._preview_common(
             name, "send", text,
             target_name=target_name, target_id=target_id, target_kind=target_kind,
@@ -3764,7 +3815,13 @@ class Connector:
         key = "action:" + request_id
         if name == "larkx_edit":
             with self._session_lock:
-                row, text, mentions = self._edit_target(args)
+                _required(args, "chat")
+                mid = _required(args, "message_id")
+                _required(args, "text")
+                replayed, done = self._replay_existing_claim(key)
+                if replayed:
+                    return {"text": done, "message_ref": mid}
+                row, text, mentions, at_all = self._edit_target(args)
                 done = self._claim(key)
                 if done:
                     return {"text": done, "message_ref": row["id"]}
@@ -3773,7 +3830,10 @@ class Connector:
                     self.store.release_send(key)
                     raise RpcError("当前飞书连接不支持编辑消息。")
                 try:
-                    ok = edit_fn(row["chat"], row["id"], text, mentions=mentions)
+                    edit_kwargs = {"mentions": mentions}
+                    if at_all:
+                        edit_kwargs["at_all"] = True
+                    ok = edit_fn(row["chat"], row["id"], text, **edit_kwargs)
                 except SendRejectedError as e:
                     self.store.release_send(key)
                     raise RpcError("飞书拒收了这条编辑（%s）。" % e) from e
@@ -3928,17 +3988,24 @@ class Connector:
         if name == "larkx_send":
             chat = _required(args, "chat")
             text, specs = _content(args)
-            mentions = _mentions(args, text)
+            text, at_all = _action_text(args, text)
+            replayed, done = self._replay_existing_claim(key)
+            if replayed:
+                return _send_action_result(done)
+            self._require_group_for_at_all(chat, at_all)
+            mentions = _mentions(args, text, at_all)
             reply_in_thread = _reply_in_thread(args)
             if not specs:
-                return _send_action_result(self._send_once(key, chat, text, args.get("reply_to"), mentions,
+                return _send_action_result(self._send_once(key, chat, text, args.get("reply_to"), mentions, at_all,
                                                            reply_in_thread=reply_in_thread))
             self._need_signed_in()
             media, card = self._confirmed(name, args, specs, key)
             return _send_action_result(self._claim(key) or self._send(key, chat, text, args.get("reply_to"), mentions,
-                                                                    media, card, reply_in_thread=reply_in_thread))
+                                                                    media, card, at_all, reply_in_thread=reply_in_thread))
         if name == "larkx_send_dm":
             self._need_signed_in()
+            if _at_all_arg(args):
+                raise RpcError("@所有人 不能用于私聊；请改用群聊的 larkx_send。", "invalid_params")
             user = _required(args, "user")
             text, specs = _content(args)
             media, card = self._confirmed(name, args, specs, key) if specs else ([], None)
@@ -4002,9 +4069,10 @@ class Connector:
         with self._session_lock:
             return transport.send(self, p)
 
-    def _send_once(self, key, chat, text, reply_to, mentions=(), reply_in_thread=None):
+    def _send_once(self, key, chat, text, reply_to, mentions=(), at_all=False, reply_in_thread=None):
         self._need_signed_in()
-        return self._claim(key) or self._send(key, chat, text, reply_to, mentions, reply_in_thread=reply_in_thread)
+        return self._claim(key) or self._send(key, chat, text, reply_to, mentions, at_all=at_all,
+                                              reply_in_thread=reply_in_thread)
 
     def _claim(self, key):
         """Takes key for one send: "" when it is this one's to do, else what the first one ended with."""
@@ -4015,7 +4083,7 @@ class Connector:
             return result
         raise RpcError(_UNKNOWN_SEND)
 
-    def _send(self, key, chat, text, reply_to, mentions=(), media=(), card=None, reply_in_thread=None):
+    def _send(self, key, chat, text, reply_to, mentions=(), media=(), card=None, at_all=False, reply_in_thread=None):
         root = reply_to or None
         if reply_to and reply_in_thread is not False:
             quoted = self.store.message(reply_to) or {}
@@ -4038,7 +4106,10 @@ class Connector:
         sent = []
         if text:
             try:
-                msg_id = self.backend.send(chat, text, root, mentions=mentions, **thread_kwargs)
+                send_kwargs = dict(thread_kwargs)
+                if at_all:
+                    send_kwargs["at_all"] = True
+                msg_id = self.backend.send(chat, text, root, mentions=mentions, **send_kwargs)
             except SendRejectedError as e:
                 self._log("send rejected: %s" % e)
                 self.store.release_send(key)
@@ -5355,6 +5426,8 @@ def _kind_label(kind):
 
 def _preview_mentions(args):
     out = []
+    if _at_all_arg(args):
+        out.append(AT_ALL_NAME)
     for item in args.get("mentions") or []:
         if isinstance(item, dict):
             name = item.get("name")

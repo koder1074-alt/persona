@@ -107,7 +107,7 @@ class FixtureBackend:
         by_id = {x["id"]: dict(x, unreadable=False) for x in self._feed_items()}
         return {cid: by_id.get(cid, {"id": cid, "unreadable": False}) for cid in chat_ids}
 
-    def send(self, chat, text, root, mentions=(), reply_in_thread=True, *, plain_reply_to=None):
+    def send(self, chat, text, root, mentions=(), reply_in_thread=True, *, plain_reply_to=None, at_all=False):
         self.sent.append((chat, text, root))
         return "m_sent_%d" % len(self.sent)
 
@@ -115,7 +115,7 @@ class FixtureBackend:
         self.recalled.append(str(msg_id))
         return True
 
-    def edit_message(self, chat, msg_id, text, mentions=()):
+    def edit_message(self, chat, msg_id, text, mentions=(), at_all=False):
         self.sent.append(("edit", chat, msg_id, text))
         return True
 

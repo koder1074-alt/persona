@@ -134,15 +134,21 @@ class Backend:
             raise self.reaction_error
         return {i: list(self.owner_reacted.get(i, [])) for i in msg_ids}
 
-    def send(self, chat, text, root, mentions=(), reply_in_thread=_MISSING):
+    def send(self, chat, text, root, mentions=(), reply_in_thread=_MISSING, at_all=False):
         if self.send_error:
             raise self.send_error
         given = reply_in_thread is not _MISSING
         self.sent.append((chat, text, root) if not mentions else (chat, text, root, mentions))
         self.sent_calls.append({"chat": chat, "text": text, "root": root, "mentions": list(mentions),
                                 "reply_in_thread": reply_in_thread if given else True,
-                                "reply_in_thread_given": given})
+                                "reply_in_thread_given": given, "at_all": at_all})
         return self.send_result
+
+    def edit_message(self, chat, message_id, text, mentions=(), at_all=False):
+        self.edits = getattr(self, "edits", [])
+        self.edits.append({"chat": chat, "message_id": message_id, "text": text,
+                           "mentions": list(mentions), "at_all": at_all})
+        return True
 
     def create_chat(self, user):
         return "c_" + user

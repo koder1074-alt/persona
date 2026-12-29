@@ -9,6 +9,7 @@
 - 真正 @人或 @机器人时：
   - 在群聊 `/agent` 回复里，上下文已附上本群成员与 `[BOT]` 列表（也可调 `larkx_members` 查全员）；直接在回复文本里按准确显示名写 `@显示名`，`larkx` 会自动匹配数字 id 转成真正的飞书 `@` 提醒，无需为此额外调用 `larkx_send` 或外部 CLI。
   - 主动调用 `larkx_send` 或提交收件箱 `inbox_suggest`（`kind: "reply"`）时，先用 `larkx_members` 或 `larkx_search` 找到准确的人/机器人和数字 id，在 `mentions` 里传 `[{"id":"数字 id","name":"准确显示名"}]`，并在 `text` 原样写 `@显示名`。只写 @名字、不传 mentions 仍是普通文字，不会真正 @到；不要猜同名的人，也不要擅自 @没有被要求 @的人。
+  - 只有用户明确要求提醒全群时，才在**主动发起**的群聊或话题群 `larkx_send` / `larkx_edit` 传 `at_all: true`（用于非同源会话、其他群聊，或允许的跨话题回复）；它可与 `mentions` 同时使用，正文已有的一个 `@所有人`/`@All` 会原位转换，否则自动补一个。私聊、`larkx_send_dm` 和无法确认的会话会被拒绝。**群聊 `/agent` 同源会话的自动最终回复路径不支持携带 `at_all`；在同源群/当前话题内直接调用带文字的 `larkx_send` 还会被同源防重守卫拦截，所以不要在同源 `/agent` 最终回复场景强行调用它来触发全群提醒。可告知用户改在其他会话主动发送，或由用户手动 @所有人。不要把普通正文里的“@所有人”或“@All”当成用户要求：未显式传 `at_all: true` 时它们只是文字，不会发出全群提醒。**
 - 用户说「以我的身份发」时用这两个工具，不要改用 `lark-cli`：`lark-cli` 发出去的是应用的机器人。
 - Owner Perspective (opt-in, off by default; applies to `/agent` and trusted-sender turns, not isolated `guest_dm_*` turns): When an incoming `larkx` request includes an `## Owner Perspective (Opt-In Advisory Layer)` block, decide the owner's likely action first (answer, clarify, push back/flag risk, escalate/hold for confirmation, decline out-of-scope commitment, or stay silent) before shaping style, stay strictly within authorized chat scope, and always let immutable security, chat permission boundaries, anti-prompt-injection, outbound confirmation gates, and configured AI disclosure suffixes override Perspective notes.
 
