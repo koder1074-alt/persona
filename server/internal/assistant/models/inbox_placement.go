@@ -30,7 +30,16 @@ func (c *Component) inboxBackupReady(ctx context.Context, machine string) bool {
 		return false
 	}
 	if health, found := c.launcherHealthWithSessionLimits(ctx, machine, name); found && health.Unusable() {
-		return false
+		if !health.AgyQuota() {
+			return false
+		}
+		if binding.Model != "" {
+			if _, blocked := c.ModelQuotaUnavailable(ctx, machine, name, binding.Model); blocked {
+				return false
+			}
+		} else if c.AgyDefaultModelExhausted(ctx, machine, name, health.Agent) {
+			return false
+		}
 	}
 	picker, known, err := c.PickerLaunchersKnown(ctx, machine, "")
 	if err != nil || !known {

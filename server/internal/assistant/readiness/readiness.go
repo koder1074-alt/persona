@@ -582,7 +582,15 @@ func (c *Component) readinessModel(ctx, rpcCtx context.Context, lang i18n.Lang, 
 		switch {
 		case h.Kind == models.ErrKindUsageLimit:
 			// The subscription's limit, used up: it recovers on its own, and says nothing once it reset.
-			if h.Unusable() {
+			limited := h.Unusable()
+			if limited && h.AgyQuota() {
+				if binding.Model != "" {
+					_, limited = c.host.Models().ModelQuotaUnavailable(ctx, d.ID, launcher, binding.Model)
+				} else {
+					limited = c.host.Models().AgyDefaultModelExhausted(ctx, d.ID, launcher, h.Agent)
+				}
+			}
+			if limited {
 				occurrence := h.CheckedAt.UTC().Format(time.RFC3339Nano)
 				if reset, ok := h.LimitReset(); ok {
 					occurrence = reset.UTC().Format(time.RFC3339Nano) // repeated checks of one reset window are one occurrence

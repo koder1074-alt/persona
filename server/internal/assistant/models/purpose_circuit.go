@@ -1620,7 +1620,16 @@ func (c *Component) resolveHealthyPurposeFallback(ctx context.Context, purpose s
 			machine := cmp.Or(cfg.ViaMachine, settings.machineID)
 			if machine != "" {
 				if h, found := c.LauncherHealth(ctx, machine, launcherName); found && h.Unusable() {
-					continue
+					if !h.AgyQuota() {
+						continue
+					}
+					if model != "" {
+						if _, blocked := c.ModelQuotaUnavailable(ctx, machine, launcherName, model); blocked {
+							continue
+						}
+					} else if c.AgyDefaultModelExhausted(ctx, machine, launcherName, h.Agent) {
+						continue
+					}
 				}
 			}
 		}

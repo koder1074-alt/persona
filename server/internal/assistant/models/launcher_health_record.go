@@ -872,7 +872,7 @@ func (c *Component) forgetLauncherFailures(ctx context.Context, launcher string)
 		if !matched || r.State == HealthOK || r.State == HealthNotLoggedIn || r.Kind == ErrKindNotInTerminal {
 			continue
 		}
-		if _, limited := r.LimitReset(); limited && r.Failing() {
+		if _, limited := r.LimitReset(); limited && r.Failing() && !r.AgyQuota() {
 			continue
 		}
 		delete(b.Recs, key)

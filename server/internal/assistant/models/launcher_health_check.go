@@ -525,7 +525,7 @@ func (c *Component) CheckMachine(ctx context.Context, d assistantwire.Device, cf
 			continue // a runtime's launcher that works, or was never seen failing here: nothing to recheck (#10369)
 		}
 		since := now.Sub(r.CheckedAt)
-		if only == "" && recoverQuota && r.AgyQuota() {
+		if only == "" && cfg.Interval > 0 && recoverQuota && r.AgyQuota() {
 			if _, due := r.AgyQuotaProbe(now); !due && !(cameOnline && since >= HealthOnlineRecheck) {
 				continue
 			}
@@ -728,7 +728,7 @@ func (c *Component) HealthyMachine(ctx context.Context, launcher, except string,
 		r, ok := c.LauncherHealth(ctx, d.ID, launcher)
 		n := 1
 		switch {
-		case ok && r.Unusable():
+		case ok && r.Unusable() && !r.AgyQuota():
 			c.host.PlacementHit(ctx, d.ID, "launcher_unhealthy", i18n.Args{"kind": r.Kind})
 			continue
 		case ok && r.State == HealthOK:
@@ -1129,7 +1129,7 @@ func (c *Component) SignedInStandIn(ctx context.Context, machine, name string, l
 		if l.Name == name || strings.HasPrefix(l.Name, "agy@") || !StartableLauncher(l) || l.RemoteAgent || ReplacementAgentKind(l.Name, cmp.Or(l.Agent, "claude")) != kind {
 			continue
 		}
-		if r, ok := c.LauncherHealth(ctx, machine, l.Name); ok && r.Unusable() {
+		if r, ok := c.LauncherHealth(ctx, machine, l.Name); ok && r.Unusable() && (!r.AgyQuota() || c.AgyDefaultModelExhausted(ctx, machine, l.Name, r.Agent)) {
 			continue
 		}
 		return l.Name

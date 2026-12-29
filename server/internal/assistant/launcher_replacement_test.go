@@ -398,6 +398,7 @@ func TestMachineFallbackLauncherOrder(t *testing.T) {
 		{Name: "claude", Agent: "claude", Source: "zshrc", SupervisionPolicy: true},
 		{Name: "agy", Agent: "agy", Source: proto.HostAgy, SupervisionPolicy: true},
 	}
+	f.agentModels = map[string][]proto.AgentModel{"agy": {{ID: "agy-default", Default: true}, {ID: "agy-pro"}}}
 	f.answerNode("assistant.segment.check", func(_ string, raw json.RawMessage) (any, error) {
 		var p map[string]any
 		_ = json.Unmarshal(raw, &p)
@@ -407,27 +408,26 @@ func TestMachineFallbackLauncherOrder(t *testing.T) {
 		}
 		return segmentTarget{Registered: true, Engine: models.ReplacementAgentKind(name, ""), SupervisionPolicy: true, Prepare: true}, nil
 	})
-	s := newTestService(t, f)
-	ctx := context.Background()
-
-	// When the primary launcher is unavailable on backup, auto-discovered candidates pick agy first.
-	got, _ := s.machineFallbackLauncher(ctx, "backup", "primary", Settings{}, nil)
-	if got != "agy" {
-		t.Fatalf("auto-discovered machineFallbackLauncher = %q, want agy", got)
+	s, ctx := newTestService(t, f), context.Background()
+	check := func(label, want string, cfg Settings) {
+		t.Helper()
+		if got, _ := s.machineFallbackLauncher(ctx, "backup", "primary", cfg, nil); got != want {
+			t.Fatalf("%s machineFallbackLauncher = %q, want %s", label, got, want)
+		}
 	}
-
-	// With agy unhealthy, falls back to claude (not codex even though codex is listed first).
+	// Auto-discovered candidates pick agy when healthy, fall back to claude on model-less AGY quota, and recover.
+	check("auto-discovered", "agy", Settings{})
 	s.models().RecordHealth(ctx, "backup", "agy", models.HealthResult{Err: "API Error: Individual quota reached. Resets in 12h.", Source: models.HealthSourceCheck})
-	got, _ = s.machineFallbackLauncher(ctx, "backup", "primary", Settings{}, nil)
-	if got != "claude" {
-		t.Fatalf("agy-unhealthy machineFallbackLauncher = %q, want claude", got)
-	}
-
+	check("agy-unhealthy", "claude", Settings{})
+	s.models().RecordHealth(ctx, "backup", "agy", models.HealthResult{Ok: true, Agent: "agy", Source: models.HealthSourceCheck})
+	check("agy-recovered", "agy", Settings{})
+	// Non-default AGY model quota keeps agy; default AGY model quota falls back to claude (not codex).
+	s.models().RecordHealth(ctx, "backup", "agy", models.HealthResult{Agent: "agy", Model: "agy-pro", Err: "API Error: Individual quota reached. Resets in 12h.", Source: models.HealthSourceCheck})
+	check("agy-non-default-quota", "agy", Settings{})
+	s.models().RecordHealth(ctx, "backup", "agy", models.HealthResult{Agent: "agy", Model: "agy-default", Err: "API Error: Individual quota reached. Resets in 12h.", Source: models.HealthSourceCheck})
+	check("agy-default-quota", "claude", Settings{})
 	// Explicit user limit_fallbacks remain respected ahead of auto-discovered launchers.
-	got, _ = s.machineFallbackLauncher(ctx, "backup", "primary", Settings{LimitFallbacks: []string{"codex"}}, nil)
-	if got != "codex" {
-		t.Fatalf("explicit limit_fallbacks machineFallbackLauncher = %q, want codex", got)
-	}
+	check("explicit limit_fallbacks", "codex", Settings{LimitFallbacks: []string{"codex"}})
 }
 
 func TestReadonlyLaunchersOnIncludesAgyCompanionAndOrdersPriority(t *testing.T) {

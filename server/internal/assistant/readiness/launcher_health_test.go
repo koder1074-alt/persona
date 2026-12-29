@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -120,5 +121,41 @@ func TestHiddenConfiguredReadiness(t *testing.T) {
 	}
 	if agent, state := s.readinessLauncher(ctx, "server", "work"); state != launcherThere || agent != "codex" {
 		t.Fatalf("hidden launcher: agent=%q state=%d, want codex and present", agent, state)
+	}
+}
+
+func TestReadinessIgnoresUnrelatedAgyModelQuota(t *testing.T) {
+	f, s, _ := readyMachineRD1(t)
+	ctx := t.Context()
+	f.launcherList = append(f.launcherList, proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", BuiltinCompanion: true, Assistant: true})
+	setModelRD1(t, s, "assistant", assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-high"})
+
+	reset := time.Now().UTC().Add(72 * time.Hour)
+	s.host.Models().RecordHealth(ctx, "server", "agy", models.HealthResult{
+		Agent:    "agy",
+		Model:    "claude-opus-4-6-thinking",
+		Kind:     models.ErrKindUsageLimit,
+		Err:      "Third-party quota reached. Resets in 72h.",
+		ResetsAt: &reset,
+		Source:   models.HealthSourceSession,
+	})
+
+	r := getReadinessRD1(t, s, "", "")
+	if m := readinessStepRD1(t, r, StepModel); m.Code == proto.TurnErrorRateLimited {
+		t.Fatalf("unrelated Claude AGY quota marked healthy Gemini main chat rate_limited: %+v", m)
+	}
+
+	// Exhausting the main chat's own model still surfaces rate_limited.
+	s.host.Models().RecordHealth(ctx, "server", "agy", models.HealthResult{
+		Agent:    "agy",
+		Model:    "gemini-4-neon-high",
+		Kind:     models.ErrKindUsageLimit,
+		Err:      "Individual quota reached. Resets in 2h.",
+		ResetsAt: &reset,
+		Source:   models.HealthSourceSession,
+	})
+	r = getReadinessRD1(t, s, "", "")
+	if m := readinessStepRD1(t, r, StepModel); m.Code != proto.TurnErrorRateLimited {
+		t.Fatalf("exhausted main-chat AGY model did not surface rate_limited: %+v", m)
 	}
 }

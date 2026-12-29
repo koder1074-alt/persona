@@ -294,7 +294,16 @@ func (c *Component) FallbackLaunchers(ctx context.Context, tier, machine string)
 			continue
 		}
 		if health, known := m.LauncherHealth(ctx, machine, cand.Launcher); known && health.Unusable() {
-			continue
+			if !health.AgyQuota() {
+				continue
+			}
+			if cand.Model != "" {
+				if _, blocked := m.ModelQuotaUnavailable(ctx, machine, cand.Launcher, cand.Model); blocked {
+					continue
+				}
+			} else if m.AgyDefaultModelExhausted(ctx, machine, cand.Launcher, health.Agent) {
+				continue
+			}
 		}
 		if _, unlisted := m.UnlistedGatewayCandidate(ctx, machine, cand.Launcher, cand.Model); unlisted {
 			continue

@@ -992,3 +992,95 @@ func TestAGYUnmodeledSessionLimitOrderPermutationsRapid(t *testing.T) {
 		}
 	})
 }
+
+func TestAGYPartialQuotaDoesNotDragDownHealthySiblingPaths(t *testing.T) {
+	ctx := t.Context()
+	reset := time.Now().UTC().Add(72 * time.Hour)
+
+	t.Run("HealthyMachine keeps partial-quota agy wrapper selectable and prefers clean HealthOK", func(t *testing.T) {
+		s, f := launcherHealthHub(t)
+		agyWrapper := proto.Launcher{Name: "agy-work", Agent: "agy", Source: "path"}
+		f.launcherList = append(f.launcherList, agyWrapper)
+		f.devices = []assistantwire.Device{
+			{ID: "box", Name: "box", Home: "/home/box", Online: true, Reachable: true},
+			{ID: "l4", Name: "l4", Home: "/home/l4", Online: true, Reachable: true},
+		}
+		s.RecordHealth(ctx, "l4", "agy-work", HealthResult{
+			Agent: "agy", Model: "claude-opus-4-6-thinking", Kind: ErrKindUsageLimit,
+			Err: "Third-party quota reached. Resets in 72h.", ResetsAt: &reset, Source: HealthSourceSession,
+		})
+		// Without any clean HealthOK machine, l4 (partial AGY quota) is still selectable when moving off box.
+		got, ok := s.HealthyMachine(ctx, "agy-work", "box")
+		if !ok || got.ID != "l4" {
+			t.Fatalf("HealthyMachine(agy-work, except=box) = (%q, %v), want (l4, true)", got.ID, ok)
+		}
+		// Once a clean HealthOK machine exists, it outranks the partial-quota machine.
+		f.sessions["clean"] = nil
+		f.devices = append(f.devices, assistantwire.Device{ID: "clean", Name: "clean", Home: "/home/clean", Online: true, Reachable: true})
+		s.RecordHealth(ctx, "clean", "agy-work", HealthResult{Ok: true, Agent: "agy", Model: "gemini-4-neon-high", Source: HealthSourceCheck})
+		got, ok = s.HealthyMachine(ctx, "agy-work", "box")
+		if !ok || got.ID != "clean" {
+			t.Fatalf("HealthyMachine(agy-work, except=box) with clean peer = (%q, %v), want (clean, true)", got.ID, ok)
+		}
+	})
+
+	t.Run("MachineHealthSummary excludes partial AGY quota from failing_launchers", func(t *testing.T) {
+		s, _ := launcherHealthHub(t)
+		s.RecordHealth(ctx, "l4", "agy", HealthResult{
+			Agent: "agy", Model: "claude-opus-4-6-thinking", Kind: ErrKindUsageLimit,
+			Err: "Third-party quota reached. Resets in 72h.", ResetsAt: &reset, Source: HealthSourceSession,
+		})
+		s.RecordHealth(ctx, "l4", "work", HealthResult{
+			Agent: "claude", Kind: ErrKindAuth, Err: "401 invalid api key", Source: HealthSourceCheck,
+		})
+		failed, failingNames, _, loaded := s.MachineHealthSummary(ctx, "l4")
+		if !loaded {
+			t.Fatal("expected health loaded")
+		}
+		if len(failed) != 1 || len(failingNames) != 1 || failingNames[0] != "work" {
+			t.Fatalf("MachineHealthSummary = (failed=%d, names=%v), want only [work]", len(failed), failingNames)
+		}
+	})
+
+	t.Run("FallbackRestoreBlocked with empty model checks default model instead of blocking all AGY", func(t *testing.T) {
+		s, _ := launcherHealthHub(t)
+		s.CacheLauncherModelRows(ctx, "l4", "agy", []proto.AgentModel{
+			{ID: "gemini-4-neon-high", Default: true},
+			{ID: "claude-opus-4-6-thinking"},
+		})
+		s.RecordHealth(ctx, "l4", "agy", HealthResult{
+			Agent: "agy", Model: "claude-opus-4-6-thinking", Kind: ErrKindUsageLimit,
+			Err: "Third-party quota reached. Resets in 72h.", ResetsAt: &reset, Source: HealthSourceSession,
+		})
+		if _, blocked := s.FallbackRestoreBlocked(ctx, "l4", "agy", ""); blocked {
+			t.Fatal("FallbackRestoreBlocked with healthy default model blocked AGY due to non-default Claude quota")
+		}
+		s.RecordHealth(ctx, "l4", "agy", HealthResult{
+			Agent: "agy", Model: "gemini-4-neon-high", Kind: ErrKindUsageLimit,
+			Err: "Individual quota reached. Resets in 2h.", ResetsAt: &reset, Source: HealthSourceSession,
+		})
+		if _, blocked := s.FallbackRestoreBlocked(ctx, "l4", "agy", ""); !blocked {
+			t.Fatal("FallbackRestoreBlocked did not block when AGY default model is exhausted")
+		}
+	})
+
+	t.Run("inboxBackupReady keeps healthy Gemini AGY model ready when Claude is exhausted", func(t *testing.T) {
+		component, hub, _ := modelService(t)
+		hub.launcherList = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "agy", Assistant: true, BuiltinCompanion: true, InboxPolicy: true}}
+		setModel(t, component, "agent.new", assistantwire.ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-high"})
+		component.RecordHealth(ctx, "server", "agy", HealthResult{
+			Agent: "agy", Model: "claude-opus-4-6-thinking", Kind: ErrKindUsageLimit,
+			Err: "Third-party quota reached. Resets in 72h.", ResetsAt: &reset, Source: HealthSourceSession,
+		})
+		if !component.inboxBackupReady(ctx, "server") {
+			t.Fatal("inboxBackupReady disqualified server for healthy Gemini model due to exhausted Claude model")
+		}
+		component.RecordHealth(ctx, "server", "agy", HealthResult{
+			Agent: "agy", Model: "gemini-4-neon-high", Kind: ErrKindUsageLimit,
+			Err: "Individual quota reached. Resets in 2h.", ResetsAt: &reset, Source: HealthSourceSession,
+		})
+		if component.inboxBackupReady(ctx, "server") {
+			t.Fatal("inboxBackupReady kept server ready when configured Gemini model is exhausted")
+		}
+	})
+}

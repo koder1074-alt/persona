@@ -46,6 +46,9 @@ func (c *Component) FallbackRestoreBlocked(ctx context.Context, machine, launche
 	if model != "" && (h.AgyQuota() || !found || !h.Unusable() || (h.Kind == ErrKindUsageLimit && c.IsMultiModelQuotaLauncher(ctx, machine, launcher, h.Agent))) {
 		return c.ModelQuotaUnavailable(ctx, machine, launcher, model)
 	}
+	if found && h.AgyQuota() {
+		return h, c.AgyDefaultModelExhausted(ctx, machine, launcher, h.Agent)
+	}
 	return h, found && h.Unusable()
 }
 
@@ -471,22 +474,64 @@ func (r LauncherHealth) agyModelCooldown(key string) modelQuotaCooldown {
 	return modelQuotaCooldown{Failures: 1, CheckedAt: r.CheckedAt}
 }
 
-// A reset is only an estimate. Only a real successful call clears a model's quota failure.
+func (r LauncherHealth) agyModelReset(key string, checkedAt time.Time) (time.Time, bool) {
+	if r.Kind != ErrKindUsageLimit || r.State == HealthOK {
+		return time.Time{}, false
+	}
+	reset, ok := r.limitResets()[key]
+	if !ok || reset.IsZero() {
+		return time.Time{}, false
+	}
+	base := checkedAt
+	if base.IsZero() {
+		base = r.CheckedAt
+	}
+	if !base.IsZero() && reset.Sub(base) > HealthLimitMax {
+		return time.Time{}, false
+	}
+	return reset, true
+}
+
+func (r LauncherHealth) agyModelRetryAt(key string) time.Time {
+	cooldown := r.agyModelCooldown(key)
+	next := cooldown.retryAt()
+	if reset, ok := r.agyModelReset(key, cooldown.CheckedAt); ok {
+		if resetAt := reset.Add(LimitContinueAfter); resetAt.After(next) {
+			next = resetAt
+		}
+	}
+	return next
+}
+
+func (r LauncherHealth) agyFallbackRetryAt() time.Time {
+	next := r.CheckedAt.Add((modelQuotaCooldown{Failures: r.Fails}).Delay())
+	if reset, ok := r.LimitReset(); ok {
+		if resetAt := reset.Add(LimitContinueAfter); resetAt.After(next) {
+			next = resetAt
+		}
+	}
+	return next
+}
+
+// AgyQuotaProbe picks the earliest AGY model to probe and reports whether a periodic check is due.
+// Explicit future reset timestamps defer background probes until reset + LimitContinueAfter so
+// multi-day limits do not repeatedly cold-start probes every 30 minutes, while missing or elapsed
+// resets fall back to the bounded 5/10/20/30-minute cooldown. Only a real successful call clears
+// the limit itself; manual, reconnect, and on-demand paths remain immediate.
 func (r LauncherHealth) AgyQuotaProbe(now time.Time) (model string, due bool) {
 	var earliest time.Time
 	for _, key := range r.LimitFamilies() {
 		if !strings.HasPrefix(key, "model:") {
 			continue
 		}
-		cooldown := r.agyModelCooldown(key)
-		next := cooldown.retryAt()
+		next := r.agyModelRetryAt(key)
 		if model == "" || next.Before(earliest) {
 			model = strings.TrimPrefix(key, "model:")
 			earliest = next
 		}
 	}
 	if model == "" {
-		earliest = r.CheckedAt.Add((modelQuotaCooldown{Failures: r.Fails}).Delay())
+		earliest = r.agyFallbackRetryAt()
 	}
 	return model, !now.Before(earliest)
 }
@@ -560,11 +605,10 @@ func (s *Component) HealthRoundDelay(now time.Time, interval time.Duration) time
 				continue
 			}
 			hasModel = true
-			cooldown := h.agyModelCooldown(key)
-			consider(cooldown.retryAt())
+			consider(h.agyModelRetryAt(key))
 		}
 		if !hasModel {
-			consider(h.CheckedAt.Add((modelQuotaCooldown{Failures: h.Fails}).Delay()))
+			consider(h.agyFallbackRetryAt())
 		}
 	}
 	return delay

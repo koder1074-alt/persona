@@ -8,50 +8,70 @@ import (
 )
 
 func TestAGYQuotaCooldownAndManualResetRecovery(t *testing.T) {
-	for _, futureReset := range []bool{false, true} {
-		name := "past-estimate"
-		if futureReset {
-			name = "future-estimate"
+	t.Run("past-estimate", func(t *testing.T) {
+		s, f := launcherHealthHub(t)
+		f.hello.Agents.LauncherHealth.Enabled = nil
+		f.launcherList = append(f.launcherList, agyRuntimeLauncher)
+		reset := time.Now().Add(-time.Hour)
+		s.RecordHealth(t.Context(), "l4", "agy", HealthResult{Agent: "agy", Model: "gemini-4-carbon", Kind: ErrKindUsageLimit, Err: "usage limit reached", ResetsAt: &reset, Source: HealthSourceSession})
+		f.checks["l4/agy"] = proto.LauncherCheck{OK: true, Agent: "agy", Model: "gemini-4-carbon"}
+		s.HealthRound(t.Context(), true)
+		if n := checkedCount(f, "l4/agy"); n != 0 {
+			t.Fatalf("probe during cooldown: %d", n)
 		}
-		t.Run(name, func(t *testing.T) {
-			s, f := launcherHealthHub(t)
-			f.hello.Agents.LauncherHealth.Enabled = nil
-			f.launcherList = append(f.launcherList, agyRuntimeLauncher)
-			reset := time.Now().Add(-time.Hour)
-			if futureReset {
-				reset = time.Now().Add(48 * time.Hour)
-			}
-			s.RecordHealth(t.Context(), "l4", "agy", HealthResult{Agent: "agy", Model: "gemini-4-carbon", Kind: ErrKindUsageLimit, Err: "usage limit reached", ResetsAt: &reset, Source: HealthSourceSession})
-			f.checks["l4/agy"] = proto.LauncherCheck{OK: true, Agent: "agy", Model: "gemini-4-carbon"}
-			s.HealthRound(t.Context(), true)
-			if n := checkedCount(f, "l4/agy"); n != 0 {
-				t.Fatalf("probe during cooldown: %d", n)
-			}
-			h := healthState(s, "l4", "agy")
-			if _, blocked := h.AgyModelQuota("gemini-4-carbon"); !blocked {
-				t.Fatal("estimate alone cleared quota")
-			}
-			editHealth(s, "l4", "agy", func(h *LauncherHealth) {
-				c := h.ModelCooldowns["model:gemini-4-carbon"]
-				c.CheckedAt = time.Now().Add(-AgyQuotaCooldownInitial - time.Second)
-				h.ModelCooldowns["model:gemini-4-carbon"] = c
-			})
-			s.HealthRound(t.Context(), true)
-			if n := checkedCount(f, "l4/agy"); n != 1 {
-				t.Fatalf("due cooldown probe count: %d", n)
-			}
-			if h = healthState(s, "l4", "agy"); h.State != HealthOK || len(h.ModelCooldowns) != 0 {
-				t.Fatalf("successful call before estimated reset did not recover: %+v", h)
-			}
+		h := healthState(s, "l4", "agy")
+		if _, blocked := h.AgyModelQuota("gemini-4-carbon"); !blocked {
+			t.Fatal("estimate alone cleared quota")
+		}
+		editHealth(s, "l4", "agy", func(h *LauncherHealth) {
+			c := h.ModelCooldowns["model:gemini-4-carbon"]
+			c.CheckedAt = time.Now().Add(-AgyQuotaCooldownInitial - time.Second)
+			h.ModelCooldowns["model:gemini-4-carbon"] = c
 		})
-	}
+		s.HealthRound(t.Context(), true)
+		if n := checkedCount(f, "l4/agy"); n != 1 {
+			t.Fatalf("due cooldown probe count: %d", n)
+		}
+		if h = healthState(s, "l4", "agy"); h.State != HealthOK || len(h.ModelCooldowns) != 0 {
+			t.Fatalf("successful call after past estimate did not recover: %+v", h)
+		}
+	})
+
+	t.Run("future-estimate-defers-periodic-probe-until-reset", func(t *testing.T) {
+		s, f := launcherHealthHub(t)
+		f.hello.Agents.LauncherHealth.Enabled = nil
+		f.launcherList = append(f.launcherList, agyRuntimeLauncher)
+		reset := time.Now().Add(48 * time.Hour)
+		s.RecordHealth(t.Context(), "l4", "agy", HealthResult{Agent: "agy", Model: "gemini-4-carbon", Kind: ErrKindUsageLimit, Err: "usage limit reached", ResetsAt: &reset, Source: HealthSourceSession})
+		f.checks["l4/agy"] = proto.LauncherCheck{OK: true, Agent: "agy", Model: "gemini-4-carbon"}
+		s.HealthRound(t.Context(), true)
+		if n := checkedCount(f, "l4/agy"); n != 0 {
+			t.Fatalf("probe during cooldown: %d", n)
+		}
+		editHealth(s, "l4", "agy", func(h *LauncherHealth) {
+			c := h.ModelCooldowns["model:gemini-4-carbon"]
+			c.CheckedAt = time.Now().Add(-agyQuotaCooldownMax - time.Minute)
+			h.ModelCooldowns["model:gemini-4-carbon"] = c
+		})
+		s.HealthRound(t.Context(), true)
+		if n := checkedCount(f, "l4/agy"); n != 0 {
+			t.Fatalf("periodic round probed before future reset: %d", n)
+		}
+		// Manual check before reset still recovers immediately.
+		s.CheckMachine(t.Context(), f.devices[1], s.HealthConfig(t.Context()), false, "agy")
+		if n := checkedCount(f, "l4/agy"); n != 1 {
+			t.Fatalf("manual probe count: %d", n)
+		}
+		if h := healthState(s, "l4", "agy"); h.State != HealthOK || len(h.ModelCooldowns) != 0 {
+			t.Fatalf("successful manual call before estimated reset did not recover: %+v", h)
+		}
+	})
 }
 
 func TestAGYQuotaCooldownBackoffIsBoundedAndModelSpecific(t *testing.T) {
 	s, _ := launcherHealthHub(t)
 	ctx := t.Context()
-	reset := time.Now().Add(48 * time.Hour)
-	fail := HealthResult{Agent: "agy", Model: "gemini-4-carbon", Kind: ErrKindUsageLimit, Err: "usage limit reached", ResetsAt: &reset, Source: HealthSourceCheck}
+	fail := HealthResult{Agent: "agy", Model: "gemini-4-carbon", Kind: ErrKindUsageLimit, Err: "usage limit reached", Source: HealthSourceCheck}
 	for _, want := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 30 * time.Minute, 30 * time.Minute} {
 		h := s.RecordHealth(ctx, "l4", "agy", fail)
 		c := h.ModelCooldowns["model:gemini-4-carbon"]
@@ -95,8 +115,7 @@ func TestAGYSessionQuotaPastEstimateIsNotDiscarded(t *testing.T) {
 func TestAGYQuotaCooldownWakesAtBoundaryInsteadOfNextGeneralTick(t *testing.T) {
 	s, _ := launcherHealthHub(t)
 	now := time.Now()
-	reset := now.Add(48 * time.Hour)
-	s.RecordHealth(t.Context(), "l4", "agy", HealthResult{Agent: "agy", Model: "carbon", Kind: ErrKindUsageLimit, Err: "usage limit reached", ResetsAt: &reset})
+	s.RecordHealth(t.Context(), "l4", "agy", HealthResult{Agent: "agy", Model: "carbon", Kind: ErrKindUsageLimit, Err: "usage limit reached"})
 	editHealth(s, "l4", "agy", func(h *LauncherHealth) {
 		c := h.ModelCooldowns["model:carbon"]
 		c.CheckedAt = now.Add(-AgyQuotaCooldownInitial + 20*time.Second)
@@ -152,5 +171,88 @@ func TestAGYQuotaRecoveryForExplicitLauncher(t *testing.T) {
 				t.Fatal("exact model success did not clear the limit")
 			}
 		})
+	}
+}
+
+func TestAGYPeriodicCheckSkipsDistantResetButManualAndConfigResetStillWork(t *testing.T) {
+	s, f := launcherHealthHub(t)
+	ctx := t.Context()
+	f.hello.Agents.LauncherHealth.Enabled = nil
+	f.launcherList = append(f.launcherList, agyRuntimeLauncher)
+	distantReset := time.Now().UTC().Add(72 * time.Hour)
+	s.RecordHealth(ctx, "l4", "agy", HealthResult{
+		Agent:    "agy",
+		Model:    "claude-opus-4-6-thinking",
+		Kind:     ErrKindUsageLimit,
+		Err:      "Third-party quota reached. Resets in 72h.",
+		ResetsAt: &distantReset,
+		Source:   HealthSourceSession,
+	})
+	// First round brings l4 into online state while evidence is fresh (< HealthOnlineRecheck).
+	s.HealthRound(ctx, true)
+	if n := checkedCount(f, "l4/agy"); n != 0 {
+		t.Fatalf("fresh round probed distant-reset agy: %d", n)
+	}
+
+	// Age cooldown past 30m steady-state backoff while reset is still 72h away: periodic round must skip.
+	ago := time.Now().UTC().Add(-45 * time.Minute)
+	editHealth(s, "l4", "agy", func(h *LauncherHealth) {
+		h.CheckedAt = ago
+		h.Fails = 8
+		h.ModelCooldowns["model:claude-opus-4-6-thinking"] = modelQuotaCooldown{Failures: 8, CheckedAt: ago}
+	})
+	f.checks["l4/agy"] = proto.LauncherCheck{OK: false, Agent: "agy", Model: "claude-opus-4-6-thinking", Error: "Third-party quota reached. Resets in 72h."}
+	s.HealthRound(ctx, true)
+	if n := checkedCount(f, "l4/agy"); n != 0 {
+		t.Fatalf("periodic round probed agy despite 72h future limit_resets: probes=%d", n)
+	}
+
+	// Manual single-launcher Test again (only="agy") still probes immediately.
+	dev := f.devices[1]
+	if dev.ID != "l4" {
+		t.Fatalf("fixture device[1] = %q, want l4", dev.ID)
+	}
+	s.CheckMachine(ctx, dev, s.HealthConfig(ctx), false, "agy")
+	if n := checkedCount(f, "l4/agy"); n != 1 {
+		t.Fatalf("manual single-launcher check probes = %d, want 1", n)
+	}
+
+	// Forced machine-wide check (POST /api/v1/launchers/health/check sets cfg.Interval=0) also probes immediately.
+	forcedCfg := s.HealthConfig(ctx)
+	forcedCfg.Interval = 0
+	s.CheckMachine(ctx, dev, forcedCfg, false, "")
+	if n := checkedCount(f, "l4/agy"); n != 2 {
+		t.Fatalf("forced machine-wide check probes = %d, want 2", n)
+	}
+
+	// Once reset + LimitContinueAfter has elapsed, periodic round probes and recovers on passing check.
+	expiredReset := time.Now().UTC().Add(-2 * time.Minute)
+	editHealth(s, "l4", "agy", func(h *LauncherHealth) {
+		h.CheckedAt = ago
+		h.ResetsAt = &expiredReset
+		h.LimitResets["model:claude-opus-4-6-thinking"] = expiredReset
+		h.ModelCooldowns["model:claude-opus-4-6-thinking"] = modelQuotaCooldown{Failures: 8, CheckedAt: ago}
+	})
+	f.checks["l4/agy"] = proto.LauncherCheck{OK: true, Agent: "agy", Model: "claude-opus-4-6-thinking"}
+	s.HealthRound(ctx, true)
+	if n := checkedCount(f, "l4/agy"); n != 3 {
+		t.Fatalf("post-reset periodic round probes = %d, want 3", n)
+	}
+	if h := healthState(s, "l4", "agy"); h.State != HealthOK || len(h.LimitModels) != 0 {
+		t.Fatalf("post-reset passing probe did not clear quota: %+v", h)
+	}
+
+	// Managed AGY setup change (e.g. new key/env) drops stale per-model quota limits immediately.
+	s.RecordHealth(ctx, "l4", "agy-managed", HealthResult{
+		Agent:    "agy",
+		Model:    "claude-opus-4-6-thinking",
+		Kind:     ErrKindUsageLimit,
+		Err:      "Third-party quota reached. Resets in 72h.",
+		ResetsAt: &distantReset,
+		Source:   HealthSourceSession,
+	})
+	s.forgetLauncherFailures(ctx, "agy-managed")
+	if h, ok := s.LauncherHealth(ctx, "l4", "agy-managed"); ok && h.State != HealthOK {
+		t.Fatalf("forgetLauncherFailures kept managed AGY quota record after setup change: %+v", h)
 	}
 }

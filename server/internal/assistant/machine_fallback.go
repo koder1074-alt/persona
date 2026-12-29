@@ -211,7 +211,7 @@ func (s *Service) compatibleFallbackLauncher(ctx context.Context, machine string
 		if name == "" || proto.IsExternalLauncher(name) || newSpace && s.models().ModelPickRefusal(ctx, machine, name, s.lang(ctx), true) != nil {
 			continue
 		}
-		if h, found := s.models().LauncherHealth(ctx, machine, name); found && h.Unusable() {
+		if h, found := s.models().LauncherHealth(ctx, machine, name); found && h.Unusable() && (!h.AgyQuota() || len(h.LimitFamilies()) == 0 || s.models().AgyDefaultModelExhausted(ctx, machine, name, h.Agent)) {
 			skipped = append(skipped, name+": "+cmp.Or(h.Kind, h.State))
 			continue
 		}

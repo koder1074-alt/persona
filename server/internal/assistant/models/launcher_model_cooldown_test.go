@@ -37,14 +37,24 @@ func TestAGYQuotaWarningRecordsModelResetAndCooldown(t *testing.T) {
 	}
 }
 
-func TestAGYQuotaCooldownChoosesDueModelWithoutUsingReset(t *testing.T) {
+func TestAGYQuotaCooldownChoosesEarliestDueModel(t *testing.T) {
 	now := time.Now()
 	reset := now.Add(48 * time.Hour)
-	h := LauncherHealth{Launcher: "agy", Kind: ErrKindUsageLimit, State: HealthFailing, CheckedAt: now, ResetsAt: &reset,
-		LimitModels: []string{"model:carbon", "model:hydrogen"}, ModelCooldowns: map[string]modelQuotaCooldown{
-			"model:carbon": {Failures: 4, CheckedAt: now}, "model:hydrogen": {Failures: 1, CheckedAt: now.Add(-16 * time.Minute)}}}
+	h := LauncherHealth{
+		Launcher:    "agy",
+		Agent:       "agy",
+		Kind:        ErrKindUsageLimit,
+		State:       HealthFailing,
+		CheckedAt:   now,
+		LimitModels: []string{"model:carbon", "model:hydrogen"},
+		LimitResets: map[string]time.Time{"model:carbon": reset},
+		ModelCooldowns: map[string]modelQuotaCooldown{
+			"model:carbon":   {Failures: 4, CheckedAt: now.Add(-time.Hour)},
+			"model:hydrogen": {Failures: 1, CheckedAt: now.Add(-16 * time.Minute)},
+		},
+	}
 	if model, due := h.AgyQuotaProbe(now); !due || model != "hydrogen" {
-		t.Fatalf("probe=%q due=%v", model, due)
+		t.Fatalf("probe=%q due=%v, want hydrogen/true", model, due)
 	}
 }
 
@@ -190,6 +200,116 @@ func TestAGYHealthRoundDelayMatchesAgyQuotaProbe(t *testing.T) {
 		}
 		if wait := c.HealthRoundDelay(now, DefaultHealthInterval); wait != HealthTick {
 			t.Fatalf("HealthRoundDelay = %v, want HealthTick (%v) matching AgyQuotaProbe", wait, HealthTick)
+		}
+	})
+}
+
+func TestAGYQuotaProbeDefersPeriodicChecksUntilFutureLimitReset(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	checkedAt := now.Add(-35 * time.Minute) // past 30m steady-state cooldown
+	distantReset := now.Add(72 * time.Hour)
+
+	t.Run("distant limit_resets skips periodic probe until reset plus settle buffer", func(t *testing.T) {
+		h := LauncherHealth{
+			Machine:     "worker",
+			Launcher:    "agy",
+			Channel:     "native:agy",
+			Agent:       "agy",
+			State:       HealthFailing,
+			Kind:        ErrKindUsageLimit,
+			CheckedAt:   checkedAt,
+			Fails:       10,
+			ResetsAt:    &distantReset,
+			LimitModels: []string{"model:claude-opus-4-6-thinking"},
+			LimitResets: map[string]time.Time{"model:claude-opus-4-6-thinking": distantReset},
+			ModelCooldowns: map[string]modelQuotaCooldown{
+				"model:claude-opus-4-6-thinking": {Failures: 10, CheckedAt: checkedAt},
+			},
+		}
+
+		// At +35m, +24h, and right before reset+LimitContinueAfter: must not be due, yet still names the model.
+		for _, probeAt := range []time.Time{
+			now,
+			now.Add(24 * time.Hour),
+			distantReset,
+			distantReset.Add(LimitContinueAfter - time.Second),
+		} {
+			model, due := h.AgyQuotaProbe(probeAt)
+			if due {
+				t.Fatalf("AgyQuotaProbe(%v) unexpectedly due before reset+LimitContinueAfter (%v)", probeAt, distantReset.Add(LimitContinueAfter))
+			}
+			if model != "claude-opus-4-6-thinking" {
+				t.Fatalf("AgyQuotaProbe(%v) model = %q, want claude-opus-4-6-thinking", probeAt, model)
+			}
+		}
+
+		// Once reset + LimitContinueAfter arrives, periodic probe becomes due.
+		model, due := h.AgyQuotaProbe(distantReset.Add(LimitContinueAfter))
+		if !due || model != "claude-opus-4-6-thinking" {
+			t.Fatalf("AgyQuotaProbe at reset+LimitContinueAfter = (%q, %v), want (claude-opus-4-6-thinking, true)", model, due)
+		}
+
+		// HealthRoundDelay stays at HealthTick while far away and wakes promptly near reset+LimitContinueAfter.
+		host := newHealthCleanupHost(t)
+		host.standalone = true
+		c := New(host)
+		c.health.Mu.Lock()
+		c.health.Loaded = true
+		c.health.Recs = map[string]*LauncherHealth{ChannelHealthKey("worker", "native:agy"): &h}
+		c.health.Mu.Unlock()
+
+		if wait := c.HealthRoundDelay(now, DefaultHealthInterval); wait != HealthTick {
+			t.Fatalf("HealthRoundDelay(far) = %v, want HealthTick (%v)", wait, HealthTick)
+		}
+		near := distantReset.Add(LimitContinueAfter - 20*time.Second)
+		if wait := c.HealthRoundDelay(near, DefaultHealthInterval); wait != 20*time.Second {
+			t.Fatalf("HealthRoundDelay(near) = %v, want 20s", wait)
+		}
+	})
+
+	t.Run("another model without reset or with expired reset is still probed on schedule", func(t *testing.T) {
+		pastReset := now.Add(-10 * time.Minute)
+		h := LauncherHealth{
+			Machine:     "worker",
+			Launcher:    "agy",
+			Agent:       "agy",
+			State:       HealthFailing,
+			Kind:        ErrKindUsageLimit,
+			CheckedAt:   checkedAt,
+			LimitModels: []string{"model:claude-opus-4-6-thinking", "model:gemini-4-carbon"},
+			LimitResets: map[string]time.Time{
+				"model:claude-opus-4-6-thinking": distantReset,
+				"model:gemini-4-carbon":          pastReset,
+			},
+			ModelCooldowns: map[string]modelQuotaCooldown{
+				"model:claude-opus-4-6-thinking": {Failures: 10, CheckedAt: checkedAt},
+				"model:gemini-4-carbon":          {Failures: 1, CheckedAt: checkedAt},
+			},
+		}
+		model, due := h.AgyQuotaProbe(now)
+		if !due || model != "gemini-4-carbon" {
+			t.Fatalf("AgyQuotaProbe = (%q, %v), want (gemini-4-carbon, true)", model, due)
+		}
+	})
+
+	t.Run("reset beyond HealthLimitMax falls back to bounded cooldown", func(t *testing.T) {
+		bogusReset := now.Add(HealthLimitMax + 24*time.Hour)
+		h := LauncherHealth{
+			Machine:     "worker",
+			Launcher:    "agy",
+			Agent:       "agy",
+			State:       HealthFailing,
+			Kind:        ErrKindUsageLimit,
+			CheckedAt:   checkedAt,
+			LimitModels: []string{"model:claude-opus-4-6-thinking"},
+			LimitResets: map[string]time.Time{"model:claude-opus-4-6-thinking": bogusReset},
+			ModelCooldowns: map[string]modelQuotaCooldown{
+				"model:claude-opus-4-6-thinking": {Failures: 4, CheckedAt: checkedAt},
+			},
+		}
+		model, due := h.AgyQuotaProbe(now)
+		if !due || model != "claude-opus-4-6-thinking" {
+			t.Fatalf("AgyQuotaProbe with >HealthLimitMax reset = (%q, %v), want due", model, due)
 		}
 	})
 }
