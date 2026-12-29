@@ -37,8 +37,14 @@ func Classify(o Observation) Fact {
 	re, _ := errors.AsType[*rpc.Error](o.err)
 	if re != nil && re.Code != "" {
 		var detail struct{ Where, Kind string }
+		var data map[string]any
 		if (re.Code == proto.CodeLauncherMissing || re.Code == proto.CodeClaudeMissing) && json.Unmarshal(re.Data, &detail) == nil {
 			return codedFact(re.Code, detail.Where, detail.Kind)
+		}
+		if re.Code == proto.CodeAgentStartStalled && json.Unmarshal(re.Data, &data) == nil && terminalReviewReason(data["reason"], data["terminal_action"]) {
+			f := codedFact(re.Code, "", "")
+			f.kind, f.command = KindTerminalReview(), CommandCodex()
+			return f
 		}
 		return codedFact(re.Code, "", "")
 	}
@@ -47,6 +53,11 @@ func Classify(o Observation) Fact {
 		// A failed start can share a session row with an older turn.
 		switch {
 		case s.StartErrorCode != "":
+			if s.StartErrorCode == proto.CodeAgentStartStalled && terminalReviewReason(s.StartErrorArgs["reason"], s.StartErrorArgs["terminal_action"]) {
+				f := codedFact(s.StartErrorCode, "", "")
+				f.kind, f.command = KindTerminalReview(), CommandCodex()
+				return f
+			}
 			return codedFact(s.StartErrorCode, s.StartErrorArgs["where"], s.StartErrorArgs["kind"])
 		case s.StartError != "":
 			sessionText = s.StartError
@@ -209,4 +220,8 @@ func codedFact(code, where, problem string) Fact {
 		}
 	}
 	return f
+}
+
+func terminalReviewReason(reason, action any) bool {
+	return reason == proto.StartReasonTerminalActionReview && action == "review" || reason == proto.StartReasonHooksReview
 }

@@ -28,7 +28,6 @@ const (
 	cardCatCount        = 8
 )
 
-// The sources: one constant per code point that pushes to the owner. Each has its kind in cardCategories, and the
 const (
 	cardSecretForm         = "secret_form"        // the manager's own secret or form card (secret_run, secret_store, secret_handoff)
 	cardAgentSecretForm    = "agent_secret_form"  // an Agent's card asking for a password, fields or an MCP form (elicitation)
@@ -87,6 +86,7 @@ const (
 	cardKBOutage           = "kb_outage"                         // knowledge_wire.go: a prolonged knowledge base outage
 	cardSpendingCap        = platform.CardSourceSpendingCap      // models/spending_cap.go: global spending-cap threshold crossed (#32095)
 	cardTerminalCooldown   = platform.CardSourceTerminalCooldown // models/terminal_cooldown_notify.go: opt-in terminal model cooldown alert (#32524)
+	cardTerminalReview     = platform.CardSourceTerminalReview   // models/launcher_terminal_review_notice.go: Codex hooks need the owner's review
 	cardExternalReceipt    = "external_receipt"                  // push_delivery_followup.go: deterministic receipt for an owner-resolved outward-write approval
 	cardLarkUndelivered    = "lark_undelivered"                  // lark_chat.go: an inbound Lark message could not be delivered
 	cardUntagged           = "untagged"                          // a push no source was named for
@@ -116,7 +116,7 @@ const (
 	cardAgentCardsToOwner    = "agent_cards_to_owner"              // ask_owner.go: owner switched on "Agents' cards come straight to me" (#20354)
 )
 
-// cardCategories is the pure source-to-bucket table in cardpolicy (kinds 1-6 owner decisions, 7 alerts/reminders, 0 none);
+// Every push source is a constant above. cardCategories is its pure source-to-bucket table (kinds 1-6 decisions, 7 alerts/reminders, 0 none);
 var cardCategories = cardpolicy.CategoryTable
 
 // cardCategoryOf is source's kind, 0 for none of the six or a source the table does not know.

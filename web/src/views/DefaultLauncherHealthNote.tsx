@@ -72,6 +72,8 @@ export function dominantKindText(kind: string): string {
       return t("settings-modelconfiguration.fleet_kind_model_route");
     case "not_in_terminal":
       return t("settings-modelconfiguration.fleet_kind_not_in_terminal");
+    case "terminal_review":
+      return t("lib-launcher-health.terminal_review");
     case "cli_outdated":
       return t("settings-modelconfiguration.fleet_kind_cli_outdated");
     default:

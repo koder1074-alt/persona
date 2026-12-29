@@ -561,10 +561,14 @@ type Session struct {
 
 // Session.TurnErrorKind values.
 const (
-	TurnErrorTransient     = "transient"     // the model service failed for a moment: worth a "Continue"
-	TurnErrorUser          = "user"          // sign-in, context window, the model…: the user must act
-	TurnErrorUsageLimit    = "usage_limit"   // a subscription's usage limit: it goes on once the limit resets (TurnErrorResetsAt)
-	TurnErrorUnrecoverable = "unrecoverable" // this conversation cannot continue; start a new one
+	// StartReasonHooksReview is the structured agent_start_stalled detail for Codex waiting at its terminal hooks review.
+	StartReasonHooksReview = "hooks_review"
+	// StartReasonTerminalActionReview is the generic start reason for a terminal prompt awaiting human review.
+	StartReasonTerminalActionReview = "terminal_action_review"
+	TurnErrorTransient              = "transient"     // the model service failed for a moment: worth a "Continue"
+	TurnErrorUser                   = "user"          // sign-in, context window, the model…: the user must act
+	TurnErrorUsageLimit             = "usage_limit"   // a subscription's usage limit: it goes on once the limit resets (TurnErrorResetsAt)
+	TurnErrorUnrecoverable          = "unrecoverable" // this conversation cannot continue; start a new one
 	// The hub's word on a task Agent's turn that ended with no reply, tool call or image (#2349, #10187): no error the
 	// model service reported, and no "Done" either.
 	TurnErrorNoOutput = "no_output" // the model service answered nothing: interrupted, worth a "Continue"

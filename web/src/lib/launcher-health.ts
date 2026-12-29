@@ -9,6 +9,9 @@ import type { Launcher } from "./types";
 /** `LauncherHealth.kind` of a launcher a new terminal tab's shell can't run, though the login shell can (#1642). */
 export const NOT_IN_TERMINAL = "not_in_terminal";
 
+/** Codex is waiting for a person to review changed hooks in its own terminal. */
+export const TERMINAL_REVIEW = "terminal_review";
+
 /** Neutral state/kind for a native sign-in channel that is not logged in on a computer. */
 export const NOT_LOGGED_IN = "not_logged_in";
 
@@ -29,6 +32,8 @@ export function blockReason(kind: string): string {
   switch (kind) {
     case NOT_IN_TERMINAL:
       return t("lib-launcher-health.not_in_terminal");
+    case TERMINAL_REVIEW:
+      return t("lib-launcher-health.terminal_review");
     case NOT_LOGGED_IN:
       return t("lib-launcher-health.not_logged_in");
     case "auth":

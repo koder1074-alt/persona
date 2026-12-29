@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockReason, initialLauncher, isLauncherNotLoggedIn, isUnavailableNotLoggedIn, launcherBlock, NOT_IN_TERMINAL, NOT_LOGGED_IN, usableFirst } from "./launcher-health";
+import { blockReason, TERMINAL_REVIEW, initialLauncher, isLauncherNotLoggedIn, isUnavailableNotLoggedIn, launcherBlock, NOT_IN_TERMINAL, NOT_LOGGED_IN, usableFirst } from "./launcher-health";
 import { launcherBlockedReason, launcherErrorText } from "./machine-alerts";
 import type { Launcher } from "./types";
 
@@ -38,6 +38,12 @@ describe("launcherBlock", () => {
     }))!;
     expect(noise.detail).not.toContain("\u001b");
     expect(noise.detail).toContain("Error: 401");
+  });
+
+  it("gives Codex hook review its own terminal-action reason", () => {
+    const b = launcherBlock(l("codex", { state: "blocked", kind: TERMINAL_REVIEW }))!;
+    expect(b.reason).toBe("需要本人在该电脑的终端完成审核");
+    expect(b.notInTerminal).toBe(false);
   });
 
   it("gives other blocked classes their own line, and a generic one for a class it doesn't know", () => {

@@ -112,6 +112,35 @@ func TestClassifyTerminalDiagnostics(t *testing.T) {
 	}
 }
 
+func TestClassifyCodexHooksReview(t *testing.T) {
+	newFact := func() Fact {
+		f := codedFact(proto.CodeAgentStartStalled, "", "")
+		f.kind, f.command = KindTerminalReview(), CommandCodex()
+		return f
+	}
+	err := &rpc.Error{Code: proto.CodeAgentStartStalled, Message: "Hooks need review", Data: json.RawMessage(`{"delivered":"none","reason":"hooks_review"}`)}
+	session := &proto.Session{StartErrorCode: proto.CodeAgentStartStalled, StartError: "Hooks need review", StartErrorArgs: map[string]string{"reason": "hooks_review"}}
+	for name, got := range map[string]Fact{
+		"rpc":     Classify(Observe(err, nil, "")),
+		"session": Classify(Observe(nil, session, "")),
+	} {
+		if want := newFact(); got != want {
+			t.Fatalf("%s: got %+v, want %+v", name, got, want)
+		}
+		if !got.RetainsStartSite() || KindString(got) != "terminal_review" {
+			t.Fatalf("%s lost terminal-only semantics: %+v kind=%s", name, got, KindString(got))
+		}
+	}
+	ordinary := Classify(Observe(&rpc.Error{Code: proto.CodeAgentStartStalled, Data: json.RawMessage(`{"reason":"timeout"}`)}, nil, ""))
+	if ordinary.Is(KindTerminalReview()) || !ordinary.Is(KindAgentStalled()) {
+		t.Fatalf("ordinary stalled start misclassified: %+v", ordinary)
+	}
+	generic := Classify(Observe(&rpc.Error{Code: proto.CodeAgentStartStalled, Data: json.RawMessage(`{"reason":"terminal_action_review","terminal_action":"review"}`)}, nil, ""))
+	if !generic.Is(KindTerminalReview()) || KindString(generic) != "terminal_review" {
+		t.Fatalf("generic terminal review was not classified: %+v", generic)
+	}
+}
+
 func TestClassifyTransport(t *testing.T) {
 	for _, tc := range []struct {
 		err  error

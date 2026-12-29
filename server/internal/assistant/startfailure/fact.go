@@ -62,7 +62,7 @@ func (f Fact) SuggestsSignIn() bool { return f.kind == KindSignedOut() || f.sign
 // RetainsStartSite reports whether the node keeps the tab for inspection or
 // an answer. Whether a particular tab is still available depends on its lease.
 func (f Fact) RetainsStartSite() bool {
-	return f.kind == KindShellWaiting() || f.kind == KindAgentStalled()
+	return f.kind == KindShellWaiting() || f.kind == KindAgentStalled() || f.kind == KindTerminalReview()
 }
 
 // Kind fixes the scope and persistence of a cause for every source of
@@ -102,6 +102,7 @@ func KindUsageLimit() Kind          { return Kind{25, ScopeAccount(), UntilReset
 func KindQuotaExhausted() Kind      { return Kind{26, ScopeAccount(), Persistent()} }
 func KindUpstreamUnavailable() Kind { return Kind{27, ScopeUpstream(), Transient()} }
 func KindTimeout() Kind             { return Kind{28, ScopeLauncher(), Persistent()} }
+func KindTerminalReview() Kind      { return Kind{29, ScopeLauncher(), Persistent()} }
 
 // Scope identifies what the evidence concerns.
 type Scope struct{ id uint8 }

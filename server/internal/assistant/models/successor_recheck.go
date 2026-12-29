@@ -20,10 +20,10 @@ import (
 // recheck runs on, so the next message has its result.
 const SuccessorRecheckWait = 7 * time.Second
 
-// startRecheckable reports whether a probe can settle r. A terminal-shell failure clears only with a real start, and a
+// startRecheckable reports whether a probe can settle r. Terminal-only failures clear only with a real start, and a
 // sign-in or a usage limit keeps its own check interval, so a start refused for one of those stays refused.
 func startRecheckable(r LauncherHealth) bool {
-	return r.Unusable() && r.State != HealthNotLoggedIn && r.Kind != ErrKindNotInTerminal && r.Kind != ErrKindUsageLimit && !r.AgyQuota()
+	return r.Unusable() && r.State != HealthNotLoggedIn && r.Kind != ErrKindNotInTerminal && r.Kind != ErrKindTerminalReview && r.Kind != ErrKindUsageLimit && !r.AgyQuota()
 }
 
 // freshStartFailureLocked reports, with the health book's lock held, whether r is a start's failure that no recheck has

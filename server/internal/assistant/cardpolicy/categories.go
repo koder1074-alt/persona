@@ -44,6 +44,7 @@ var CategoryTable = map[string]int{
 	"minutes_ready":              LedgerCatSubscribed,
 	"weekly_review":              LedgerCatSubscribed,
 	"terminal_cooldown":          LedgerCatSubscribed,
+	"launcher_terminal_review":   LedgerCatSubscribed,
 	"external_receipt":           LedgerCatSubscribed,
 	"day_recap":                  LedgerCatSubscribed,
 	"brief_fallback":             LedgerCatSubscribed,

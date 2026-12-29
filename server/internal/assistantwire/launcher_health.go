@@ -60,6 +60,8 @@ const (
 	LauncherErrorUpstream LauncherErrorKind = "upstream"
 	// LauncherErrorNotInTerminal: a start's new terminal tab could not run the launcher.
 	LauncherErrorNotInTerminal LauncherErrorKind = "not_in_terminal"
+	// LauncherErrorTerminalReview: a launcher needs a person to review or confirm something in its own terminal.
+	LauncherErrorTerminalReview LauncherErrorKind = "terminal_review"
 )
 
 // Valid reports whether k is empty or one of the error classes.
@@ -67,7 +69,7 @@ func (k LauncherErrorKind) Valid() bool {
 	switch k {
 	case "", LauncherErrorOnboarding, LauncherErrorModelRoute, LauncherErrorAuth, LauncherErrorNotLoggedIn,
 		LauncherErrorCLIOutdated, LauncherErrorTimeout, LauncherErrorOther, LauncherErrorUsageLimit, LauncherErrorUpstream,
-		LauncherErrorNotInTerminal:
+		LauncherErrorNotInTerminal, LauncherErrorTerminalReview:
 		return true
 	}
 	return false

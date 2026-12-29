@@ -615,11 +615,11 @@ func codexNotLoggedIn() error {
 	return refusal(proto.CodeCodexNotLoggedIn, i18n.T(i18n.Default, "node-codex-start.not_logged_in"), nil)
 }
 
-const codexHooksReviewReason = "hooks_review"
+const codexHooksReviewReason = proto.StartReasonHooksReview
 
 // codexHooksReview is the fallback when a paused start cannot be resumed.
 func codexHooksReview(ctx context.Context) error {
-	return refusal(proto.CodeAgentStartStalled, i18n.T(i18n.From(ctx), "node-codex-start.hooks_review"), map[string]any{"reason": codexHooksReviewReason})
+	return refusal(proto.CodeAgentStartStalled, i18n.T(i18n.From(ctx), "node-codex-start.hooks_review"), map[string]any{"reason": codexHooksReviewReason, "terminal_action": "review"})
 }
 
 func isCodexHooksReviewRefusal(err error) bool {

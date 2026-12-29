@@ -7,5 +7,6 @@
   "timeout": "Didn't answer in its last check",
   "other": "Failed its last check on this computer",
   "title_terminal": "Not available in the terminal",
-  "title_failed": "Unavailable on this computer"
+  "title_failed": "Unavailable on this computer",
+  "terminal_review": "Needs a person to review a prompt in this computer's terminal"
 }

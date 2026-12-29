@@ -24,5 +24,8 @@
   "unhealthy_not_logged_in": "Not signed in on {machine}",
   "unhealthy_other": "Failed its last check on {machine}",
   "unhealthy_with_error": "{reason}: {error}",
-  "err_pin_no_pick": "This conversation has no model of its own to pin. Pick a model for it first."
+  "err_pin_no_pick": "This conversation has no model of its own to pin. Pick a model for it first.",
+  "unhealthy_terminal_review": "Its terminal needs a one-time review on {machine}",
+  "terminal_review_notice_title": "{launcher} needs a terminal review",
+  "terminal_review_notice_body": "Open the {launcher} terminal on {machine} and review the waiting prompt. Persona cannot approve, trust, select or dismiss it for you. It becomes available again after a successful start or health check."
 }

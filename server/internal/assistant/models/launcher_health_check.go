@@ -548,7 +548,7 @@ func (c *Component) CheckMachine(ctx context.Context, d assistantwire.Device, cf
 			case ok && since < interval && !retryDue(now, r.quotaResetRetryAt()) && !(cameOnline && since >= HealthOnlineRecheck):
 				continue
 			}
-			if ok && r.Kind == ErrKindNotInTerminal && r.Failing() {
+			if ok && (r.Kind == ErrKindNotInTerminal || r.Kind == ErrKindTerminalReview) && r.Failing() {
 				continue // the login shell's check cannot tell (recordHealth): it waits for a start, or goes stale
 			}
 		}
@@ -940,7 +940,7 @@ func (c *Component) runHealthRecheckKey(ctx context.Context, machine, launcher, 
 // terminal-shell failure cannot be settled by the probe's login shell; only a real start clears it.
 func (c *Component) LauncherUnusableNow(ctx context.Context, machine, launcher string) (LauncherHealth, bool) {
 	r, bad := c.LauncherUnusable(ctx, machine, launcher)
-	if !bad || r.Kind == ErrKindNotInTerminal {
+	if !bad || r.Kind == ErrKindNotInTerminal || r.Kind == ErrKindTerminalReview {
 		return r, bad
 	}
 	if r.Kind == ErrKindUsageLimit && time.Since(r.CheckedAt) < HealthRecheckThrottle {
@@ -1197,14 +1197,15 @@ func UnhealthyUnavailable(lang i18n.Lang, where string, left []UnhealthyLauncher
 const unhealthyLineMax = 160
 
 var unhealthyReasonKeys = map[string]string{
-	ErrKindAuth:        "assistant-model_pick.unhealthy_auth",
-	ErrKindModelRoute:  "assistant-model_pick.unhealthy_model_route",
-	ErrKindCLIOutdated: "assistant-model_pick.unhealthy_cli_outdated",
-	ErrKindTimeout:     "assistant-model_pick.unhealthy_timeout",
-	ErrKindUsageLimit:  "assistant-model_pick.unhealthy_usage_limit",
-	ErrKindUpstream:    "assistant-model_pick.unhealthy_upstream",
-	ErrKindOnboarding:  "assistant-model_pick.unhealthy_onboarding",
-	ErrKindNotLoggedIn: "assistant-model_pick.unhealthy_not_logged_in",
+	ErrKindAuth:           "assistant-model_pick.unhealthy_auth",
+	ErrKindModelRoute:     "assistant-model_pick.unhealthy_model_route",
+	ErrKindCLIOutdated:    "assistant-model_pick.unhealthy_cli_outdated",
+	ErrKindTimeout:        "assistant-model_pick.unhealthy_timeout",
+	ErrKindUsageLimit:     "assistant-model_pick.unhealthy_usage_limit",
+	ErrKindUpstream:       "assistant-model_pick.unhealthy_upstream",
+	ErrKindOnboarding:     "assistant-model_pick.unhealthy_onboarding",
+	ErrKindTerminalReview: "assistant-model_pick.unhealthy_terminal_review",
+	ErrKindNotLoggedIn:    "assistant-model_pick.unhealthy_not_logged_in",
 }
 
 // UnhealthyReasonKey is the catalog key that words a failure class in a picker row; an unknown class is "other".

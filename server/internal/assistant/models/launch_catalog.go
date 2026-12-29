@@ -783,13 +783,13 @@ func WithDeferUnhealthyWhen(ctx context.Context, deferCheck bool) context.Contex
 }
 
 // WithRetryDeferUnhealthy enables UnhealthyPolicyPrefer for the exact failure kind(s) a manual or automatic retry
-// may re-attempt (not_in_terminal for manual retry, timeout for automatic retry).
+// may re-attempt (not_in_terminal and terminal_review for manual retry, timeout for automatic retry).
 func WithRetryDeferUnhealthy(ctx context.Context, retry, autoRetrying bool) context.Context {
 	switch {
 	case retry && autoRetrying:
 		return WithDeferUnhealthyKinds(ctx, ErrKindNotInTerminal, ErrKindTimeout)
 	case retry:
-		return WithDeferUnhealthyKinds(ctx, ErrKindNotInTerminal)
+		return WithDeferUnhealthyKinds(ctx, ErrKindNotInTerminal, ErrKindTerminalReview)
 	case autoRetrying:
 		return WithDeferUnhealthyKinds(ctx, ErrKindTimeout)
 	default:

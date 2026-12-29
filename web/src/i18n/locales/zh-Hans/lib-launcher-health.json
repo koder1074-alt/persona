@@ -7,5 +7,6 @@
   "timeout": "上次检查未响应",
   "other": "上次在该电脑上检查未通过",
   "title_terminal": "终端中不可用",
-  "title_failed": "该电脑上不可用"
+  "title_failed": "该电脑上不可用",
+  "terminal_review": "需要本人在该电脑的终端完成审核"
 }

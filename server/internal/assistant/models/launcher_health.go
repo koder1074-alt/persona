@@ -63,6 +63,9 @@ const (
 	// a check passing says nothing of it, and no repair the manager has reaches it. Blocked at once; a start with it
 	// that works clears it (or it goes stale).
 	ErrKindNotInTerminal = string(assistantwire.LauncherErrorNotInTerminal)
+	// ErrKindTerminalReview: Codex needs a person to review changed hooks in its own terminal. No automatic repair or
+	// model probe can make that decision; a real start after the person finishes clears the record.
+	ErrKindTerminalReview = string(assistantwire.LauncherErrorTerminalReview)
 )
 
 var (
@@ -181,6 +184,11 @@ type LauncherHealth struct {
 	// "Not logged in", an older node's check), which hides nothing until a sign-in check confirms it. Kept with the
 	// records (HealthStore.SignedOut), never on the wire: the pickers and dispatch read it through SignedOut.
 	SignedOutAt time.Time `json:"-"`
+	// TerminalReviewNotifiedAt and TerminalReviewNoticeActive durably deduplicate the owner reminder. The timestamp survives
+	// recovery for the cooldown; Active stays true until a successful result or a different failure ends this occurrence.
+	TerminalReviewNotifiedAt   time.Time `json:"terminal_review_notified_at,omitzero"`
+	TerminalReviewNoticeActive bool      `json:"terminal_review_notice_active,omitempty"`
+	terminalReviewNotify       bool
 }
 
 // SignedOut reports whether an explicit sign-in check found this native channel signed out within
@@ -1460,7 +1468,7 @@ func (r LauncherHealth) RepairNow() bool {
 		return false
 	}
 	switch r.Kind {
-	case ErrKindUsageLimit, ErrKindOnboarding, ErrKindUpstream, ErrKindNotLoggedIn:
+	case ErrKindUsageLimit, ErrKindOnboarding, ErrKindUpstream, ErrKindNotLoggedIn, ErrKindTerminalReview:
 		return false
 	case ErrKindModelRoute, ErrKindAuth, ErrKindCLIOutdated:
 		return true

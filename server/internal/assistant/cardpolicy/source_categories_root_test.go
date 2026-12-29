@@ -193,7 +193,7 @@ func TestCardCategoriesOfTheSixKinds(t *testing.T) {
 		cardDecisionOutward:   cardpolicy.LedgerCatOutward, cardDecisionIrreversible: cardpolicy.LedgerCatIrrevers,
 		cardAskEscalatedDirection: cardpolicy.LedgerCatDirection, cardAskEscalatedOwnerKnows: cardpolicy.LedgerCatOwnerKnows,
 		cardAskEscalatedOutward: cardpolicy.LedgerCatOutward, cardAskEscalatedIrreversible: cardpolicy.LedgerCatIrrevers,
-		cardTodoRemind: cardpolicy.LedgerCatSubscribed, cardHealthWater: cardpolicy.LedgerCatSubscribed, cardPageAlert: cardpolicy.LedgerCatSubscribed, cardExternalWatch: cardpolicy.LedgerCatSubscribed, cardExternalReceipt: cardpolicy.LedgerCatSubscribed, cardLarkUndelivered: cardpolicy.LedgerCatSubscribed, cardMinutesReady: cardpolicy.LedgerCatSubscribed,
+		cardTodoRemind: cardpolicy.LedgerCatSubscribed, "launcher_terminal_review": cardpolicy.LedgerCatSubscribed, cardHealthWater: cardpolicy.LedgerCatSubscribed, cardPageAlert: cardpolicy.LedgerCatSubscribed, cardExternalWatch: cardpolicy.LedgerCatSubscribed, cardExternalReceipt: cardpolicy.LedgerCatSubscribed, cardLarkUndelivered: cardpolicy.LedgerCatSubscribed, cardMinutesReady: cardpolicy.LedgerCatSubscribed,
 		cardDayRecap: cardpolicy.LedgerCatSubscribed, cardBriefFallback: cardpolicy.LedgerCatSubscribed, cardAgentDone: cardpolicy.LedgerCatSubscribed, cardAgentCardsToOwner: cardpolicy.LedgerCatSubscribed,
 		cardConfirmOutbound: cardpolicy.LedgerCatNone, cardSettingsChange: cardpolicy.LedgerCatNone, cardAgentPermission: cardpolicy.LedgerCatNone,
 		cardAgentPlan: cardpolicy.LedgerCatNone, cardAgentQuestion: cardpolicy.LedgerCatNone, cardPlanWaiting: cardpolicy.LedgerCatNone, cardAskUser: cardpolicy.LedgerCatNone,

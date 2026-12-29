@@ -154,6 +154,9 @@ const terminalBlockedReason = "not available in this computer's terminal: its sh
 	"Persona lists and checks launchers in (another shell, a container, an rc file that returns early). Define the launcher where " +
 	"the terminal's shell reads it, or add it to Persona as a model provider; a start with it that works clears this"
 
+const terminalReviewBlockedReason = "open this launcher's terminal on the computer and complete the requested review, then start an Agent again. " +
+	"Persona cannot approve, trust, select or dismiss that prompt for you"
+
 func upsertEndpointHealth(eps []assistantwire.EndpointHealth, ep assistantwire.EndpointHealth) []assistantwire.EndpointHealth {
 	out := slices.Clone(eps)
 	if i := findEndpointIndex(out, ep.Protocol); i >= 0 {
@@ -298,6 +301,7 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 	}
 	var prev LauncherHealth
 	if rec != nil {
+		rec.terminalReviewNotify = false
 		prev = *rec
 		prev.LimitModels = slices.Clone(rec.LimitModels)
 	}
@@ -445,6 +449,9 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		// start says otherwise (#1642): a session already running says nothing of a new terminal tab.
 		return keep(false)
 	}
+	if r.Ok {
+		finishTerminalReviewNotice(rec)
+	}
 	if !scopeMatches {
 		rec.ModelSucceededAt = nil
 	}
@@ -549,6 +556,9 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 			case kind == ErrKindNotInTerminal:
 				ep.State = assistantwire.LauncherHealthBlocked
 				rec.BlockedReason = terminalBlockedReason
+			case kind == ErrKindTerminalReview:
+				ep.State = assistantwire.LauncherHealthBlocked
+				rec.BlockedReason = terminalReviewBlockedReason
 			case kind == ErrKindUsageLimit:
 				ep.State = assistantwire.LauncherHealthFailing
 				foldUsageLimit()
@@ -597,6 +607,9 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		}
 		rec.Error = textfmt.Clip(textfmt.OneLine(cleanErr), 400)
 		rec.Kind = kind
+		if kind != ErrKindTerminalReview {
+			finishTerminalReviewNotice(rec)
+		}
 		if rec.Kind == ErrKindUpstream {
 			if old.Kind == ErrKindUpstream && old.Failing() {
 				if r.Model == "" || old.Model == "" || !proto.SameLauncherModel(old.Model, r.Model) {
@@ -611,6 +624,8 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		switch {
 		case rec.Kind == ErrKindNotInTerminal:
 			rec.State, rec.BlockedReason = HealthBlocked, terminalBlockedReason // no repair round (repairMachine takes failing ones)
+		case rec.Kind == ErrKindTerminalReview:
+			rec.State, rec.BlockedReason = HealthBlocked, terminalReviewBlockedReason
 		case rec.Kind == ErrKindUsageLimit:
 			// The request got through to the subscription, whose limit is used up: nothing is broken, so no repair
 			// is due (repairNow) and a block for an earlier error no longer stands. The reset clears it.
@@ -622,6 +637,9 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 	}
 	if rec.State != HealthNotLoggedIn {
 		rec.SignedOutAt = time.Time{}
+	}
+	if rec.Kind == ErrKindTerminalReview && rec.Failing() && r.Source == HealthSourceStart && !r.Ok {
+		claimTerminalReviewNotice(rec, at)
 	}
 	rec.RouteModel, rec.RouteWide = "", false
 	if !(target.multiProto && target.protocol != "") && rec.Kind == ErrKindModelRoute { // an endpoint's kind is not the record's
@@ -683,6 +701,9 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 
 func healthChangeDue(before string, old, out LauncherHealth) bool {
 	if before != out.State {
+		return true
+	}
+	if old.Kind != out.Kind && (old.Kind == ErrKindTerminalReview || out.Kind == ErrKindTerminalReview) {
 		return true
 	}
 	return out.AgyQuota() && (!old.AgyQuota() || old.Kind != out.Kind || !slices.Equal(old.LimitModels, out.LimitModels))
@@ -808,9 +829,15 @@ func (c *Component) recordStartFailure(ctx context.Context, machine, launcher, t
 	if ignore {
 		return
 	}
-	c.RecordHealth(ctx, machine, launcher, HealthResult{
+	rec := c.RecordHealth(ctx, machine, launcher, HealthResult{
 		Err: text, Source: HealthSourceStart, failure: f, Kind: launcherErrorKind(f), NotLoggedIn: signedOut,
 	})
+	if f.Is(startfailure.KindTerminalReview()) && rec.Kind == ErrKindTerminalReview && rec.Failing() {
+		c.notifyTerminalReview(ctx, rec)
+	}
+	if f.Is(startfailure.KindTerminalReview()) {
+		return // no headless probe can settle the person's terminal review
+	}
 	if f.Is(startfailure.KindTerminalMissing()) {
 		return
 	}
@@ -820,14 +847,14 @@ func (c *Component) recordStartFailure(ctx context.Context, machine, launcher, t
 	}
 }
 
-// RecordStartSuccess: an agent started with launcher on machine, so the terminal there runs it: a record saying it
-// does not (errKindNotInTerminal) is cleared. Any other record stays: a start that came up says nothing of the model
+// RecordStartSuccess: an agent started with launcher on machine, so the terminal there runs it: terminal-only records
+// (not_in_terminal and hooks_review) clear. Any other record stays: a start that came up says nothing of the model
 // route or the key a check found broken.
 func (c *Component) RecordStartSuccess(ctx context.Context, machine, launcher string) {
 	if launcher == "" {
 		launcher = "claude"
 	}
-	if r, ok := c.LauncherHealth(ctx, machine, launcher); !ok || r.Kind != ErrKindNotInTerminal || r.State == HealthOK {
+	if r, ok := c.LauncherHealth(ctx, machine, launcher); !ok || (r.Kind != ErrKindNotInTerminal && r.Kind != ErrKindTerminalReview) || r.State == HealthOK {
 		return
 	}
 	c.RecordHealth(ctx, machine, launcher, HealthResult{Ok: true, Source: HealthSourceStart})

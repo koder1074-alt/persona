@@ -24,5 +24,8 @@
   "unhealthy_not_logged_in": "在 {machine} 上尚未登录",
   "unhealthy_other": "在 {machine} 上的上次检查没通过",
   "unhealthy_with_error": "{reason}：{error}",
-  "err_pin_no_pick": "这个对话还没有自己选的模型，先给它选一个模型再固定。"
+  "err_pin_no_pick": "这个对话还没有自己选的模型，先给它选一个模型再固定。",
+  "unhealthy_terminal_review": "{machine} 上的启动器需要在终端完成一次人工审核",
+  "terminal_review_notice_title": "{launcher} 需要到终端完成审核",
+  "terminal_review_notice_body": "请到 {machine} 的 {launcher} 终端查看并处理等待中的审核提示。Persona 不会替你批准、信任、选择或跳过；成功启动或健康检查通过后会恢复自动接单。"
 }

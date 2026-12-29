@@ -9,6 +9,8 @@ func KindString(f Fact) string {
 	switch {
 	case f.Is(KindTerminalMissing()):
 		return string(assistantwire.LauncherErrorNotInTerminal)
+	case f.Is(KindTerminalReview()):
+		return string(assistantwire.LauncherErrorTerminalReview)
 	case f.Is(KindAgyStartTimeout()), f.Is(KindTimeout()):
 		return string(assistantwire.LauncherErrorTimeout)
 	case f.Is(KindSignedOut()), f.Is(KindAuth()):
