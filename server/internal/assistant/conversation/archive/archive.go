@@ -22,11 +22,17 @@ type Archive struct {
 	mu     sync.Mutex
 	loaded bool
 	book   rows
+
+	activityGate sync.Mutex
+	activity     *activityBook
 }
 
 // New is the archive on its providers.
 func New(core Core, profiles Profiles, conversations Conversations, directions Directions, spaces Spaces) *Archive {
-	return &Archive{core: core, profiles: profiles, conversations: conversations, directions: directions, spaces: spaces}
+	return &Archive{
+		core: core, profiles: profiles, conversations: conversations, directions: directions, spaces: spaces,
+		activity: newActivityBook(),
+	}
 }
 
 // current is the book, read once. A failed read leaves it unloaded: the next look reads it again.

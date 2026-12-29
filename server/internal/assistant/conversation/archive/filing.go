@@ -139,6 +139,9 @@ func (a *Archive) pauseShares(ctx context.Context, machine, id string) {
 // ReopenForMessage brings an archived conversation back when something is sent to it (the user from the app, or another
 // conversation), and reports whether it did.
 func (a *Archive) ReopenForMessage(machine, id string) bool {
+	a.activityGate.Lock()
+	defer a.activityGate.Unlock()
+	a.activity.touch(machine, id)
 	if !a.Has(id) {
 		return false
 	}

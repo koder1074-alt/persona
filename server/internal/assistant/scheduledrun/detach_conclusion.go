@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/schedulewatch"
@@ -623,6 +624,143 @@ func QuietRunItems(items []proto.Item, roundAt time.Time, roundEarly time.Durati
 		}
 	}
 	return true
+}
+
+// QuietSilentSupervisionItems verifies a scheduled run ended through a clean
+// supervision_finish(visibility="silent") receipt. It reuses the scheduled-round
+// boundary and every quiet safety veto, while accepting supervision's own
+// paired result in place of the schedule_run_quiet tool result.
+func QuietSilentSupervisionItems(
+	items []proto.Item,
+	roundAt time.Time,
+	roundEarly time.Duration,
+	label string,
+	matchPrompt func(proto.Item, string) bool,
+) (string, bool) {
+	turn, promptIdx, ok := QuietRoundSlice(items, roundAt, roundEarly, label, matchPrompt)
+	if !ok {
+		return "", false
+	}
+	if transcript.HasUserVisibleAction(turn) || transcript.HasOwnerAlertAttempt(turn) || transcript.HasUnrecoveredToolError(turn) {
+		return "", false
+	}
+	visibilities := transcript.SupervisionRoundVisibilities(turn)
+	if len(turn) == 0 {
+		return "", false
+	}
+
+	paired, ambiguous := transcript.PairedToolResults(turn)
+	resIdxByPtr := make(map[*proto.Item]int, len(turn))
+	for i := range turn {
+		resIdxByPtr[&turn[i]] = i
+	}
+	finishIdx := -1
+	summary := ""
+	for idx, it := range turn {
+		if it.SupervisionUser || it.ModelRefusal != nil {
+			return "", false
+		}
+		if it.Fold != nil && (it.Fold.SupervisionUser || it.Fold.OwnerAlert.IsAlert() ||
+			it.Fold.UnrecoveredError.IsUnrecovered() || (it.Fold.UnrecoveredError == proto.FoldErrorUnknown && it.Fold.Errors > 0)) {
+			return "", false
+		}
+		if it.Role == "assistant" && it.Kind == proto.KindText && !it.Narration && (it.IsError || assistantwire.CutOff(it.Text)) {
+			return "", false
+		}
+		if it.Kind == proto.KindNotice && (it.IsError || it.Text == transcript.InterruptedNotice || strings.HasPrefix(it.Text, transcript.APIErrorPrefix)) {
+			return "", false
+		}
+		if it.Kind != proto.KindToolUse {
+			continue
+		}
+		incomplete := (it.Stored != nil && !it.Stored.Complete) || it.FullSize > 0
+		if compat.IsFoldMetaTool(it.ToolName) {
+			if incomplete || bytes.Contains(it.ToolInput, []byte(`"zz_persona_clipped"`)) {
+				return "", false
+			}
+			if _, _, ok := compat.FoldInnerCall(it.ToolName, it.ToolInput); !ok {
+				return "", false
+			}
+		}
+		name, input := transcript.PersonaToolCall(it)
+		if slices.Contains(quietRunReports, name) {
+			return "", false
+		}
+		if name == "schedule_run_quiet" {
+			return "", false
+		}
+		if name != "supervision_finish" || idx <= promptIdx || incomplete || ambiguous[idx] {
+			continue
+		}
+		res := paired[idx]
+		if res == nil || res.IsError {
+			return "", false
+		}
+		rIdx, ok := resIdxByPtr[res]
+		if !ok {
+			return "", false
+		}
+		var valid bool
+		summary, valid = silentSupervisionSummary(input, *res)
+		if !valid {
+			return "", false
+		}
+		if finishIdx >= 0 && finishIdx != rIdx {
+			return "", false
+		}
+		finishIdx = rIdx
+	}
+	if finishIdx < 0 {
+		return "", false
+	}
+	// A second genuine input boundary after the finish is a later round, not the
+	// scheduled run's silent close. Seq is absent in some synthetic items; the
+	// direct post-receipt checks below remain the authoritative fallback.
+	for _, visibility := range visibilities {
+		if visibility.StartSeq > 0 && turn[finishIdx].Seq > 0 && visibility.StartSeq > turn[finishIdx].Seq {
+			return "", false
+		}
+	}
+	for _, it := range turn[finishIdx+1:] {
+		if it.Role == "user" && it.Kind == proto.KindText && !it.Queued && strings.TrimSpace(it.Text) != "" {
+			return "", false
+		}
+		if it.Kind == proto.KindToolResult && it.IsError {
+			return "", false
+		}
+	}
+	if summary == "" || utf8.RuneCountInString(summary) > supervisionSummaryMax {
+		return "", false
+	}
+	return summary, true
+}
+
+const supervisionSummaryMax = 300
+
+func silentSupervisionSummary(useInput json.RawMessage, result proto.Item) (string, bool) {
+	var receipt struct {
+		Visibility string `json:"visibility"`
+		Summary    string `json:"summary"`
+		Noop       bool   `json:"noop"`
+		Downgraded bool   `json:"downgraded"`
+		IsError    bool   `json:"is_error"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(transcript.StripToolResultTimestampHeaders(result.Text))), &receipt) != nil {
+		return "", false
+	}
+	if receipt.Visibility != "silent" || receipt.Noop || receipt.Downgraded || receipt.IsError {
+		return "", false
+	}
+	summary := textfmt.OneLine(strings.TrimSpace(receipt.Summary))
+	if summary == "" {
+		var args struct {
+			Summary string `json:"summary"`
+		}
+		if json.Unmarshal(useInput, &args) == nil {
+			summary = textfmt.OneLine(strings.TrimSpace(args.Summary))
+		}
+	}
+	return summary, summary != ""
 }
 
 // FormatConclusionRelay builds the localized title, source kind, and message text for a Main Chat conclusion relay.

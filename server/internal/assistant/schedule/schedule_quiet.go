@@ -191,9 +191,25 @@ func (t Task) mayEndQuiet() bool { return !t.Facts && !t.Report && t.PageID == "
 // with nothing for the user (see the top of this file); the call it made. Only conversations a call was noted in are
 // read, and a session that changed during the read is not judged.
 func (c *Component) QuietRunTurn(ctx context.Context, machine string, sess proto.Session) (quietRunCall, bool) {
-	call, ok := c.quietRuns.call(sess.SessionID)
-	if !ok || !sess.Assistant || !quietRunSession(sess) {
+	return c.quietRunTurn(ctx, machine, sess, nil)
+}
+
+// quietRunTurnForTask is QuietRunTurn for the run's in-memory task copy. The
+// dispatch snapshot carries runtime-only flags such as QuietOK that are not
+// restored from the schedule store after a reload.
+func (c *Component) quietRunTurnForTask(ctx context.Context, t Task, machine string, sess proto.Session) (quietRunCall, bool) {
+	return c.quietRunTurn(ctx, machine, sess, &t)
+}
+
+func (c *Component) quietRunTurn(ctx context.Context, machine string, sess proto.Session, runtimeTask *Task) (quietRunCall, bool) {
+	if !sess.Assistant || !quietRunSession(sess) {
 		return quietRunCall{}, false
+	}
+	call, hasCall := c.quietRuns.call(sess.SessionID)
+	if !hasCall {
+		if _, live := c.LiveRound(machine, sess.SessionID, time.Now()); !live {
+			return quietRunCall{}, false
+		}
 	}
 	main, known := c.host.KnownMain(ctx)
 	if !known || !assistantwire.QuietTaskFinish(sess, main) {
@@ -203,14 +219,46 @@ func (c *Component) QuietRunTurn(ctx context.Context, machine string, sess proto
 	if !read {
 		return quietRunCall{}, false
 	}
-	if !quietRunItems(items, call) {
-		return quietRunCall{}, false
-	}
 	current, ok := c.host.Session(ctx, machine, sess.SessionID)
 	if !ok || current.Status != sess.Status || current.Rev != sess.Rev || !current.UpdatedAt.Equal(sess.UpdatedAt) {
 		return quietRunCall{}, false
 	}
-	return call, true
+	if hasCall {
+		if quietRunItems(items, call) {
+			return call, true
+		}
+		return quietRunCall{}, false
+	}
+	round, live := c.LiveRound(machine, sess.SessionID, time.Now())
+	if !live {
+		return quietRunCall{}, false
+	}
+	task := Task{}
+	if runtimeTask != nil {
+		task = *runtimeTask
+	} else {
+		var taskOK bool
+		task, taskOK = c.ScheduledTask(ctx, round.Task)
+		if !taskOK {
+			return quietRunCall{}, false
+		}
+	}
+	quietOK := task.QuietOK
+	if runtimeTask == nil {
+		// QuietOK is runtime-only. Recompute the same dispatch gate from the
+		// persisted task and the current main-conversation setting.
+		quietOK = task.mayEndQuiet() && (task.SessionID == "" || !c.MayBeMain(ctx, sess.SessionID))
+	}
+	if !quietOK {
+		return quietRunCall{}, false
+	}
+	summary, supervisionOK := scheduledrun.QuietSilentSupervisionItems(
+		items, round.at, roundEarly, task.Label(), scheduledPrompt,
+	)
+	if !supervisionOK {
+		return quietRunCall{}, false
+	}
+	return quietRunCall{Task: task.ID, label: task.Label(), Summary: summary, round: round.at}, true
 }
 
 func quietRunSession(sess proto.Session) bool { return scheduledrun.QuietRunSession(sess) }
@@ -221,17 +269,41 @@ func quietRunItems(items []proto.Item, call quietRunCall) bool {
 
 func personaTool(use proto.Item) string { return scheduledrun.PersonaTool(use) }
 
+// shouldAutoArchiveQuietRun reports whether a verified quiet turn is a disposable,
+// task-origin fresh-run conversation safe to hide persistently. It never archives
+// a reused run conversation, a source chat, a briefing/dashboard, an Inbox copy,
+// or a session that already has user-visible state.
+func shouldAutoArchiveQuietRun(t Task, run ScheduleRun, sess proto.Session) bool {
+	return sess.SessionID != "" && sess.SessionID == run.SessionID &&
+		t.startsFresh() && run.Conversation == "new" &&
+		t.mayEndQuiet() && t.Inbox != InboxEvery &&
+		sess.Assistant && !sess.Archived && !sess.IsDeleted() &&
+		(sess.Origin == "" || sess.Origin == "task") &&
+		scheduledrun.QuietRunSession(sess)
+}
+
 // RecordQuietRun marks run, whose turn ended as sess, as quiet with call's summary in the history, and keeps sess's
-// conversation from reading unread at that turn.
-func (c *Component) RecordQuietRun(run ScheduleRun, call quietRunCall, machine string, sess proto.Session) {
+// conversation from reading unread at that turn. When the run is a disposable
+// fresh-run chat, it also asks the host to archive it only after releasing the
+// schedule lock. A false result with an error means settlement needs retry;
+// a false result without one is an intentional no-op or safety refusal.
+func (c *Component) RecordQuietRun(run ScheduleRun, call quietRunCall, machine string, sess proto.Session, tasks ...Task) (bool, error) {
+	var t Task
+	if len(tasks) > 0 {
+		t = tasks[0]
+	}
 	sc, err := c.LockedSchedule(context.Background())
 	if err != nil {
-		return
+		return false, err
 	}
 	i := slices.IndexFunc(sc.Runs, func(x ScheduleRun) bool { return x.ID == run.ID })
 	if i < 0 || sc.Runs[i].Status != RunOK {
 		sc.Mu.Unlock()
-		return
+		return false, nil
+	}
+	if sc.Runs[i].SessionID != "" && sc.Runs[i].SessionID != sess.SessionID {
+		sc.Mu.Unlock()
+		return false, nil
 	}
 	needSave := !sc.Runs[i].Quiet || sc.Runs[i].Summary != call.Summary || sc.Runs[i].QuietRev != sess.Rev || !sc.Runs[i].QuietAt.Equal(sess.UpdatedAt.UTC())
 	sc.Runs[i].Quiet, sc.Runs[i].Summary = true, call.Summary
@@ -250,6 +322,28 @@ func (c *Component) RecordQuietRun(run ScheduleRun, call quietRunCall, machine s
 	c.host.Logf("task %s run %s: nothing to report: %s", run.RefID, run.ID, call.Summary)
 	c.BroadcastSchedule()
 	c.host.PublishSessions(machine) // the row reads the mark (applyQuietRunUnread)
+
+	if !shouldAutoArchiveQuietRun(t, run, sess) {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	archived, err := c.host.ArchiveQuietScheduledConversation(ctx, machine, sess.SessionID, sess.Rev, sess.UpdatedAt)
+	if err != nil {
+		c.host.Logf("archive quiet scheduled conversation %s: %v", run.ID, err)
+		return false, err
+	}
+	if archived {
+		c.host.PublishSessions(machine)
+	}
+	return archived, nil
+}
+
+// SettleVerifiedQuietRun records a quiet conclusion whose transcript and round
+// were already verified by the caller. It is the composition-root entry for
+// integration callers; normal watcher settlement uses RecordQuietRun directly.
+func (c *Component) SettleVerifiedQuietRun(run ScheduleRun, task Task, summary, machine string, sess proto.Session) (bool, error) {
+	return c.RecordQuietRun(run, quietRunCall{Task: task.ID, label: task.Label(), Summary: summary, round: time.Now()}, machine, sess, task)
 }
 
 // ApplyQuietRunUnread keeps a conversation whose latest turn was a quiet run's out of Unread, while it is still at

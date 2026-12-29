@@ -22,7 +22,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// schedule is the Service's schedule component (internal/assistant/schedule, #23799).
 func (s *Service) schedule() *schedule.Component {
 	if c := s.backgroundComponents.schedule.Load(); c != nil {
 		return c
@@ -35,8 +34,8 @@ func (s *Service) schedule() *schedule.Component {
 	s.backgroundComponents.schedule.CompareAndSwap(nil, c)
 	return s.backgroundComponents.schedule.Load()
 }
+func (s *Service) ScheduleComponent() *schedule.Component { return s.schedule() }
 
-// scheduleHost forwards the schedule component's Host to Service.
 type scheduleHost struct {
 	platform.Base
 	platform.Routes
@@ -52,6 +51,9 @@ var _ schedule.LauncherFallbackHost = scheduleHost{}
 func (h scheduleHost) ActiveExternalWatchWake(machine string, session string, now time.Time) (assistantwire.ExternalWatchID, bool) {
 	mark, ok := h.s.activeExternalWatchWake(machine, session, now)
 	return mark.watchID, ok
+}
+func (h scheduleHost) ArchiveQuietScheduledConversation(ctx context.Context, machine, sid string, rev int64, updated time.Time) (bool, error) {
+	return h.s.archive().CheckQuiet(ctx, h.s.store(), h.s.supervisors(ctx), h.s.Session, machine, sid, rev, updated)
 }
 func (h scheduleHost) ArmFanoutWake(w schedule.DelayedWait, persisted bool) {
 	h.s.armFanoutWake(w, persisted)
@@ -316,7 +318,6 @@ func (h scheduleHost) StartTaskConversation(ctx context.Context, t schedule.Task
 	return h.s.startTaskConversation(ctx, t, text, ex, newSessionID)
 }
 
-// PageRoutineRunRecorded finalizes a pending startup grant after the initial durable run record exists.
 func (h scheduleHost) PageRoutineRunRecorded(ctx context.Context, routine, runID, machine, session string) {
 	h.s.pageRoutineRunRecorded(ctx, routine, runID, machine, session)
 }
@@ -356,7 +357,6 @@ func (h scheduleHost) ValidateTaskSelections(ctx context.Context, machine string
 
 func (h scheduleHost) WorkEntry(k [2]string) (db.SessionWork, bool) { return h.s.workEntry(k) }
 
-// The root's rules and shared constants the schedule asks for (schedule.map's c.host ident lines).
 func (scheduleHost) AgentState(sess proto.Session, seenAt time.Time) string {
 	return agentState(sess, seenAt)
 }

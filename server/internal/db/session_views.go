@@ -2,7 +2,10 @@ package db
 
 import (
 	"context"
+	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // ---- session views ----
@@ -110,4 +113,23 @@ func (d *DB) SessionEngagements(ctx context.Context) (map[[2]string]SessionEngag
 		out[[2]string{m, s}] = rec
 	}
 	return out, rows.Err()
+}
+
+// LastUserMessageAt returns the durable owner-message time for one conversation. Unlike the
+// highlight projection this row has no 30-day or presence-window cutoff. found is false for a
+// conversation with no recorded owner message; a database error is returned to the caller.
+func (d *DB) LastUserMessageAt(ctx context.Context, machine, session string) (at time.Time, found bool, err error) {
+	var recordedAt *time.Time
+	err = d.pool.QueryRow(ctx, `SELECT last_user_msg_at FROM session_views
+		WHERE machine_id = $1 AND session_id = $2`, machine, session).Scan(&recordedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if recordedAt == nil {
+		return time.Time{}, false, nil
+	}
+	return *recordedAt, !recordedAt.IsZero(), nil
 }

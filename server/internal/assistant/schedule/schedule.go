@@ -3645,7 +3645,7 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 			var quiet quietRunCall
 			var verifiedQuiet bool
 			if hasSession {
-				quiet, verifiedQuiet = c.QuietRunTurn(ctx, m.ID, failedSession)
+				quiet, verifiedQuiet = c.quietRunTurnForTask(ctx, t, m.ID, failedSession)
 				verifiedQuiet = verifiedQuiet && quiet.Task == t.ID
 			}
 			// A verified quiet tool result belongs to its live round even when automated messages joined that turn. Every
@@ -3716,18 +3716,19 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 				}
 			}
 			run.Phase = assistantwire.ScheduleSucceeded
+			var archiveErr error
 			if saveErr == nil {
-				c.applySavedRunSuccess(ctx, t, run, m.ID, failedSession, verifiedQuiet, quiet)
+				archiveErr = c.applySavedRunSuccess(ctx, t, run, m.ID, failedSession, verifiedQuiet, quiet)
 			}
 			delivered := true
 			if !verifiedQuiet {
 				delivered = c.relayConclusionVerified(ctx, t, run, m.ID, failedSession, "", verifiedItems, saveErr == nil, false)
 			}
-			if saveErr == nil && delivered {
+			if saveErr == nil && delivered && archiveErr == nil {
 				finishWatch()
 			} else {
-				c.host.Logf("schedule run %s settlement/delivery incomplete (saveErr=%v delivered=%v); scheduling bounded retry", run.ID, saveErr, delivered)
-				go c.retryIncompleteWatch(baseCtx, t, run, m.ID, failedSession, verifiedQuiet, quiet, verifiedItems, saveErr != nil, delivered, finishWatch)
+				c.host.Logf("schedule run %s settlement/delivery incomplete (saveErr=%v delivered=%v archiveErr=%v); scheduling bounded retry", run.ID, saveErr, delivered, archiveErr)
+				go c.retryIncompleteWatch(baseCtx, t, run, m.ID, failedSession, verifiedQuiet, quiet, verifiedItems, saveErr != nil, delivered, finishWatch, archiveErr != nil)
 			}
 			c.EndRound(m.ID, run.SessionID, t.ID, run)
 			cancelVerify()

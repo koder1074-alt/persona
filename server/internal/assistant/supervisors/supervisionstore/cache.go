@@ -2,6 +2,7 @@ package supervisionstore
 
 import (
 	"context"
+	"errors"
 	"log"
 	"slices"
 	"sync"
@@ -27,6 +28,7 @@ type Cache struct {
 	last              *snapshot
 	until             time.Time
 	err               error
+	refreshErr        error
 	hasProfile        bool
 	profileMain       string
 	profileBackground string
@@ -37,6 +39,8 @@ type snapshot struct {
 	all           []Record
 }
 
+var errDirectoryChanged = errors.New("active supervisor directory changed during read")
+
 func (c *Cache) Invalidate() { c.Forget() }
 
 // ProfileChanged keeps the last-good role index consistent with a committed profile.
@@ -45,6 +49,7 @@ func (c *Cache) ProfileChanged(main, background string, leaders []string) {
 	defer c.mu.Unlock()
 	c.generation++
 	c.until = time.Time{}
+	c.refreshErr = errDirectoryChanged
 	c.hasProfile = true
 	c.profileMain = main
 	c.profileBackground = background
@@ -180,9 +185,17 @@ func (d Directory) read(ctx context.Context) (*snapshot, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if mark != c.generation {
-		// Never publish a read that crossed a commit.
+		// Never publish a read that crossed a commit as authoritative. Safety
+		// callers must treat both a missing snapshot and a stale fallback as
+		// unknown; legacy best-effort readers still receive the old snapshot.
 		if c.last != nil {
-			return c.last, c.err
+			if err == nil {
+				err = errDirectoryChanged
+			}
+			return c.last, err
+		}
+		if err == nil {
+			err = errDirectoryChanged
 		}
 		return fresh, err
 	}
@@ -190,9 +203,10 @@ func (d Directory) read(ctx context.Context) (*snapshot, error) {
 		if fallback {
 			c.last, c.err = fresh, err
 		}
+		c.refreshErr = err
 		c.until = time.Now().Add(200 * time.Millisecond)
 	} else {
-		c.last, c.err, c.until = fresh, nil, time.Now().Add(2*time.Second)
+		c.last, c.err, c.refreshErr, c.until = fresh, nil, nil, time.Now().Add(2*time.Second)
 	}
 	return c.last, c.err
 }
@@ -211,6 +225,32 @@ func (d Directory) ActiveSupervisor(ctx context.Context, id string) (Record, boo
 	s, _ := d.read(ctx)
 	v, ok := s.byID[id]
 	return clone(v), ok
+}
+
+// ActiveSupervisorKnown reports the active seat and whether the directory read
+// was authoritative. known describes the whole directory, so a successful read
+// with no matching seat returns known=true. Any stale fallback or read error is
+// unknown, not "no seat".
+func (d Directory) ActiveSupervisorKnown(ctx context.Context, id string) (Record, bool, error) {
+	s, err := d.read(ctx)
+	if err != nil {
+		return Record{}, false, err
+	}
+	c := d.cache
+	c.mu.Lock()
+	refreshErr := c.refreshErr
+	if s != c.last || c.last == nil || c.err != nil {
+		refreshErr = errDirectoryChanged
+	}
+	c.mu.Unlock()
+	if refreshErr != nil {
+		return Record{}, false, refreshErr
+	}
+	v, ok := s.byID[id]
+	if !ok {
+		return Record{}, true, nil
+	}
+	return clone(v), true, nil
 }
 
 func (d Directory) SpaceSupervisorOf(ctx context.Context, slug string) (Record, bool) {
@@ -281,6 +321,7 @@ func (c *Cache) Forget(ids ...string) {
 	defer c.mu.Unlock()
 	c.generation++
 	c.until = time.Time{}
+	c.refreshErr = errDirectoryChanged
 	if c.last == nil || len(ids) == 0 {
 		return
 	}

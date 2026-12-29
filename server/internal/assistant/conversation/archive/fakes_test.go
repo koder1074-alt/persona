@@ -30,6 +30,7 @@ type profile struct {
 // providers are the archive's in memory, over a store with row revisions. steps is what they were asked to do, in order.
 type providers struct {
 	store *grouptest.Store
+	human map[[2]string]time.Time
 	// profiles is settings' lock: one commit at a time.
 	profiles sync.Mutex
 	main     string // the last good settings' main conversation, when it is not the stored one
@@ -61,6 +62,11 @@ func (p *providers) wantSteps(t *testing.T, want ...string) {
 
 func (p *providers) Store() platform.Store { return p.store }
 func (p *providers) Logf(string, ...any)   {}
+
+func (p *providers) LastUserMessageAt(_ context.Context, machine, id string) (time.Time, bool, error) {
+	at := p.human[[2]string{machine, id}]
+	return at, !at.IsZero(), nil
+}
 
 func (p *providers) Main(ctx context.Context) string {
 	var v profile
