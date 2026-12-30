@@ -5,9 +5,19 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-func primaryBlocker(item assistantwire.CapabilityCatalogItem, node *integrationNode) assistantwire.CapabilityReasonCode {
+func primaryBlocker(item assistantwire.CapabilityCatalogItem, node *integrationNode, rejected bool) assistantwire.CapabilityReasonCode {
 	if lifecycle := item.ModuleLifecycle; lifecycle != nil && !lifecycle.Loaded {
 		switch {
+		case !lifecycle.Enabled && item.Availability.State == assistantwire.CapabilityStateModuleOff:
+			return assistantwire.CapabilityReasonCodeDisabled
+		case lifecycle.RestartRequired && lifecycle.Enabled:
+			return assistantwire.CapabilityReasonCodeRestartRequired
+		case rejected && !node.officialProvider:
+			return assistantwire.CapabilityReasonCodeModuleLoadFailed
+		case missingExtensionProvider(item, node):
+			// There is no installed provider to inspect, including a cold disable transition whose saved
+			// preference and applied runtime state disagree. A genuine module_off item was handled above.
+			return assistantwire.CapabilityReasonCodeMissingDependency
 		case !lifecycle.Enabled:
 			return assistantwire.CapabilityReasonCodeDisabled
 		case lifecycle.RestartRequired:
@@ -19,6 +29,11 @@ func primaryBlocker(item assistantwire.CapabilityCatalogItem, node *integrationN
 			return blocker
 		}
 		return assistantwire.CapabilityReasonCodeDisabled
+	}
+	if missingExtensionProvider(item, node) {
+		// Metadata-only hosts (for example Health) can report their built-in module as loaded even though the
+		// standalone extension that owns the product is absent.
+		return assistantwire.CapabilityReasonCodeMissingDependency
 	}
 	if item.RelationshipIssue == assistantwire.CapabilityRelationshipIssueOwnerUnavailable {
 		return assistantwire.CapabilityReasonCodeReadFailed
@@ -49,6 +64,13 @@ func primaryBlocker(item assistantwire.CapabilityCatalogItem, node *integrationN
 		}
 	}
 	return ""
+}
+
+func missingExtensionProvider(item assistantwire.CapabilityCatalogItem, node *integrationNode) bool {
+	lifecycle := item.ModuleLifecycle
+	return lifecycle != nil && item.Availability.State != assistantwire.CapabilityStateModuleOff &&
+		node.catalogOnly && node.key.kind == assistantwire.IntegrationKindExtension &&
+		node.item.Origin == assistantwire.IntegrationOriginBuiltinExtension
 }
 
 func availabilityBlocker(node *integrationNode) assistantwire.CapabilityReasonCode {

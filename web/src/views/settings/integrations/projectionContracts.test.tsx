@@ -5,13 +5,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../../i18n";
 import { setPairedToken } from "../../../lib/api";
 import type { ExtensionAuth } from "../../../lib/extension-auth";
+import { capabilityManagerID, capabilityModuleID, capabilityResourceID, integrationCategoryID } from "../../../lib/capabilities-catalog-wire";
 import { readIntegrationDetail, readIntegrationsCatalog, readProjectedConnectors } from "../../../lib/integrations-projection";
 import { integrationManagerID, integrationResourceID, type IntegrationCatalogItem, type IntegrationSection } from "../../../lib/integrations-projection-wire";
 import { MANAGER_HEADER, resetManagerChoice } from "../../../lib/manager-choice";
 import { resetRoster, setRoster } from "../../../lib/managers";
 import { bindScopedAssistant, ownedAssistant } from "../../../lib/scoped-assistant-api";
 import { projectedCatalogItem } from "./projectedCatalog";
-import { projectedDetailModel } from "./projectedDetail";
+import { capabilityDetailModel, projectedDetailModel } from "./projectedDetail";
 import { useDetailConnectors } from "./useDetailConnectors";
 import { useExtensionAuthSync } from "./useExtensionAuthSync";
 import { useIntegrationCatalogProjection, useIntegrationDetailProjection, useIntegrationProjectionMode } from "./useIntegrationProjection";
@@ -343,4 +344,32 @@ it("maps projected needs_setup items to neutral idle tone without an orange aler
   expect(row.alertTone).toBeUndefined();
   expect(row.availabilityState).toBe("needs_setup");
   expect(row.statusText).toBe(t("settings-integrations.status_not_configured"));
+});
+
+it("recognizes only the server's missing-provider install action, not an installed extension with no sections", () => {
+  const capabilityItem = {
+    ref: { manager: capabilityManagerID(work.id), kind: "extension", id: capabilityResourceID(id) },
+    name: "Recording", origin: "builtin_extension", categories: [integrationCategoryID("apps")], tier: "featured",
+    availability: { state: "unavailable", reason: "runtime_error" },
+    module_lifecycle: {
+      module_id: capabilityModuleID(id), enabled: true, loaded: false, compiled: false, restart_required: false, hot_reload: false,
+    },
+  };
+  const detail = (effective?: { reason_code: string; next_action: string }, origin = "builtin_extension", restartRequired = false) => ({
+    item: {
+      ...capabilityItem,
+      origin,
+      module_lifecycle: { ...capabilityItem.module_lifecycle, restart_required: restartRequired },
+      ...(effective ? { effective } : {}),
+    },
+    sections: [],
+  });
+  const model = (value: ReturnType<typeof detail>) => capabilityDetailModel(value, vi.fn(), false);
+
+  expect(model(detail({ reason_code: "missing_dependency", next_action: "install" })).extensionProviderMissing).toBe(true);
+  expect(model(detail({ reason_code: "missing_dependency", next_action: "install" }, "builtin_extension", true)).extensionProviderMissing).toBe(true);
+  expect(model(detail({ reason_code: "restart_required", next_action: "restart" }, "installed_extension", true)).extensionProviderMissing).toBe(false);
+  expect(model(detail({ reason_code: "runtime_error", next_action: "inspect_error" })).extensionProviderMissing).toBe(false);
+  expect(model(detail({ reason_code: "missing_dependency", next_action: "install" }, "installed_extension")).extensionProviderMissing).toBe(false);
+  expect(model(detail()).extensionProviderMissing).toBe(false);
 });

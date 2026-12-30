@@ -1436,6 +1436,7 @@ function IntegrationsForManager({
         onUninstalled={detailBackAction}
         onPage={(id, ui) => go({ kind: "page", id, ui })}
         onUpgrade={(market, id) => go({ kind: "item", market, id })}
+        onOpenMarket={() => go({ kind: "catalog" })}
         onSettings={onSettings && ((url) => onSettings(url, detailOwner))}
         onOpenConnector={(id) => go({ kind: "connector", id })}
         onOpenBuiltin={(id) => go({ kind: "builtin", id })}

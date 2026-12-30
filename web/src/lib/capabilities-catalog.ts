@@ -44,6 +44,7 @@ export interface DecodedCapabilityCatalogItem {
   availability: DecodedCapabilityAvailability;
   relationship_issue?: DecodedCapabilityRelationshipIssue;
   module_lifecycle?: CapabilityModuleLifecycle;
+  effective?: { reason_code?: string; next_action?: string; reason?: string };
   contributions?: CapabilityContribution[];
 }
 
@@ -227,6 +228,7 @@ export function decodeCapabilityCatalogItem(raw: unknown, manager: string): Deco
   const description = nonEmptyString(rec.description);
   const relationshipIssue = nonEmptyString(rec.relationship_issue);
   const moduleLifecycle = decodeModuleLifecycle(rec.module_lifecycle);
+  const effective = asRecord(rec.effective);
   const contributions = decodeContributions(rec.contributions);
   return {
     ref,
@@ -238,6 +240,7 @@ export function decodeCapabilityCatalogItem(raw: unknown, manager: string): Deco
     availability,
     ...(relationshipIssue ? { relationship_issue: relationshipIssue } : {}),
     ...(moduleLifecycle ? { module_lifecycle: moduleLifecycle } : {}),
+    ...(effective ? { effective: effective as DecodedCapabilityCatalogItem["effective"] } : {}),
     ...(contributions ? { contributions } : {}),
   };
 }

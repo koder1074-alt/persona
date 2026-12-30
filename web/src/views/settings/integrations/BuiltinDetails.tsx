@@ -1295,6 +1295,7 @@ export interface BuiltinModuleDetailProps {
   onBack?: () => void;
   onSwitchAssistant?: () => void;
   onSettings?: (url: string, manager?: string) => void;
+  onOpenMarket?: () => void;
 }
 
 /**
@@ -1312,6 +1313,7 @@ export function BuiltinModuleDetail({
   onBack,
   onSwitchAssistant,
   onSettings,
+  onOpenMarket,
 }: BuiltinModuleDetailProps) {
   const [reloadKey, setReloadKey] = useState(0);
   const lifecycleCtl = useDetailModuleLifecycle(manager, model);
@@ -1332,8 +1334,11 @@ export function BuiltinModuleDetail({
   const hotReload = lifecycle ? lifecycle.hotReload : false;
   const restartRequired = Boolean(compiled && lifecycle?.restartRequired);
   const loadFailed = Boolean(compiled && enabled && !loaded && !restartRequired && lifecycle?.reason);
+  const providerMissing = Boolean(model.extensionProviderMissing);
 
-  const dotTone = !compiled
+  const dotTone = providerMissing
+    ? "bg-orange"
+    : !compiled
     ? "bg-line-strong"
     : restartRequired
       ? "bg-orange"
@@ -1343,7 +1348,11 @@ export function BuiltinModuleDetail({
           ? "bg-green"
           : "bg-line-strong";
 
-  const statusText = !compiled
+  const statusText = providerMissing
+    ? restartRequired
+      ? t("settings-integrations.restart_pending_badge")
+      : t("settings-extensions.unavailable")
+    : !compiled
     ? (lifecycle?.reason || t("settings-integrations.module_uncompiled_badge"))
     : restartRequired
       ? t("settings-integrations.restart_pending_badge")
@@ -1374,18 +1383,18 @@ export function BuiltinModuleDetail({
     </div>
   ) : undefined;
 
-  const showRestartStrip = Boolean(
-    compiled && (restartRequired || isRestarting || restartPhase === "timeout" || restartPhase === "restarted" || restartError),
-  );
-  const showOffNotice = Boolean(compiled && !enabled && !loaded && !showRestartStrip);
-  const showUncompiledNotice = !compiled;
+  const showRestartStrip = Boolean(compiled && (restartRequired ||
+    (!providerMissing && (isRestarting || restartPhase === "timeout" || restartPhase === "restarted" || restartError))));
+  const showOffNotice = Boolean(!providerMissing && compiled && !enabled && !loaded && !showRestartStrip);
+  const showUncompiledNotice = !providerMissing && !compiled;
+  const showProviderMissingNotice = providerMissing;
   const hasActionStrip = Boolean(
-    showRestartStrip || showOffNotice || showUncompiledNotice || loadFailed || saveError || conflictNotice,
+    showRestartStrip || showOffNotice || showUncompiledNotice || showProviderMissingNotice || loadFailed || saveError || conflictNotice,
   );
   const heroActionTone: "neutral" | "caution" | "danger" =
     saveError || loadFailed || restartError
       ? "danger"
-      : restartRequired || isRestarting || restartPhase === "timeout" || conflictNotice
+      : providerMissing || restartRequired || isRestarting || restartPhase === "timeout" || conflictNotice
         ? "caution"
         : "neutral";
 
@@ -1412,6 +1421,18 @@ export function BuiltinModuleDetail({
         <p data-module-uncompiled-notice className="text-label leading-relaxed text-ink-2">
           {lifecycle?.reason || t("settings-integrations.module_uncompiled_hint")}
         </p>
+      )}
+      {showProviderMissingNotice && (
+        <div data-module-provider-missing className="flex flex-col items-start gap-2">
+          <p className="text-label leading-relaxed text-ink-2">
+            {model.providerMissingReason || t("settings-integrations.module_uncompiled_hint")}
+          </p>
+          {onOpenMarket && (
+            <Button tone="secondary" size="sm" icon="hub" onClick={onOpenMarket}>
+              {t("settings-integrations.browse_market_action")}
+            </Button>
+          )}
+        </div>
       )}
     </>
   ) : undefined;

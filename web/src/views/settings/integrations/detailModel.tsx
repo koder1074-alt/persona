@@ -14,6 +14,9 @@ export interface IntegrationDetailModel {
   item?: IntegrationItem;
   moduleOff?: boolean;
   moduleLifecycle?: CapabilityModuleLifecycle;
+  /** A built-in extension host placeholder exists, but no installed extension backs its detail. */
+  extensionProviderMissing?: boolean;
+  providerMissingReason?: string;
   contributions?: readonly CapabilityContribution[];
   status?: { text: string; tone: IntegrationTone };
   canShow(section: IntegrationSectionKind, kind?: IntegrationKind): boolean;

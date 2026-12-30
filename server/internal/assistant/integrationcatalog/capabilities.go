@@ -37,6 +37,10 @@ type Capabilities struct {
 }
 
 func NewCapabilities(manager assistantwire.IntegrationManagerID, input Input, modules []ModuleState, off []string, lang i18n.Lang) *Capabilities {
+	rejectedModules := make(map[assistantwire.CapabilityModuleID]bool, len(modules))
+	for _, m := range modules {
+		rejectedModules[assistantwire.CapabilityModuleID(m.manifest.ID)] = m.rejected
+	}
 	// Feishu and Mail reserve their old settings addresses even in a build that omits their modules.
 	// Only a compiled module (or an independently registered service such as the Lark gateway) belongs here.
 	moduleFeatures := make(map[string]bool, len(modules))
@@ -99,9 +103,10 @@ func NewCapabilities(manager assistantwire.IntegrationManagerID, input Input, mo
 		if len(item.Categories) == 0 {
 			item.Categories = resourceCategories(node)
 		}
-		blocker := primaryBlocker(item, node)
+		rejected := item.ModuleLifecycle != nil && rejectedModules[item.ModuleLifecycle.ModuleID]
+		blocker := primaryBlocker(item, node, rejected)
 		if owner, ok := c.programOf[key]; ok && !c.items[owner].ModuleLifecycle.Loaded {
-			blocker = primaryBlocker(c.items[owner], book.nodes[owner])
+			blocker = primaryBlocker(c.items[owner], book.nodes[owner], rejected)
 		}
 		item.Effective = effectiveState(lang, blocker)
 		c.items[key] = item
