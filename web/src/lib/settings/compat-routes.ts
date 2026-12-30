@@ -83,7 +83,7 @@ const ANCHORED_CATEGORIES = {
     "orchestration-policy", "prompt-runtime-slim", "prompt-context-dedup", "prompt-worker-slim", "schedule-conclusion-relay",
     "schedule-launcher-fallback",
     "claude-interactive", "triage", "triage-decide", "triage-auto-continue",
-    "triage-wake", "triage-tool-loop", "triage-closeout", "triage-closeout-ask", "triage-reply-reminder",
+    "triage-wake", "triage-tool-loop", "triage-closeout", "triage-closeout-ask", "triage-transient-retry", "triage-reply-reminder",
     "auto-compaction", "main-compact-window", "idle-auto-compact", "idle-release",
   ],
   safety: [

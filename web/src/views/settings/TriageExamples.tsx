@@ -7,6 +7,7 @@ type Step = readonly [icon: IconName, label: string];
 
 const timelines = {
   auto_continue: [["warning", "temporary_error"], ["retry", "send_continue"], ["check", "keeps_going"]],
+  transient_retry: [["warning", "temporary_error"], ["retry", "send_continue"], ["check", "keeps_going"]],
   wake: [["clock", "waiting_for_deploy"], ["bell", "in_ten_minutes"], ["search", "checks_again"]],
   tool_loop: [["run", "same_command"], ["retry", "same_command"], ["warning", "ask_to_stop"]],
   closeout_ask: [["read", "no_closeout"], ["send", "ask_once"], ["check", "agent_reports"]],

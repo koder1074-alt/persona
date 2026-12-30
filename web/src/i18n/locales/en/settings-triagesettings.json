@@ -16,6 +16,8 @@
   "wake_hint": "Agents waiting on a deploy, CI or another agent get woken up to check for themselves",
   "tool_loop": "Detect tool loops",
   "tool_loop_hint": "Ask whether to interrupt when an agent appears stuck repeating tool calls",
+  "transient_retry": "Continue after transient errors",
+  "transient_retry_hint": "On by default and works even when automatic check-ins is off. Retries temporary model errors with the Agent’s model, without calling the triage model",
   "reply_reminder": "Remind me when I haven't replied",
   "reply_reminder_hint": "If an agent asked you something and you still haven't replied {minutes} minutes after seeing it, you get one reminder. Rule-based, no tokens used",
   "closeout": "Ask for a closeout",

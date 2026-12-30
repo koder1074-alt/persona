@@ -360,6 +360,7 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "persona", group: t("settings-triagesettings.tool_loop"), anchor: "triage-tool-loop" },
   { tab: "persona", group: t("settings-triagesettings.closeout"), anchor: "triage-closeout" },
   { tab: "persona", group: t("settings-triagesettings.closeout_ask"), anchor: "triage-closeout-ask" },
+  { tab: "persona", group: t("settings-triagesettings.transient_retry"), anchor: "triage-transient-retry" },
   { tab: "persona", group: t("settings-triagesettings.reply_reminder"), anchor: "triage-reply-reminder" },
   // the hub's
   { tab: "avatar", group: t("settings.avatar"), anchor: "avatar" },

@@ -20,6 +20,11 @@ const FOLLOW_UP = ["decide", "auto_continue", "wake", "tool_loop", "closeout", "
 
 const OFF: TriageSwitches = { enabled: false, auto_continue: false, wake: false, decide: false };
 
+/** Transient-error continuation is on when the hub omits the switch, and does not follow the main switch. */
+export function transientRetryOn(sw: Pick<TriageSwitches, "transient_retry">): boolean {
+  return sw.transient_retry !== false;
+}
+
 function isTriageSwitches(v: unknown): v is TriageSwitches {
   return Boolean(v) && typeof v === "object" && !Array.isArray(v)
     && typeof (v as TriageSwitches).enabled === "boolean";
@@ -151,7 +156,8 @@ export function TriageSettings({ onModel }: { onModel?: () => void }) {
       }
     }
   };
-  const flip = (k: "enabled" | "reply_reminder" | (typeof FOLLOW_UP)[number]) => (on: boolean) => activeSw && change({ ...activeSw, [k]: on });
+  const flip = (k: "enabled" | "reply_reminder" | "transient_retry" | (typeof FOLLOW_UP)[number]) =>
+    (on: boolean) => activeSw && change({ ...activeSw, [k]: on });
   const reminderMinutes = activeSw?.reply_reminder_minutes || REPLY_REMINDER_MINUTES;
 
   return (
@@ -214,10 +220,16 @@ export function TriageSettings({ onModel }: { onModel?: () => void }) {
           </div>
           <div role="group" aria-labelledby={reminderId}>
             <h3 id={reminderId} className="bg-inset px-4 py-2 text-label font-medium text-ink-2">{t("settings-triage.independent")}</h3>
-            <Row anchor="triage-reply-reminder" label={t("settings-triagesettings.reply_reminder")} hint={t("settings-triagesettings.reply_reminder_hint", { minutes: reminderMinutes })} wrapLabel wrapHint>
-              <Switch on={replyReminderOn(activeSw)} onChange={flip("reply_reminder")} disabled={activeBusy} label={t("settings-triagesettings.reply_reminder")} />
-            </Row>
-            <TriageExample kind="reply_reminder" active={replyReminderOn(activeSw)} minutes={reminderMinutes} />
+            <div className="divide-y divide-line">
+              <Row anchor="triage-transient-retry" label={t("settings-triagesettings.transient_retry")} hint={t("settings-triagesettings.transient_retry_hint")} wrapLabel wrapHint>
+                <Switch on={transientRetryOn(activeSw)} onChange={flip("transient_retry")} disabled={activeBusy} label={t("settings-triagesettings.transient_retry")} />
+              </Row>
+              <TriageExample kind="transient_retry" active={transientRetryOn(activeSw)} />
+              <Row anchor="triage-reply-reminder" label={t("settings-triagesettings.reply_reminder")} hint={t("settings-triagesettings.reply_reminder_hint", { minutes: reminderMinutes })} wrapLabel wrapHint>
+                <Switch on={replyReminderOn(activeSw)} onChange={flip("reply_reminder")} disabled={activeBusy} label={t("settings-triagesettings.reply_reminder")} />
+              </Row>
+              <TriageExample kind="reply_reminder" active={replyReminderOn(activeSw)} minutes={reminderMinutes} />
+            </div>
           </div>
         </CompactRowHints.Provider>
       )}

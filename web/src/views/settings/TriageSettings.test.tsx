@@ -50,7 +50,7 @@ describe("Settings › Agent check-ins", () => {
     expect(switches()).toHaveLength(0);
     expect(host.textContent).toContain("加载中");
     await answer(0, ON);
-    expect(switches()).toHaveLength(8);
+    expect(switches()).toHaveLength(9);
     expect(named(t("settings-triagesettings.title"))!.getAttribute("aria-checked")).toBe("true");
   });
 
@@ -101,7 +101,7 @@ describe("Settings › Agent check-ins", () => {
     await act(async () => retry()!.click());
     expect(pending).toHaveLength(3);
     await answer(2, ON);
-    expect(switches()).toHaveLength(8);
+    expect(switches()).toHaveLength(9);
   });
 
   it("tool loop defaults off and saves without changing the other switches", async () => {
@@ -174,11 +174,43 @@ describe("Settings › Agent check-ins", () => {
     expect(named("出错自动继续")!.disabled).toBe(true);
     expect(named("定时唤醒")!.disabled).toBe(true);
     expect(named("检测工具调用循环")!.disabled).toBe(true);
+    expect(named("模型临时出错后继续")!.disabled).toBe(false);
+    expect(named("模型临时出错后继续")!.getAttribute("aria-checked")).toBe("true");
+    expect(named("已查看未回复时提醒")!.disabled).toBe(false);
     await act(async () => named(t("settings-triagesettings.title"))!.click());
     expect(switches().every((b) => b.disabled)).toBe(true);
     await answer(1, { enabled: true, auto_continue: false, wake: false, decide: false });
     expect(named(t("settings-triagesettings.title"))!.disabled).toBe(false);
     expect(named("定时唤醒")!.disabled).toBe(false);
+    expect(named("模型临时出错后继续")!.disabled).toBe(false);
+  });
+
+  it("transient retry stays independently usable with triage off and sends its explicit value", async () => {
+    await render();
+    const off = { enabled: false, auto_continue: false, wake: false, decide: false };
+    await answer(0, off);
+    const transient = named("模型临时出错后继续")!;
+    expect(transient.getAttribute("aria-checked")).toBe("true");
+    expect(host.textContent).toContain("即使关闭 Agent 自动跟进也独立生效");
+    await act(async () => transient.click());
+    expect(pending[1].method).toBe("PUT");
+    expect(pending[1].json).toEqual({ ...off, transient_retry: false });
+    await answer(1, { ...off, transient_retry: false });
+    expect(transient.getAttribute("aria-checked")).toBe("false");
+
+    await act(async () => transient.click());
+    expect(pending[2].json).toEqual({ ...off, transient_retry: true });
+    await answer(2, { ...off, transient_retry: true });
+    expect(transient.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("keeps an explicitly stored transient retry value when another switch is changed", async () => {
+    await render();
+    await answer(0, { ...ON, enabled: false, transient_retry: false });
+    const transient = named("模型临时出错后继续")!;
+    expect(transient.getAttribute("aria-checked")).toBe("false");
+    await act(async () => named("已查看未回复时提醒")!.click());
+    expect(pending[1].json).toEqual({ ...ON, enabled: false, transient_retry: false, reply_reminder: false });
   });
 
   it("已查看未回复时提醒：hub 没给就是开着，不跟会话分诊总开关走，改它时整套一起发出去", async () => {
@@ -214,7 +246,7 @@ describe("Settings › Agent check-ins", () => {
 
     await act(async () => retry()!.click());
     await answer(1, ON);
-    expect(switches()).toHaveLength(8);
+    expect(switches()).toHaveLength(9);
 
     // Clicking two switches before re-render sends only one whole-set PUT.
     await act(async () => {
