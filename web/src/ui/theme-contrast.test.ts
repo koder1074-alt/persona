@@ -21,7 +21,7 @@ const markdownLinksCss = readFileSync(new URL("./markdown-links.css", import.met
 const BACKGROUNDS = ["page", "canvas", "surface", "inset", "hover", "hover-2", "field"];
 const TEXT = ["ink", "ink-2", "ink-3", "accent-ink", "attention", "status-needs-ink", "green", "orange", "red", "ai", "source-desktop"];
 
-// A color laid over another (#rrggbbaa over #rrggbb), and `color-mix(in srgb, a (1 - p), b p)`, as the browser paints them.
+// A color laid over another (#rrggbbaa over #rrggbb). `mix(a, b, p)` keeps the older helper's meaning: `b` has weight p.
 const channels = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const toHex = (c: number[]) => `#${c.map((v) => Math.round(v).toString(16).padStart(2, "0")).join("")}`;
 function over(color: string, bg: string): string {
@@ -32,6 +32,25 @@ function over(color: string, bg: string): string {
 function mix(a: string, b: string, p: number): string {
   const y = channels(b);
   return toHex(channels(a).map((v, i) => v * (1 - p) + y[i] * p));
+}
+// CSS `color-mix(in srgb, first P%, second)` gives `first` weight P, unlike the `mix(a, b, p)` helper below.
+function colorMix(first: string, second: string, firstWeight: number): string {
+  return mix(second, first, firstWeight);
+}
+function parseColor(value: string, scheme: "light" | "dark", tone: Parameters<typeof pageToken>[2] = "default", accentInk?: string): string {
+  const token = (role: string) => pageToken(role, scheme, tone);
+  const mixMatch = /^color-mix\(in srgb, var\(--([\w-]+)\) (\d+)%, var\(--([\w-]+)\)\)$/.exec(value);
+  if (mixMatch) {
+    const first = mixMatch[1] === "accent-ink" && accentInk ? accentInk : token(mixMatch[1]!);
+    return colorMix(first, token(mixMatch[3]!), Number(mixMatch[2]) / 100);
+  }
+  const direct = /^var\(--([\w-]+)\)$/.exec(value);
+  if (direct?.[1] === "accent-ink" && accentInk) return accentInk;
+  return direct ? token(direct[1]!) : value;
+}
+function rgbDistance(a: string, b: string): number {
+  const x = channels(a), y = channels(b);
+  return Math.sqrt(x.reduce((sum, value, i) => sum + (value - y[i]!) ** 2, 0));
 }
 // A sweep of the RGB cube, for theme colors nobody listed: a persona's own accent, an extension theme's.
 const STEPS = [0, 34, 68, 102, 136, 170, 204, 238, 255];
@@ -79,8 +98,7 @@ describe("Reply highlights contrast", () => {
         const inks = [token("accent-ink"), ...ACCENT_PRESETS.map((preset) => accentTokens(PRESET_COLORS[preset].accent, undefined, { [scheme]: tone })[scheme]["--accent-ink"]!)];
         for (const accentInk of inks) for (const role of ROLES) {
           const value = colors[role]!;
-          const share = /^color-mix\(in srgb, var\(--accent-ink\) (\d+)%, var\(--ink\)\)$/.exec(value);
-          const color = share ? mix(token("ink"), accentInk, Number(share[1]) / 100) : value === "var(--accent-ink)" ? accentInk : token(/^var\(--([\w-]+)\)$/.exec(value)![1]!);
+          const color = parseColor(value, scheme, tone, accentInk);
           expect(color, `${role}: ${value}`).toMatch(/^#[0-9a-f]{6}$/i);
           for (const background of BACKGROUNDS) {
             const ratio = contrast(color, token(background));
@@ -90,7 +108,67 @@ describe("Reply highlights contrast", () => {
       }
       expect(short).toEqual([]);
     });
+
+    it(`${scheme}: copyable inline code stays visually distinct from ordinary links in every palette`, () => {
+      const paletteNames = REPLY_HIGHLIGHTS.filter((v) => v !== "off");
+      for (const tone of TONES) {
+        const token = (role: string) => pageToken(role, scheme, tone);
+        for (const name of paletteNames) {
+          const selector = name === "accent" ? '[data-reply-highlight="accent"]' : selectors(name, scheme);
+          const colors = palette(selector);
+          const accents = name === "accent"
+            ? [token("accent-ink"), ...ACCENT_PRESETS.map((preset) => accentTokens(PRESET_COLORS[preset].accent, undefined, { [scheme]: tone })[scheme]["--accent-ink"]!)]
+            : [undefined];
+          for (const accentInk of accents) {
+            const code = parseColor(colors.code!, scheme, tone, accentInk);
+            const link = parseColor(colors.link!, scheme, tone, accentInk);
+            // Built-in Theme colors are chromatic. The reported accent collision used code at 80% accent against a
+            // 100% accent link; require a visible RGB gap across every built-in tone and preset.
+            expect(rgbDistance(code, link), `${tone}/${name}/${accentInk ?? "fixed"}: code ${code} vs link ${link}`).toBeGreaterThanOrEqual(40);
+          }
+        }
+      }
+    });
+
+    it(`${scheme}: the old 80% accent code mix would fail the visual-separation guard`, () => {
+      const token = (role: string) => pageToken(role, scheme);
+      const accentInk = token("accent-ink");
+      const oldCode = colorMix(accentInk, token("ink"), 0.8);
+      // The reported regression was the default blue Theme color on the default tone. Its 80% code ink remains too close
+      // to the 100% link ink. Other high-contrast tones can sit slightly farther apart, which is why the matrix test above
+      // checks the repaired palette across every tone rather than asserting the old formula fails everywhere.
+      expect(rgbDistance(oldCode, accentInk)).toBeLessThan(40);
+    });
   }
+
+  it("does not claim RGB separation for deliberately neutral custom accents", () => {
+    const colors = palette('[data-reply-highlight="accent"]');
+    for (const [scheme, customLink] of [["light", "#222222"], ["dark", "#cccccc"]] as const) {
+      const code = parseColor(colors.code!, scheme);
+      expect(code).not.toContain("--accent-ink");
+      // A user-selected near-neutral link color can be intentionally gray. The RGB-distance guard applies to chromatic
+      // built-in presets; underline plus monospace distinguish a link from copyable code for these neutral custom accents.
+      expect(rgbDistance(code, customLink)).toBeLessThan(40);
+    }
+  });
+
+  it("keeps accent's copyable code on the same neutral ink as the default code role", () => {
+    const colors = palette('[data-reply-highlight="accent"]');
+    expect(colors.code).toBe("color-mix(in srgb, var(--ink) 55%, var(--ink-2))");
+    expect(colors.code).not.toContain("--accent-ink");
+    expect(colors.link).toBe("var(--accent-ink)");
+  });
+
+  it("keeps copy-code hover and link-code capsule rules outside highlight color overrides", () => {
+    expect(css).toContain("& code:not(:where(a *, pre *, blockquote *, mark *, [data-assistant-card] *)) { color: var(--reply-highlight-code); }");
+    expect(css).toContain(".prose-j :is(a, pre) code { color: inherit; }");
+    expect(css).toContain(".prose-j code[data-copy-code] { cursor: pointer; }");
+    expect(css).toContain(".prose-j code[data-copy-code]:hover { background: var(--hover-2); }");
+    expect(markdownLinksCss).toContain(".prose-j a:has(> code, > [data-wf-key] > code)");
+    expect(markdownLinksCss).toContain(".prose-j :is(a > code, a > [data-wf-key] > code)");
+    expect(markdownLinksCss).toContain("color: var(--ink);");
+    expect(markdownLinksCss).toContain("background-color: var(--hover);");
+  });
 
   it("uses the independent preference and leaves bubbles and metadata alone", () => {
     expect(css).toContain(":root[data-reply-highlight]:not([data-extension-theme]");

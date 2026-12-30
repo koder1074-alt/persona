@@ -163,6 +163,31 @@ describe("inline Markdown links", () => {
     expect(api).not.toHaveBeenCalled();
   });
 
+  it("renders bare issue and MR references as text, with only the explicit Markdown link as an anchor", async () => {
+    const links = await draw(
+      "See !880 and #123; keep `!880` and [`0.1.825`](https://example.com/release).",
+    );
+
+    expect(links).toHaveLength(1);
+    expect(links[0]?.getAttribute("href")).toBe("https://example.com/release");
+
+    const linkedCode = links[0]?.querySelector("code");
+    expect(linkedCode?.textContent).toBe("0.1.825");
+    expect(linkedCode?.hasAttribute("data-copy-code")).toBe(false);
+    expect(linkedCode?.hasAttribute("role")).toBe(false);
+
+    const copyCode = host.querySelector("code[data-copy-code]");
+    expect(copyCode?.textContent).toBe("!880");
+    expect(copyCode?.closest("a")).toBeNull();
+
+    const paragraph = host.querySelector("p")!;
+    const textWithoutCode = paragraph.cloneNode(true) as HTMLElement;
+    textWithoutCode.querySelectorAll("code").forEach((code) => code.remove());
+    expect(textWithoutCode.textContent).toContain("!880");
+    expect(textWithoutCode.textContent).toContain("#123");
+    expect(paragraph.querySelector("a[href*='880'], a[href*='123']")).toBeNull();
+  });
+
   it("keeps document prefetch, modified clicks, and the reader's title and manager", async () => {
     const prefetch = vi.fn();
     setLinkPrefetcher(prefetch);

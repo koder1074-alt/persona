@@ -1432,12 +1432,13 @@ a.path-link { text-decoration-color: transparent; }
   --reply-highlight-quote: #b7b7d7;
 }
 /* One hue: the theme color's text ink, which every tone already keeps readable, drawn toward the body ink for the roles that
-   repeat within a paragraph. */
+   repeat within a paragraph. Inline code is the exception: it copies rather than opens, so it keeps the neutral code ink
+   shared by every palette instead of the accent hue used by links. */
 [data-reply-highlight="accent"] {
   --reply-highlight-strong: color-mix(in srgb, var(--accent-ink) 70%, var(--ink));
   --reply-highlight-h2: var(--accent-ink);
   --reply-highlight-heading: var(--accent-ink);
-  --reply-highlight-code: color-mix(in srgb, var(--accent-ink) 80%, var(--ink));
+  --reply-highlight-code: color-mix(in srgb, var(--ink) 55%, var(--ink-2));
   --reply-highlight-link: var(--accent-ink);
   --reply-highlight-marker: var(--accent-ink);
   --reply-highlight-quote: var(--ink-2);
