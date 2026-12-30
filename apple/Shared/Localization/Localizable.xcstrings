@@ -352631,6 +352631,29 @@
           }
         }
       }
+    },
+    "This task needs your review [To-dos Line]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This task needs your review"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这个任务等你处理"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このタスクにはあなたの確認が必要です"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

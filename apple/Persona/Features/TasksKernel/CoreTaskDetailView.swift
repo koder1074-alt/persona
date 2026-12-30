@@ -22,6 +22,7 @@ struct CoreTaskDetailView: View {
     @Environment(\.inDuoSplitDetail) private var inSplitDetail
     @Environment(\.dismissDuoSplitDetail) private var dismissSplitDetail
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.shownAsSheet) private var shownAsSheet
     /// Its decisions, the to-dos page's own (`TodoDecisionsSection`): a task and its to-do share the ledger and the id.
     @State private var decisions = TodoDecisionsModel()
     @State private var showEdit = false
@@ -42,6 +43,12 @@ struct CoreTaskDetailView: View {
     /// The page as it was when another task was opened from it: shown again while it is read anew on the way back (the
     /// store holds one task's page, the other one's while it is open).
     @State private var leftWith: CoreTaskDetail? = nil
+    /// The direct to-do projection is read only when the Core page itself says the owner is needed. Its rich row carries
+    /// the answer options and acceptance round that the Core detail envelope intentionally leaves as JSON.
+    @State private var askedForTodoProjectionAt: String? = nil
+    @State private var pushedAgent: SessionKey?
+    @State private var planChoices = PlanChoices()
+    @State private var loadingPlanID: String?
 
     private var canWrite: Bool {
         session.canWriteCoreTask(at: address)
@@ -74,6 +81,10 @@ struct CoreTaskDetailView: View {
                 // `-showTodoHandoff YES`: the hand-over sheet starts open, as on the to-dos page (screenshots).
                 if UserDefaults.standard.bool(forKey: "showTodoHandoff"), detailState.value != nil { showHandOff = true }
                 #endif
+            }
+            .onChange(of: detailState.value?.task.context.planID
+                       ?? TodoStore.shared.todo(id: address.id.rawValue)?.planID) { _, _ in
+                Task { await loadPendingPlan() }
             }
             .task(id: "\(address.manager.rawValue)|\(address.id.rawValue)") {
                 decisions.select(address.id.rawValue, manager: model.itemManager(address.manager.rawValue))
@@ -152,6 +163,7 @@ struct CoreTaskDetailView: View {
                 Text("Delete this task? Linked agent conversations won't be removed. [Tasks Kernel]")
             }
             .accessibilityIdentifier("tasksKernel.core.detail")
+            .pushedAgentChat($pushedAgent)
     }
 
     @ViewBuilder
@@ -370,6 +382,7 @@ struct CoreTaskDetailView: View {
     private func detailList(_ detail: CoreTaskDetail, loadError: (any Error)?) -> some View {
         let row = detail.task
         let tone = TasksKernelFormat.phaseTone(row.summary.phase)
+        let todoPlanID = row.context.planID ?? TodoStore.shared.todo(id: address.id.rawValue)?.planID
         return List {
             if let actionError {
                 Section {
@@ -462,17 +475,35 @@ struct CoreTaskDetailView: View {
                 }
             }
 
-            // What it waits on you for (D1, #24893): the hub's own ask on the to-do with the task's id, answered with the
-            // to-dos page's card (`AskCard`, `AskCardModel`: the same route and receipt as a task's answer)
-            if let ask = TodoStore.shared.views[address.id.rawValue]?.asks?.first, let todo = TodoStore.shared.todo(id: address.id.rawValue) {
+            // What it waits on you for (D1, #24893): the same actionable request as the classic to-do page. The Core
+            // summary and linked Agents provide a session door even before the shared To-do list has loaded.
+            let detailAsks = currentDetailAsks(detail)
+            if !detailAsks.isEmpty {
                 Section(String(localized: "Waiting on You [Tasks Kernel]")) {
-                    AskCard(ask: ask, todo: todo, model: .shared)
-                        .themedRow()
-                        .accessibilityIdentifier("tasksKernel.core.detail.ask")
+                    ForEach(Array(detailAsks.enumerated()), id: \.element.identity) { index, detailAsk in
+                        if index > 0 { Divider() }
+                        TodoDetailAskCard(ask: detailAsk,
+                                          todo: TodoStore.shared.todo(id: address.id.rawValue) ?? fallbackTodo(row),
+                                          group: model.hub?.group ?? "",
+                                          openAgent: { openAgent($0) },
+                                          discuss: { ask in
+                                              let todo = TodoStore.shared.todo(id: address.id.rawValue) ?? fallbackTodo(row)
+                                              AskAboutDecision.open(todo, ask: ask, model: model)
+                                          })
+                            .accessibilityIdentifier("tasksKernel.core.detail.ask")
+                    }
+                    .themedRow()
                 }
             }
 
             dependencySections(detail)
+
+            if let plan = pendingPlan(todoPlanID) {
+                Section(String(localized: "Plan")) {
+                    PlanCard(plan: plan, choices: planChoices)
+                        .accessibilityIdentifier("tasksKernel.core.detail.plan")
+                }
+            }
 
             if !row.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Section(String(localized: "Notes [Tasks Kernel]")) {
@@ -906,6 +937,91 @@ struct CoreTaskDetailView: View {
     private func loadAll() async {
         await session.openCoreDetail(address)
         await session.loadCoreTimeline(for: address)
+        await loadTodoProjectionIfNeeded()
+        await loadPendingPlan()
+    }
+
+    private func currentDetailAsks(_ detail: CoreTaskDetail) -> [TodoDetailAsk] {
+        let id = address.id.rawValue
+        let stored = TodoStore.shared.todo(id: id)
+        let view = TodoStore.shared.views[id]
+        let fallback = fallbackTodo(detail.task)
+        if let stored {
+            let selections = TodoDetailAsks.selections(todo: stored, view: view,
+                                                        group: model.hub?.group ?? "",
+                                                        lookup: TodosLogic.makeSessionLookup(model.sessionsNow),
+                                                        decisionDismissed: { item, round in
+                                                            TasksStore.shared.detailDecisionDismissed(item, round: round)
+                                                        })
+            if !selections.isEmpty || askedForTodoProjectionAt == nil || stored.decisionDismissed { return selections }
+        }
+        if askedForTodoProjectionAt != nil, stored?.decisionDismissed != true {
+            return TodoDetailAsks.selections(todo: fallback, view: nil,
+                                              group: model.hub?.group ?? "",
+                                              lookup: TodosLogic.makeSessionLookup(model.sessionsNow),
+                                              decisionDismissed: { item, round in
+                                                  TasksStore.shared.detailDecisionDismissed(item, round: round)
+                                              })
+        }
+        return []
+    }
+
+    /// The Core envelope carries linked Agents and the owner phase, enough for a Review door. The shared To-do read
+    /// supplies richer fields when available; this value is never written back as a fake hub detail row.
+    private func fallbackTodo(_ row: CoreTaskDetail.Row) -> TodoItem {
+        var item = TodoItem(id: address.id.rawValue, title: row.summary.title.rawValue, notes: row.notes,
+                            doneAt: row.doneAt, createdAt: row.createdAt,
+                            origin: row.summary.origin?.rawValue,
+                            agents: row.agents.map {
+                                TodoItem.Agent(machineID: $0.machineID.rawValue, sessionID: $0.sessionID.rawValue,
+                                               title: $0.title, releasedAt: $0.releasedAt, linkedAt: $0.linkedAt)
+                            },
+                            manager: address.manager.rawValue)
+        item.corePhase = row.summary.phase.rawValue
+        item.askPending = row.summary.askPending
+        return item
+    }
+
+    private func openAgent(_ key: SessionKey) {
+        Haptics.tap()
+        let push = pageAgentPush(inSheet: shownAsSheet) { pushedAgent = $0 }
+        if push == nil { dismiss() }
+        openTodoAgentChat(key, in: model, push: push)
+    }
+
+    private func loadTodoProjectionIfNeeded() async {
+        guard let row = detailState.value?.task else { return }
+        let projectionRound = row.summary.updatedAt
+        guard askedForTodoProjectionAt != projectionRound else { return }
+        let id = address.id.rawValue
+        let needsOwner = row.summary.phase == .needsYou || row.summary.askPending == true
+        guard needsOwner || TodoStore.shared.views[id]?.section == .needsYou else { return }
+        if let stored = TodoStore.shared.todo(id: id),
+           TodoStore.shared.views[id]?.asks?.isEmpty == false || stored.ask != nil {
+            return
+        }
+        askedForTodoProjectionAt = projectionRound
+        _ = try? await TodoStore.shared.openTodoDetail(id, api: model.api?.manager(address.manager.rawValue))
+    }
+
+    private func pendingPlan(_ planID: String?) -> TaskPlan? {
+        guard let planID,
+              let plan = TasksStore.shared.plans[planID], plan.isPendingStart else { return nil }
+        return plan
+    }
+
+    private func loadPendingPlan() async {
+        guard let row = detailState.value?.task else { return }
+        let stored = TodoStore.shared.todo(id: address.id.rawValue)
+        guard let planID = row.context.planID ?? stored?.planID, !planID.isEmpty,
+              TasksStore.shared.plans[planID] == nil, loadingPlanID != planID else { return }
+        loadingPlanID = planID
+        defer { loadingPlanID = nil }
+        guard let api = model.api?.manager(address.manager.rawValue) else { return }
+        if var plan = try? await api.plan(planID) {
+            if plan.manager == nil { plan.manager = address.manager.rawValue }
+            TasksStore.shared.received(plan)
+        }
     }
 
     /// This task and the ones already blocking it: Add Blocker does not offer them.

@@ -302,6 +302,58 @@ extension TodoStore {
         }
     }
 
+    /// A direct link can open one detail before the merged list has ever loaded. Read that row through its own
+    /// manager, keep a previously loaded rich row when the answer is only a Core summary, and publish its asks at
+    /// once. Unlike `ensureTodo`, this also refreshes a known row whose detail was never fetched.
+    @discardableResult
+    func openTodoDetail(_ id: String, api injected: APIClient? = nil) async throws -> TodoItem {
+        // Let launch hydration finish before taking `previous`; otherwise a late disk list can replace this row.
+        await waitForDiskCacheLoad()
+        let previous = byID[id]
+        let requestedGeneration = generation
+        let target: APIClient?
+        if let injected {
+            // A Core deep link already identified its Manager before the row entered the cache.
+            target = injected.manager(injected.managerID ?? previous?.manager)
+        } else {
+            target = client(for: id) ?? AppModel.shared.api?.manager(named(id))
+        }
+        guard let api = target else { throw Self.notConnectedError() }
+        let viewed = try await api.todo(id: id, domain: previous.map { $0.domain })
+        guard !Task.isCancelled, generation == requestedGeneration else { throw CancellationError() }
+        // Re-read the index after the network await: disk hydration or another detail read may have landed meanwhile.
+        let latestPrevious = byID[id]
+        var item = viewed.todo
+        item.manager = item.manager ?? api.managerID ?? previous?.manager
+        if let latestPrevious, latestPrevious.corePhase != nil || item.corePhase != nil {
+            item = latestPrevious.mergingCoreDetail(item, routes: api.taskRouteFeatures)
+        } else {
+            item.keepListClassification(from: latestPrevious ?? item)
+        }
+        item.applyTaskRouteFeatures(api.taskRouteFeatures)
+
+        if todos.contains(where: { $0.id == id }) {
+            var rows = todos
+            if let index = rows.firstIndex(where: { $0.id == id }) { rows[index] = item }
+            apply(rows, recounting: false)
+        } else {
+            // A direct detail read is not a merged list answer. Publish this ID for the page without persisting a
+            // one-row list or changing the counts of the list that has not loaded yet.
+            byID[id] = item
+        }
+
+        var nextViews = views
+        if let summary = viewed.view {
+            nextViews[id] = summary
+        } else if item.corePhase != nil || latestPrevious?.corePhase != nil {
+            nextViews[id] = CoreTaskViewBuilder.view(for: item, previous: views[id],
+                                                     interactions: runtimeInteractions)
+        }
+        applyView(nextViews, counts)
+        if todos.contains(where: { $0.id == id }) { recount() }
+        return item
+    }
+
     func confirmWrite(api: APIClient) async {
         ownerRead()
         mutationRevision += 1

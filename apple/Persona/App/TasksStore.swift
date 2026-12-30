@@ -1406,6 +1406,19 @@ final class TasksStore {
             todo.activeDecisionLater != nil
     }
 
+    /// Whether this device's successful Don't handle receipt covers the exact round shown on a detail page. The list may
+    /// fail to refresh after the write; the card must still leave as it does in the Needs You tray.
+    func detailDecisionDismissed(_ todo: TodoItem, round: String) -> Bool {
+        if let key = Self.decisionKey(todo), dismissedDecisions[key] != nil { return true }
+        guard !round.isEmpty else { return false }
+        let canonical = JSON.parseDate(round).map { String($0.timeIntervalSince1970) } ?? round
+        let candidates = Set([round, canonical])
+        let prefix = "decision:\(todo.manager ?? ""):\(todo.id):"
+        return dismissedDecisions.keys.contains { key in
+            key.hasPrefix(prefix) && candidates.contains { value in key.hasSuffix(value) }
+        }
+    }
+
     private func runDecisionAction(
         todoID: String,
         reloadAPI: APIClient?,

@@ -2021,7 +2021,7 @@ nonisolated extension APIClient {
         }
     }
 
-    private struct PlanResponse: Decodable { var plan: TaskPlan }
+    private struct PlanResponse: Decodable, Sendable { var plan: TaskPlan }
     /// The list's answer: the rows, each row's `view` beside it (keyed by the row's id, not in `TodoItem`: a change to a
     /// view alone changes no fact), and the list's `counts` (#10226; docs/protocol/protocol.md, the list's row).
     nonisolated private struct TodosResponse: Decodable, Sendable {
@@ -2425,6 +2425,11 @@ nonisolated extension APIClient {
 
     func dismissPlan(_ id: String) async throws -> TaskPlan {
         try await post("/api/v1/task-plans/\(id)/dismiss", as: PlanResponse.self).plan
+    }
+
+    /// One existing plan, for a direct task link whose conversation feed is not open.
+    func plan(_ id: String) async throws -> TaskPlan {
+        try await getDecodedOffMain("/api/v1/task-plans/\(Self.encodedPath(id))", as: PlanResponse.self).plan
     }
 
     /// The Accept button of a `brief` item's to-do to verify (#2320; the to-do rows' one too, #2056): `askedAt` is the round's
