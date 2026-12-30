@@ -33,6 +33,9 @@ from .real import (
     parse_markdown_rich_text,
 )
 from .render import HookConfigChanged
+from .reply_delivery import (
+    DELIVERY_CHAT, DELIVERY_THREAD, requests_chat_delivery, strip_direct_after_trigger, strip_leading_direct_marker,
+)
 from .routes import DIRECT_KINDS, Route, load_route_config, route_file_signature, routes_path
 from .wire import RpcError
 
@@ -1695,6 +1698,22 @@ class Connector:
     def _dispatch_agent_request(self, m, me, request, trigger, route, *, trusted_scope="", generation=None):
         if not self._generation_active(generation, me):
             return False
+        if not trusted_scope and m.get("sender") == me:
+            request, direct_requested = strip_leading_direct_marker(request)
+            if not direct_requested:
+                request, direct_requested = strip_direct_after_trigger(request, trigger)
+            if not direct_requested:
+                direct_requested = requests_chat_delivery(request)
+        if not trusted_scope and m.get("sender") == me:
+            try:
+                self.store.record_agent_delivery_mode(
+                    m["id"], account=me, chat=m["chat"], sender=m["sender"],
+                    mode=DELIVERY_CHAT if direct_requested else DELIVERY_THREAD,
+                    source_text=m.get("text") or "", created_at=m.get("at") or time.time(),
+                )
+            except sqlite3.Error as error:
+                self._log("recording the owner's reply delivery mode failed: %s" % type(error).__name__)
+                return False
         custom_thread = ack = ""
         command_reply_in_thread = None
         fields = {}
@@ -2565,12 +2584,18 @@ class Connector:
         request = self.store.message(p.get("reply_to") or "") if p.get("reply_to") else None
         if not signed_in or request is None:
             raise RpcError("没有可以回复的 %s 消息" % self.prefix, CANNOT_SEND)
+        saved_delivery = self.store.agent_delivery_mode(request["id"])
         if request["sender"] == me:
-            command, route, command_route = self._reply_route(request, me)
+            command, route, command_route = self._reply_route(request, me, saved_delivery)
         else:
             command, route, command_route = self._trusted_reply_route(request, me)
         command_reply_in_thread = getattr(command_route, "reply_in_thread", None)
         target_root, reply_in_thread = self._reply_target(request, command_reply_in_thread)
+        # Later channel_reply results keep their historical anchor. The per-turn mode belongs to the single
+        # automatic final answer, not to arbitrary future asynchronous replies.
+        top_level = not p.get("is_async_reply") and self._top_level_delivery_allowed(request, me)
+        if top_level:
+            target_root, reply_in_thread = None, False
         suffix = route.options.get("suffix", self.suffix).strip() if route else self.suffix
         text = _append_reply_suffix(raw, suffix)
 
@@ -2589,6 +2614,10 @@ class Connector:
             "channel:" + ref, request["chat"], text, target_root,
             lambda: self._context_mentions(request, text), reply_in_thread=reply_in_thread, account=me,
             render=render if route else None,
+            top_level=top_level,
+            verify_top_level=(
+                lambda: self._verify_top_level_delivery(request["id"], request["chat"], me) if top_level else None
+            ),
         )
         with self._session_lock:
             if self._signed_in and self._account_id == me:
@@ -2598,6 +2627,52 @@ class Connector:
                     self._react_done(request["id"])
                     self.store.clear_reaction(me, request["id"])
         return out
+
+    def _verify_top_level_delivery(self, request_id, chat, me):
+        """Recheck the durable owner decision immediately before an unanchored group send."""
+        with self._lock:
+            if not self._signed_in or self._account_id != me or not me:
+                raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
+        request = self.store.message(request_id)
+        saved = self.store.agent_delivery_mode(request_id)
+        if (request is None or saved is None or request.get("sender") != me or saved.get("sender") != me
+                or request.get("chat") != chat or saved.get("chat") != chat or saved.get("account") != me
+                or saved.get("delivery_mode") != DELIVERY_CHAT):
+            raise RpcError("顶层回复的本人请求校验失败，消息没有发出。", CANNOT_SEND)
+
+    def _top_level_delivery_allowed(self, request, me):
+        """Owner + matching account + durable explicit request + ordinary group only.
+
+        DMs keep their established quote/topic placement. Topic groups have no ordinary
+        main timeline: an unanchored send would open another topic, so they stay put.
+        Unknown chat modes fail closed to the original reply strategy.
+        """
+        if request.get("sender") != me or not me:
+            return False
+        saved = self.store.agent_delivery_mode(request["id"])
+        if saved is None:
+            return False
+        if saved.get("delivery_mode") != DELIVERY_CHAT:
+            return False
+        if (saved.get("account") != me or saved.get("chat") != request.get("chat")
+                or saved.get("sender") != me):
+            raise RpcError("顶层回复的本人请求校验失败，消息没有发出。", CANNOT_SEND)
+        chat_row = self.store.chat(request["chat"]) or {}
+        said_kind = str(request.get("said_kind") or "").strip().lower()
+        stored_kind = str(chat_row.get("kind") or "").strip().lower()
+        if said_kind == "unknown" or stored_kind == "unknown":
+            return False
+        chat_kind = said_kind or stored_kind
+        if chat_kind != "group" or (stored_kind and stored_kind != "group") or chat_row.get("topic"):
+            return False
+        is_thread_chat = getattr(self.backend, "is_thread_chat", None)
+        if not callable(is_thread_chat):
+            return False
+        try:
+            return not bool(is_thread_chat(request["chat"]))
+        except Exception as error:
+            self._log("reading a chat's topic mode failed: %s" % type(error).__name__)
+            return False
 
     def reaction_channel_send(self, p):
         """An answer to a reaction trigger. It never goes to the chat the message is in: it stays in Persona, or also
@@ -2639,7 +2714,11 @@ class Connector:
                 self.store.clear_reaction(me, pending["request"])
         return {}
 
-    def _reply_route(self, request, me):
+    def _reply_route(self, request, me, saved_delivery=None):
+        if (saved_delivery is not None and saved_delivery.get("account") == me
+                and saved_delivery.get("chat") == request.get("chat")
+                and saved_delivery.get("sender") == me and saved_delivery.get("source_text")):
+            request = dict(request, text=saved_delivery["source_text"])
         if self.routes:
             resolved = self._resolve_agent_request(request, me)
             if resolved:
@@ -2908,7 +2987,7 @@ class Connector:
         self._react(msg_id, REACT_DONE)
 
     def _channel_out(self, key, chat, text, root, mentions=None, reply_in_thread=True, *, account, parent=None,
-                     render=None):
+                     render=None, top_level=False, verify_top_level=None):
         """Keep the claim while sending and cache the confirmed message id by ref."""
         owner = secrets.token_hex(16)
         claimed, result = self.store.claim_send(key, account=account, owner=owner)
@@ -2952,6 +3031,15 @@ class Connector:
             self._sending.update(pending)
             try:
                 if "post" in result or "image_path" in result:
+                    if top_level and verify_top_level is not None:
+                        try:
+                            verify_top_level()
+                        except RpcError as error:
+                            # No backend send has happened yet. Only a definite pre-send refusal is safe to release;
+                            # timeout/unknown outcomes from _send_rendered below keep the claim occupied.
+                            if error.code == CANNOT_SEND:
+                                self.store.release_send(key, owner=owner)
+                            raise
                     ident = self._send_rendered(result, chat, root, reply_in_thread)
                     if ident:
                         self.store.finish_send(key, ident, owner=owner)
@@ -2975,7 +3063,8 @@ class Connector:
                         pending.add((chat, text.rstrip()))
                         self._sending.update(pending)
                 return self._send_channel_claim(key, owner, chat, text, root, mentions, reply_in_thread, parent,
-                                                generation, plain=result.get("plain") is True)
+                                                generation, plain=result.get("plain") is True,
+                                                top_level=top_level, verify_top_level=verify_top_level)
             finally:
                 self._sending.difference_update(pending)
 
@@ -3021,18 +3110,27 @@ class Connector:
         except Exception as error:
             self._log("receipt failed: %s" % type(error).__name__)
 
-    def _send_channel_claim(self, key, owner, chat, text, root, mentions, reply_in_thread, parent, generation, plain=False):
+    def _send_channel_claim(self, key, owner, chat, text, root, mentions, reply_in_thread, parent, generation, plain=False,
+                            top_level=False, verify_top_level=None):
         try:
             mentions = mentions() if mentions and not plain else []
             if not self._signed_in or self._account_gen != generation:
                 raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
+            if top_level and verify_top_level is not None:
+                verify_top_level()
         except Exception as error:
             self.store.release_send(key, owner=owner)
             if isinstance(error, RpcError):
                 raise
             raise RpcError("消息准备失败，没有发出。", CANNOT_SEND) from error
         try:
-            if parent is not None:
+            if top_level:
+                # Exactly one unanchored ordinary message on the existing automatic final-reply path.
+                if plain:
+                    msg_id = self.backend.send(chat, text, None, reply_in_thread=False, plain=True)
+                else:
+                    msg_id = self.backend.send(chat, text, None, mentions=mentions, reply_in_thread=False)
+            elif parent is not None:
                 msg_id = self.backend.send(chat, text, root, plain_reply_to=parent)
             elif plain:
                 msg_id = self.backend.send(chat, text, root, reply_in_thread=reply_in_thread, plain=True)

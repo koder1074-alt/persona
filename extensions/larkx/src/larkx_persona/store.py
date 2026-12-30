@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS guest_pace (
 CREATE TABLE IF NOT EXISTS trusted_requests (
   id TEXT PRIMARY KEY, chat TEXT NOT NULL, sender TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '',
   trigger TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL DEFAULT 0, account TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS agent_delivery_modes (
+  request TEXT PRIMARY KEY, account TEXT NOT NULL, chat TEXT NOT NULL, sender TEXT NOT NULL,
+  delivery_mode TEXT NOT NULL, source_text TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS reaction_triggers (
   account TEXT NOT NULL, message TEXT NOT NULL, emoji TEXT NOT NULL, request TEXT NOT NULL UNIQUE,
   reply_target TEXT NOT NULL, state TEXT NOT NULL, created_at REAL NOT NULL, PRIMARY KEY (account, message, emoji));
@@ -582,6 +585,7 @@ class Store:
             self._db.execute("DELETE FROM pending_reactions WHERE request NOT IN (SELECT id FROM messages)")
             self._db.execute("DELETE FROM guest_requests WHERE id NOT IN (SELECT id FROM messages)")
             self._db.execute("DELETE FROM trusted_requests WHERE id NOT IN (SELECT id FROM messages)")
+            self._db.execute("DELETE FROM agent_delivery_modes WHERE request NOT IN (SELECT id FROM messages)")
             self._db.execute("DELETE FROM guest_pace WHERE updated_at < ?", (before_at,))
             self._db.execute("DELETE FROM reaction_triggers WHERE created_at < ?",
                              (min(before_at, time.time() - REACTION_TRIGGER_KEEP_SECONDS),))
@@ -783,6 +787,19 @@ class Store:
 
     def trusted_request(self, msg_id):
         return self._one("SELECT * FROM trusted_requests WHERE id = ?", msg_id)
+
+    def record_agent_delivery_mode(self, request_id, *, account, chat, sender, mode, source_text="", created_at=0):
+        """Persist the inbound owner decision once; later message edits cannot rewrite it."""
+        self._do(
+            "INSERT OR IGNORE INTO agent_delivery_modes"
+            " (request, account, chat, sender, delivery_mode, source_text, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            str(request_id), str(account or ""), str(chat or ""), str(sender or ""), str(mode),
+            str(source_text or ""), float(created_at or 0),
+        )
+
+    def agent_delivery_mode(self, request_id):
+        return self._one("SELECT * FROM agent_delivery_modes WHERE request = ?", str(request_id))
 
     def finish_send(self, key, result, *, owner=None):
         self._do("UPDATE sends SET result = ? WHERE key = ? AND owner IS ? AND result IS NULL"
