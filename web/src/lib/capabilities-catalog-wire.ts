@@ -210,6 +210,11 @@ export interface CapabilityEffectiveState {
   /** Explanation in the requested language, omitted when ready. */
   reason?: CapabilityReasonText;
   next_action: CapabilityNextAction;
+  /**
+   * True only for a catalog-only built-in extension host whose standalone provider is not installed. An installed
+   * extension can still report missing_dependency because one of its child connectors or channels lacks a program.
+   */
+  provider_missing?: boolean;
 }
 
 /**

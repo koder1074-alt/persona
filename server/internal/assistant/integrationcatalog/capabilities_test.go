@@ -1,12 +1,14 @@
 package integrationcatalog
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -71,6 +73,29 @@ func assertEffective(t *testing.T, item assistantwire.CapabilityCatalogItem, sta
 	if got == nil || got.Usable != ready || got.State != state || got.ReasonCode != code || got.NextAction != action ||
 		(got.Reason == "") != ready || !got.State.Valid() || !got.NextAction.Valid() || !ready && !got.ReasonCode.Valid() {
 		t.Fatalf("%+v effective = %+v, want %s / %s / %s", item.Ref, got, state, code, action)
+	}
+}
+
+func assertProviderMissing(t *testing.T, item assistantwire.CapabilityCatalogItem, want bool) {
+	t.Helper()
+	if item.Effective == nil || item.Effective.ProviderMissing == nil || *item.Effective.ProviderMissing != want {
+		t.Fatalf("%s provider_missing = %+v, want explicit %v", item.Ref, item.Effective, want)
+	}
+}
+
+func TestCapabilityEffectiveProviderMissingJSONAlwaysExplicit(t *testing.T) {
+	for _, want := range []bool{true, false} {
+		item := capabilityDetail(t, NewCapabilities("assistant", Input{}, []ModuleState{
+			NewModuleState(manifestFor(t, "health"), true, true, false, false),
+		}, nil, i18n.En), "extension", "health").Item
+		item.Effective.ProviderMissing = &want
+		raw, err := json.Marshal(item.Effective)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(raw, []byte(`"provider_missing":`+strconv.FormatBool(want))) {
+			t.Fatalf("provider_missing omitted or wrong in %s", raw)
+		}
 	}
 }
 
@@ -500,20 +525,37 @@ func TestCapabilityCatalogMissingExtensionProvider(t *testing.T) {
 				t.Fatalf("catalog-only provider detail=%+v", detail)
 			}
 			assertEffective(t, detail.Item, "unavailable", "missing_dependency", "install")
+			assertProviderMissing(t, detail.Item, true)
 		})
 	}
 
-	for _, loaded := range []bool{false, true} {
-		t.Run("cold disable pending restart loaded="+map[bool]string{false: "false", true: "true"}[loaded], func(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		enabled    bool
+		loaded     bool
+		appliedOff bool
+		state      assistantwire.CapabilityEffectiveStatus
+		code       assistantwire.CapabilityReasonCode
+		action     assistantwire.CapabilityNextAction
+		provider   bool
+	}{
+		{"disabled unloaded pending restart", false, false, false, "unavailable", "missing_dependency", "install", true},
+		{"disabled loaded pending restart", false, true, false, "unavailable", "missing_dependency", "install", true},
+		{"enabled unloaded pending enable", true, false, true, "restart_required", "restart_required", "restart", true},
+		{"enabled loaded without provider", true, true, true, "unavailable", "missing_dependency", "install", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			manifest := manifestFor(t, "health")
 			manifest.HotReload = false
-			module := NewModuleState(manifest, false, loaded, false, false)
+			module := NewModuleState(manifest, test.enabled, test.loaded, test.appliedOff, false)
 			detail := capabilityDetail(t, NewCapabilities("assistant", Input{}, []ModuleState{module}, nil, i18n.En),
 				"extension", "health")
-			if lifecycle := detail.Item.ModuleLifecycle; lifecycle == nil || lifecycle.Enabled || lifecycle.Loaded != loaded || !lifecycle.RestartRequired {
+			if lifecycle := detail.Item.ModuleLifecycle; lifecycle == nil || lifecycle.Enabled != test.enabled ||
+				lifecycle.Loaded != test.loaded || !lifecycle.RestartRequired {
 				t.Fatalf("pending-disable lifecycle=%+v", lifecycle)
 			}
-			assertEffective(t, detail.Item, "unavailable", "missing_dependency", "install")
+			assertEffective(t, detail.Item, test.state, test.code, test.action)
+			assertProviderMissing(t, detail.Item, test.provider)
 		})
 	}
 
@@ -540,6 +582,7 @@ func TestCapabilityCatalogMissingExtensionProvider(t *testing.T) {
 		}
 		detail := c.Detail(root, nil, nil)
 		assertEffective(t, detail.Item, "unavailable", "runtime_error", "inspect_error")
+		assertProviderMissing(t, detail.Item, false)
 	})
 
 	t.Run("installed pending restart stays with its provider", func(t *testing.T) {
@@ -556,6 +599,48 @@ func TestCapabilityCatalogMissingExtensionProvider(t *testing.T) {
 			t.Fatalf("installed pending-restart item=%+v", detail.Item)
 		}
 		assertEffective(t, detail.Item, "ready", "", "none")
+		assertProviderMissing(t, detail.Item, false)
+	})
+}
+
+func TestCapabilityCatalogInstalledProviderChildConnectorDependencyMissing(t *testing.T) {
+	provider := assistantwire.IntegrationExtensionRead{
+		ID: "recording", Origin: assistantwire.IntegrationOriginBuiltinExtension,
+		Availability:  integrationAvailable(),
+		Contributions: map[string][]string{"connector": {"recording-runtime"}},
+	}
+	connector := assistantwire.IntegrationConnectorRead{
+		ID: "recording-runtime", OwnerExtension: "recording", Builtin: true,
+		Availability: integrationUnavailable(assistantwire.IntegrationReasonNotConnected),
+		Blocker:      assistantwire.CapabilityReasonCodeMissingDependency,
+	}
+	c := NewCapabilities("assistant", Input{
+		extensions: Read([]assistantwire.IntegrationExtensionRead{provider}, nil),
+		connectors: Read([]assistantwire.IntegrationConnectorRead{connector}, nil),
+	}, nil, nil, i18n.En)
+
+	detail := capabilityDetail(t, c, "extension", "recording")
+	assertEffective(t, detail.Item, "unavailable", "missing_dependency", "install")
+	assertProviderMissing(t, detail.Item, false)
+	if !c.ConfigurationAvailable(Resource(assistantwire.IntegrationKindExtension, "recording")) {
+		t.Fatal("installed provider must remain a live extension detail")
+	}
+
+	t.Run("channel runtime failure is not a missing provider", func(t *testing.T) {
+		channelProvider := assistantwire.IntegrationExtensionRead{
+			ID: "recording", Origin: assistantwire.IntegrationOriginBuiltinExtension,
+			Availability:  integrationAvailable(),
+			Contributions: map[string][]string{"channel": {"recording-channel"}},
+		}
+		channelCatalog := NewCapabilities("assistant", Input{
+			extensions: Read([]assistantwire.IntegrationExtensionRead{channelProvider}, nil),
+			channels: Read([]channel.View{{
+				ID: "recording-channel", Source: channel.SourcePlugin, Plugin: "recording", State: channel.StateError,
+			}}, nil),
+		}, nil, nil, i18n.En)
+		channelDetail := capabilityDetail(t, channelCatalog, "extension", "recording")
+		assertEffective(t, channelDetail.Item, "unavailable", "runtime_error", "inspect_error")
+		assertProviderMissing(t, channelDetail.Item, false)
 	})
 }
 
@@ -657,11 +742,13 @@ func TestCapabilityCatalogHealthClaimedExtensionHostTarget(t *testing.T) {
 		assertEffective(t, modItem, "unavailable", "owner_unverified", "inspect_error")
 	})
 
-	t.Run("not installed preserves module_off and runtime_error placeholder", func(t *testing.T) {
+	t.Run("not installed preserves module_off and missing-provider placeholder", func(t *testing.T) {
 		offCat := NewCapabilities("assistant", Input{}, []ModuleState{NewModuleState(healthManifest, false, false, true, false)}, []string{"health"}, i18n.En)
 		assertEffective(t, capabilityDetail(t, offCat, "extension", "health").Item, "disabled", "disabled", "enable")
 		onCat := NewCapabilities("assistant", Input{}, []ModuleState{NewModuleState(healthManifest, true, true, false, false)}, nil, i18n.En)
-		assertEffective(t, capabilityDetail(t, onCat, "extension", "health").Item, "unavailable", "runtime_error", "inspect_error")
+		item := capabilityDetail(t, onCat, "extension", "health").Item
+		assertEffective(t, item, "unavailable", "missing_dependency", "install")
+		assertProviderMissing(t, item, true)
 	})
 
 	t.Run("core-only build without compiled module still projects claimed provider", func(t *testing.T) {

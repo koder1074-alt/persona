@@ -104,11 +104,13 @@ func NewCapabilities(manager assistantwire.IntegrationManagerID, input Input, mo
 			item.Categories = resourceCategories(node)
 		}
 		rejected := item.ModuleLifecycle != nil && rejectedModules[item.ModuleLifecycle.ModuleID]
+		providerMissing := missingExtensionProvider(item, node)
 		blocker := primaryBlocker(item, node, rejected)
 		if owner, ok := c.programOf[key]; ok && !c.items[owner].ModuleLifecycle.Loaded {
 			blocker = primaryBlocker(c.items[owner], book.nodes[owner], rejected)
+			providerMissing = missingExtensionProvider(c.items[owner], book.nodes[owner])
 		}
-		item.Effective = effectiveState(lang, blocker)
+		item.Effective = effectiveState(lang, blocker, providerMissing)
 		c.items[key] = item
 	}
 	return c

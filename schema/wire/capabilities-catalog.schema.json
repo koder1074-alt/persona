@@ -93,7 +93,12 @@
         "state": { "$ref": "#/$defs/CapabilityEffectiveStatus" },
         "reason_code": { "$ref": "#/$defs/CapabilityReasonCode", "description": "Primary blocker, omitted when ready." },
         "reason": { "$ref": "#/$defs/CapabilityReasonText", "description": "Explanation in the requested language, omitted when ready." },
-        "next_action": { "$ref": "#/$defs/CapabilityNextAction" }
+        "next_action": { "$ref": "#/$defs/CapabilityNextAction" },
+        "provider_missing": {
+          "type": "boolean",
+          "x-go-pointer": true,
+          "description": "True only for a catalog-only built-in extension host whose standalone provider is not installed. An installed extension can still report missing_dependency because one of its child connectors or channels lacks a program."
+        }
       }
     },
     "CapabilityModuleID": { "type": "string", "x-id": "CapabilityModuleID" },

@@ -35,6 +35,16 @@ func integrationUnavailable(reason assistantwire.IntegrationReason) assistantwir
 	return assistantwire.IntegrationAvailability{State: assistantwire.IntegrationStateUnavailable, Reason: reason}
 }
 
+func boolPointer(v bool) *bool { return &v }
+
+func effectiveEqual(got, want assistantwire.CapabilityEffectiveState) bool {
+	if got.ProviderMissing == nil || want.ProviderMissing == nil || *got.ProviderMissing != *want.ProviderMissing {
+		return false
+	}
+	got.ProviderMissing, want.ProviderMissing = nil, nil
+	return got == want
+}
+
 func TestIntegrationProjectionSettingsAccess(t *testing.T) {
 	s := assistant.New(assistant.Options{})
 	for _, tt := range []struct {
@@ -690,17 +700,18 @@ func TestCapabilityEffectiveHTTP(t *testing.T) {
 			}
 			item := detail.Item
 			want := assistantwire.CapabilityEffectiveState{Usable: test.state == "ready", State: test.state, ReasonCode: test.code, NextAction: test.action}
+			want.ProviderMissing = boolPointer(false)
 			if test.code != "" {
 				want.Reason = assistantwire.CapabilityReasonText(i18n.T(i18n.Ja, "extension-catalog."+string(test.code)))
 			}
-			if item.Ref.Manager != "selected" || item.Effective == nil || *item.Effective != want {
+			if item.Ref.Manager != "selected" || item.Effective == nil || !effectiveEqual(*item.Effective, want) {
 				t.Fatalf("detail %+v: got %+v, want %+v", item.Ref, item.Effective, want)
 			}
 			if test.path == "/connector/alias" && (item.Ref.ID != "official" || item.ModuleLifecycle == nil || !item.ModuleLifecycle.Loaded) {
 				t.Fatalf("alias lost official provider: %+v", item)
 			}
 			if !slices.ContainsFunc(catalog.Items, func(row assistantwire.CapabilityCatalogItem) bool {
-				return row.Ref == item.Ref && row.Availability == item.Availability && row.Effective != nil && *row.Effective == want
+				return row.Ref == item.Ref && row.Availability == item.Availability && row.Effective != nil && effectiveEqual(*row.Effective, want)
 			}) {
 				t.Fatalf("catalog does not match detail for %+v", item.Ref)
 			}

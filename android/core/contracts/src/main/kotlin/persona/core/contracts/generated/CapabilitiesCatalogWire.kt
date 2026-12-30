@@ -501,6 +501,11 @@ data class CapabilityEffectiveState(
      */
     val reason: CapabilityReasonText? = null,
     @SerialName("next_action") val nextAction: CapabilityNextAction,
+    /**
+     * True only for a catalog-only built-in extension host whose standalone provider is not installed. An installed
+     * extension can still report missing_dependency because one of its child connectors or channels lacks a program.
+     */
+    @SerialName("provider_missing") val providerMissing: Boolean? = null,
 )
 
 /**

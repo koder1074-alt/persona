@@ -44,7 +44,7 @@ export interface DecodedCapabilityCatalogItem {
   availability: DecodedCapabilityAvailability;
   relationship_issue?: DecodedCapabilityRelationshipIssue;
   module_lifecycle?: CapabilityModuleLifecycle;
-  effective?: { reason_code?: string; next_action?: string; reason?: string };
+  effective?: { reason_code?: string; next_action?: string; reason?: string; provider_missing?: boolean };
   contributions?: CapabilityContribution[];
 }
 

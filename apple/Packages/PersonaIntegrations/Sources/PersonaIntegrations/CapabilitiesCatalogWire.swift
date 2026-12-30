@@ -631,13 +631,17 @@ public nonisolated struct CapabilityEffectiveState: Codable, Hashable, Sendable 
     /// Explanation in the requested language, omitted when ready.
     public var reason: CapabilityReasonText?
     public var nextAction: CapabilityNextAction
+    /// True only for a catalog-only built-in extension host whose standalone provider is not installed. An installed
+    /// extension can still report missing_dependency because one of its child connectors or channels lacks a program.
+    public var providerMissing: Bool?
 
-    public init(usable: Bool = false, state: CapabilityEffectiveStatus = .unknown(""), reasonCode: CapabilityReasonCode? = nil, reason: CapabilityReasonText? = nil, nextAction: CapabilityNextAction = .unknown("")) {
+    public init(usable: Bool = false, state: CapabilityEffectiveStatus = .unknown(""), reasonCode: CapabilityReasonCode? = nil, reason: CapabilityReasonText? = nil, nextAction: CapabilityNextAction = .unknown(""), providerMissing: Bool? = nil) {
         self.usable = usable
         self.state = state
         self.reasonCode = reasonCode
         self.reason = reason
         self.nextAction = nextAction
+        self.providerMissing = providerMissing
     }
 
     enum CodingKeys: String, CodingKey {
@@ -646,6 +650,7 @@ public nonisolated struct CapabilityEffectiveState: Codable, Hashable, Sendable 
         case reasonCode = "reason_code"
         case reason
         case nextAction = "next_action"
+        case providerMissing = "provider_missing"
     }
 
     public init(from decoder: Decoder) throws {
@@ -655,6 +660,7 @@ public nonisolated struct CapabilityEffectiveState: Codable, Hashable, Sendable 
         self.reasonCode = try c.decodeIfPresent(CapabilityReasonCode.self, forKey: .reasonCode)
         self.reason = try c.decodeIfPresent(CapabilityReasonText.self, forKey: .reason)
         self.nextAction = try c.decode(CapabilityNextAction.self, forKey: .nextAction)
+        self.providerMissing = try c.decodeIfPresent(Bool.self, forKey: .providerMissing)
     }
 }
 

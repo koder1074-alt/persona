@@ -30,7 +30,8 @@ func primaryBlocker(item assistantwire.CapabilityCatalogItem, node *integrationN
 		}
 		return assistantwire.CapabilityReasonCodeDisabled
 	}
-	if missingExtensionProvider(item, node) {
+	providerMissing := missingExtensionProvider(item, node)
+	if providerMissing {
 		// Metadata-only hosts (for example Health) can report their built-in module as loaded even though the
 		// standalone extension that owns the product is absent.
 		return assistantwire.CapabilityReasonCodeMissingDependency
@@ -68,7 +69,11 @@ func primaryBlocker(item assistantwire.CapabilityCatalogItem, node *integrationN
 
 func missingExtensionProvider(item assistantwire.CapabilityCatalogItem, node *integrationNode) bool {
 	lifecycle := item.ModuleLifecycle
-	return lifecycle != nil && item.Availability.State != assistantwire.CapabilityStateModuleOff &&
+	// A saved-off placeholder is a real user preference, not a missing provider. An enabled module that is still
+	// unloaded while pending restart has no installed standalone provider yet and must still be classified here.
+	savedOff := lifecycle != nil && !lifecycle.Enabled &&
+		item.Availability.State == assistantwire.CapabilityStateModuleOff
+	return lifecycle != nil && !savedOff &&
 		node.catalogOnly && node.key.kind == assistantwire.IntegrationKindExtension &&
 		node.item.Origin == assistantwire.IntegrationOriginBuiltinExtension
 }
@@ -93,11 +98,18 @@ func availabilityBlocker(node *integrationNode) assistantwire.CapabilityReasonCo
 	}
 }
 
-func effectiveState(lang i18n.Lang, code assistantwire.CapabilityReasonCode) *assistantwire.CapabilityEffectiveState {
+func effectiveState(lang i18n.Lang, code assistantwire.CapabilityReasonCode, providerMissing bool) *assistantwire.CapabilityEffectiveState {
+	providerMissingValue := providerMissing
 	if code == "" {
-		return &assistantwire.CapabilityEffectiveState{Usable: true, State: assistantwire.CapabilityEffectiveStatusReady, NextAction: assistantwire.CapabilityNextActionNone}
+		return &assistantwire.CapabilityEffectiveState{
+			Usable: true, State: assistantwire.CapabilityEffectiveStatusReady,
+			NextAction: assistantwire.CapabilityNextActionNone, ProviderMissing: &providerMissingValue,
+		}
 	}
-	result := &assistantwire.CapabilityEffectiveState{State: assistantwire.CapabilityEffectiveStatusUnavailable, ReasonCode: code, NextAction: assistantwire.CapabilityNextActionInspectError}
+	result := &assistantwire.CapabilityEffectiveState{
+		State: assistantwire.CapabilityEffectiveStatusUnavailable, ReasonCode: code,
+		NextAction: assistantwire.CapabilityNextActionInspectError, ProviderMissing: &providerMissingValue,
+	}
 	switch code {
 	case assistantwire.CapabilityReasonCodeDisabled:
 		result.State, result.NextAction = assistantwire.CapabilityEffectiveStatusDisabled, assistantwire.CapabilityNextActionEnable

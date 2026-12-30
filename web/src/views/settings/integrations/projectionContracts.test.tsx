@@ -346,7 +346,7 @@ it("maps projected needs_setup items to neutral idle tone without an orange aler
   expect(row.statusText).toBe(t("settings-integrations.status_not_configured"));
 });
 
-it("recognizes only the server's missing-provider install action, not an installed extension with no sections", () => {
+it("recognizes only the server's explicit missing-provider flag", () => {
   const capabilityItem = {
     ref: { manager: capabilityManagerID(work.id), kind: "extension", id: capabilityResourceID(id) },
     name: "Recording", origin: "builtin_extension", categories: [integrationCategoryID("apps")], tier: "featured",
@@ -355,7 +355,11 @@ it("recognizes only the server's missing-provider install action, not an install
       module_id: capabilityModuleID(id), enabled: true, loaded: false, compiled: false, restart_required: false, hot_reload: false,
     },
   };
-  const detail = (effective?: { reason_code: string; next_action: string }, origin = "builtin_extension", restartRequired = false) => ({
+  const detail = (
+    effective?: { reason_code: string; next_action: string; provider_missing?: boolean },
+    origin = "builtin_extension",
+    restartRequired = false,
+  ) => ({
     item: {
       ...capabilityItem,
       origin,
@@ -366,10 +370,15 @@ it("recognizes only the server's missing-provider install action, not an install
   });
   const model = (value: ReturnType<typeof detail>) => capabilityDetailModel(value, vi.fn(), false);
 
-  expect(model(detail({ reason_code: "missing_dependency", next_action: "install" })).extensionProviderMissing).toBe(true);
-  expect(model(detail({ reason_code: "missing_dependency", next_action: "install" }, "builtin_extension", true)).extensionProviderMissing).toBe(true);
+  expect(model(detail({ reason_code: "missing_dependency", next_action: "install", provider_missing: true })).extensionProviderMissing).toBe(true);
+  expect(model(detail({ reason_code: "missing_dependency", next_action: "install", provider_missing: true }, "builtin_extension", true)).extensionProviderMissing).toBe(true);
   expect(model(detail({ reason_code: "restart_required", next_action: "restart" }, "installed_extension", true)).extensionProviderMissing).toBe(false);
   expect(model(detail({ reason_code: "runtime_error", next_action: "inspect_error" })).extensionProviderMissing).toBe(false);
   expect(model(detail({ reason_code: "missing_dependency", next_action: "install" }, "installed_extension")).extensionProviderMissing).toBe(false);
+  expect(model(detail({ reason_code: "missing_dependency", next_action: "install", provider_missing: false })).extensionProviderMissing).toBe(false);
   expect(model(detail()).extensionProviderMissing).toBe(false);
+
+  // Older managers omit the discriminator and retain the original reason/action fallback.
+  expect(model(detail({ reason_code: "missing_dependency", next_action: "install" })).extensionProviderMissing).toBe(true);
+  expect(model(detail({ reason_code: "missing_dependency", next_action: "install" }, "builtin_extension", true)).extensionProviderMissing).toBe(true);
 });

@@ -272,6 +272,9 @@ type CapabilityEffectiveState struct {
 	// Explanation in the requested language, omitted when ready.
 	Reason     CapabilityReasonText `json:"reason,omitempty"`
 	NextAction CapabilityNextAction `json:"next_action"`
+	// True only for a catalog-only built-in extension host whose standalone provider is not installed. An installed
+	// extension can still report missing_dependency because one of its child connectors or channels lacks a program.
+	ProviderMissing *bool `json:"provider_missing,omitempty"`
 }
 
 // CapabilityModuleID is an ID.
