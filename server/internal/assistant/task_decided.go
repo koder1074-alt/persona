@@ -86,7 +86,7 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 			return "", errors.New("said must quote the owner's verified message")
 		}
 		s.keepQuote(ctx, self, *quote)
-		proof.SourceMessage = ownerChatDecisionPrefix + quote.reference()
+		proof.SourceMessage = ownerChatDecisionPrefix + quoteReference(quote)
 	}
 	ctx = context.WithValue(ctx, ownerChatDecisionContextKey{}, proof)
 	// The decision it answers: a recurring check's goes to the supervisor, not the Agent (checkDecided), and the reply

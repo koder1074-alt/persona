@@ -107,13 +107,14 @@ type PaneFSMDeps = paneFSMDeps
 // it in a span payload (untyped maps stay in the node root package). Result
 // carries the user-input index replies, which are returned verbatim.
 type panePage struct {
-	Result    any
-	Items     []proto.Item
-	Span      transcript.Span
-	Continues bool
-	More      *bool
-	HasMore   *bool
-	MoreAfter *bool
+	Result     any
+	Items      []proto.Item
+	TurnOrigin *proto.TurnOrigin
+	Span       transcript.Span
+	Continues  bool
+	More       *bool
+	HasMore    *bool
+	MoreAfter  *bool
 }
 
 // PanePage aliases the typed history-page result.
@@ -371,7 +372,17 @@ func PaneHistoryPage(d paneFSMDeps, h agytranscript.AgyHistory, root *os.Root, p
 		items = transcript.FoldWork(items)
 	}
 	hasMore := start > 0
-	return panePage{Items: items, Span: span, HasMore: &hasMore}
+	var origin *proto.TurnOrigin
+	if p.BeforeSeq == 0 && p.Turns > 0 {
+		// The full mapped history proves the user/wake boundary, including a long tool turn.
+		origin = transcript.ExtractTurnOrigin(h.Items(), true).WithoutMemoryInjections()
+		if origin != nil {
+			origin = origin.MapItems(func(items []proto.Item) []proto.Item {
+				return proto.WithoutImageData(PaneLightItems(items))
+			})
+		}
+	}
+	return panePage{Items: items, TurnOrigin: origin, Span: span, HasMore: &hasMore}
 }
 
 // PaneResolveEchoBase resolves the current agy pane transcript sequence

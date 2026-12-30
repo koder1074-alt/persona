@@ -21,6 +21,20 @@ import (
 // ErrPrivateQuote refuses to copy words spoken in a private meeting.
 var ErrPrivateQuote = errors.New("not sent: the user asked privately during a meeting. Their words stay in this conversation. Do not copy them into text either")
 
+// ErrNoMatchingQuote means the bounded transcript was read but none of its
+// eligible messages proves the selection. Older explicit history segments may
+// be searched only for this error, never for privacy or malformed-item errors.
+var ErrNoMatchingQuote = errors.New("not sent: no matching user message or verified quote in the last ten turns. Use its id or at least four characters of the user's exact words, or send without quote")
+
+// ErrTurnStartUnknown means the readable page cannot prove which user input
+// opened the current turn. It is the only latest-selection error for which a
+// continuous older runtime stretch may be inspected.
+var ErrTurnStartUnknown = errors.New("not sent: the start of this turn is outside the transcript page. Put the user's exact words in quote, or send without quote")
+
+// ErrNoTurnCandidate means the current turn was bounded but contained no
+// quotable user input. Older continuous stretches may hold that opening input.
+var ErrNoTurnCandidate = errors.New("not sent: the user wrote nothing in this turn to quote. To pass on an earlier request, put the user's exact words in quote, or send without quote")
+
 // quoteOps are the root's request and candidate projections. Fields are unexported so the generic adapter adds no
 // exported-field record; NewQuoteSelector fills them.
 type quoteOps[R any] struct {
@@ -65,12 +79,12 @@ func (q *quoteOps[R]) InTurn(ctx context.Context, self string, items []proto.Ite
 		}
 	}
 	if start == len(items) {
-		return zero, errors.New("not sent: the start of this turn is outside the transcript page. Put the user's exact words in quote, or send without quote")
+		return zero, ErrTurnStartUnknown
 	}
 	var choices []R
 	var private bool
 	for _, it := range items[start:] {
-		if strings.HasPrefix(it.ClientMsgID, q.privatePrefix) {
+		if q.privatePrefix != "" && strings.HasPrefix(it.ClientMsgID, q.privatePrefix) {
 			private = true
 			continue
 		}
@@ -83,7 +97,7 @@ func (q *quoteOps[R]) InTurn(ctx context.Context, self string, items []proto.Ite
 		if private {
 			return zero, ErrPrivateQuote
 		}
-		return zero, errors.New("not sent: the user wrote nothing in this turn to quote. To pass on an earlier request, put the user's exact words in quote, or send without quote")
+		return zero, ErrNoTurnCandidate
 	case 1:
 		return choices[0], nil
 	default:
@@ -103,7 +117,7 @@ func (q *quoteOps[R]) ByIDOrWords(ctx context.Context, self string, items []prot
 	var private []string
 	var passageSource bool
 	for _, it := range slices.Backward(items) {
-		if strings.HasPrefix(it.ClientMsgID, q.privatePrefix) {
+		if q.privatePrefix != "" && strings.HasPrefix(it.ClientMsgID, q.privatePrefix) {
 			if it.ID == selector {
 				return zero, ErrPrivateQuote
 			}
@@ -145,7 +159,7 @@ func (q *quoteOps[R]) ByIDOrWords(ctx context.Context, self string, items []prot
 			}
 		}
 	}
-	return zero, errors.New("not sent: no matching user message or verified quote in the last ten turns. Use its id or at least four characters of the user's exact words, or send without quote")
+	return zero, ErrNoMatchingQuote
 }
 
 func foldWords(s string) string { return strings.Join(strings.Fields(s), " ") }

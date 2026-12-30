@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"time"
 
@@ -149,7 +150,14 @@ func (s *Service) dispatchRefusal(ctx context.Context, limit dc.Limit, key strin
 
 // ownerWordsRelay delegates the owner-words relay decision to dispatchcontrol.
 func (s *Service) ownerWordsRelay(ctx context.Context, machine, self, text string) (bool, error) {
-	return dc.OwnerWordsRelay(ctx, machine, self, text, s.call, s.logf, func(it proto.Item) string { return dc.OwnerMessageText(it, channelpace.ClipContext) }, briefs.OriginTurns)
+	machine = cmp.Or(machine, toolCallerMachine(ctx), s.settings(ctx).MachineID)
+	readMachine, readSession := machine, self
+	source, err := s.quoteTranscriptSource(ctx, machine, self)
+	if err != nil {
+		return false, err
+	}
+	readMachine, readSession = source.machine, source.session
+	return dc.OwnerWordsRelay(ctx, readMachine, readSession, text, s.call, s.logf, func(it proto.Item) string { return dc.OwnerMessageText(it, channelpace.ClipContext) }, briefs.OriginTurns)
 }
 
 func (s *Service) initialDispatch(ctx context.Context, t *PlanTask, params map[string]any, caller models.StartPick) func(string, string, string, string) {

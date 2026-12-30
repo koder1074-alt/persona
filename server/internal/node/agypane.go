@@ -94,9 +94,7 @@ func (n *Node) agyParentSubagents(dir, parent string) agyParentSubagentInfo {
 	}
 }
 
-// paneFSMDeps binds the node-owned state, locks and helpers the extracted
-// agy pane state machine needs. Closures read live Node fields, preserving the
-// exact lock boundaries of the historical bodies.
+// paneFSMDeps binds node state, locks and helpers; closures preserve historical lock boundaries.
 func (n *Node) paneFSMDeps() agy.PaneFSMDeps {
 	return agy.PaneFSMDeps{
 		Conversation: n.agyConversation,
@@ -255,8 +253,7 @@ func sameAgyFile(a, b os.FileInfo) bool {
 	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime() == b.ModTime()
 }
 
-// agyPageParams is the node-side name for the extracted history pager parameters;
-// the wire tags live on the agy package record.
+// agyPageParams names the extracted pager parameters; wire tags stay on the agy record.
 type agyPageParams = agy.PanePageParams
 
 func agyLightItems(items []proto.Item) []proto.Item {
@@ -271,13 +268,15 @@ func agyAfter(items []proto.Item, seq int) int {
 	return panebind.After(items, seq)
 }
 
-// agyWrapPanePage assembles the node-owned untyped span payload for a typed
-// pane page result. User-input index replies pass through verbatim.
+// agyWrapPanePage assembles the node-owned span payload; user-index replies pass through.
 func agyWrapPanePage(page agy.PanePage) any {
 	if page.Result != nil {
 		return page.Result
 	}
 	m := map[string]any{"items": page.Items}
+	if page.TurnOrigin != nil {
+		m["turn_origin"] = page.TurnOrigin
+	}
 	if page.More != nil {
 		m["more"] = *page.More
 	}

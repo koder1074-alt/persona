@@ -512,6 +512,7 @@ go server/internal/assistant/reconcile/relayrows core
 go server/internal/assistant/reconcile/relayrows/integration core
 go server/internal/assistant/relayfold core
 go server/internal/assistant/relayfold/integration core
+go server/internal/assistant/relayfold/quoteverify core
 go server/internal/assistant/relaypriority core
 go server/internal/assistant/relaypriority/integration core
 go server/internal/assistant/remoteimagehttp core
