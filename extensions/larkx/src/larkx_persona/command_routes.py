@@ -28,7 +28,12 @@ class CommandRoute:
     def request(self, text):
         if not self.reset_flag:
             return text, False
-        cleaned, count = re.subn(r"(?<!\S)" + re.escape(self.reset_flag) + r"(?!\S)[ \t]*", "", text)
+        # The top-level delivery marker is case-insensitive, so a direct reset flag accepts the same
+        # case variants; other reset flags retain their existing exact-match behavior.
+        flags = re.IGNORECASE if self.reset_flag.casefold() == "--direct" else 0
+        cleaned, count = re.subn(
+            r"(?<!\S)" + re.escape(self.reset_flag) + r"(?!\S)[ \t]*", "", text, flags=flags,
+        )
         return cleaned.strip(), bool(count)
 
     def thread(self, store, chat, msg_id, now, reset):

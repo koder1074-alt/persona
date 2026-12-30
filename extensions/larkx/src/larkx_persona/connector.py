@@ -27,6 +27,7 @@ from .agent_trusted import (
 from .guest_pace import HOLD_NOTICE_REF, GuestPace
 from .guest_rules import GuestRules
 from .hooks import delivery_id
+from .command_routes import CommandRoute
 from .perspective import PerspectiveConfig, build_perspective_section
 from .reaction_triggers import REPLY_SELF_CHAT, ChatKindConflict, ReactionTriggers, refuse_other_kind
 from .real import (
@@ -1737,12 +1738,34 @@ class Connector:
     def _dispatch_agent_request(self, m, me, request, trigger, route, *, trusted_scope="", generation=None):
         if not self._generation_active(generation, me):
             return False
+        direct_requested = False
+        # A structured command route owns its reset flag before generic delivery-marker parsing. In
+        # particular, reset_flag "--direct" is a command-session token for that rule, not a turn-level
+        # top-level delivery marker.
+        command_route = route if isinstance(route, CommandRoute) else None
+        route_request = request
+        route_body = request
+        route_reset = False
+        if command_route is not None:
+            route_request, route_reset = command_route.request(request)
+            route_body = route_request
+
         if not trusted_scope and m.get("sender") == me:
-            request, direct_requested = strip_leading_direct_marker(request)
+            direct_reset = (
+                command_route is not None
+                and command_route.reset_flag.casefold() == "--direct"
+            )
+            # When --direct is the configured reset token, route.request has already consumed it.
+            # Do not reinterpret that bare token as delivery, but explicit natural-language
+            # delivery wording in the remaining command body still applies.
+            if not direct_reset:
+                route_body, direct_requested = strip_leading_direct_marker(route_request)
+                request = route_body
+                if not direct_requested:
+                    route_body, direct_requested = strip_direct_after_trigger(route_body, trigger)
+                    request = route_body
             if not direct_requested:
-                request, direct_requested = strip_direct_after_trigger(request, trigger)
-            if not direct_requested:
-                direct_requested = requests_chat_delivery(request)
+                direct_requested = requests_chat_delivery(route_body)
         if not trusted_scope and m.get("sender") == me:
             try:
                 self.store.record_agent_delivery_mode(
@@ -1767,7 +1790,10 @@ class Connector:
                     custom_thread, ack = route.session(self.store, m, time.time(), reset, own_chat=own_chat)
                     include_context = route.options.get("include_context", True)
                 else:
-                    request, reset = route.request(request)
+                    if command_route is not None:
+                        request, reset = route_body, route_reset
+                    else:
+                        request, reset = route.request(request)
                     custom_thread = route.thread(self.store, m.get("chat"), m["id"], time.time(), reset)
                     ack = route.ack_text
                     command_reply_in_thread = route.reply_in_thread

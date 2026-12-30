@@ -17,7 +17,7 @@ from larkx_persona.command_routes import normalize_command_threads  # noqa: E402
 from larkx_persona.connector import AGENT_SUFFIX, Connector  # noqa: E402
 from larkx_persona.agent_trusted import normalize_agent_trusted_rules  # noqa: E402
 from larkx_persona.reply_delivery import (  # noqa: E402
-    DELIVERY_CHAT, requests_chat_delivery, strip_leading_direct_marker,
+    DELIVERY_CHAT, DELIVERY_THREAD, requests_chat_delivery, strip_leading_direct_marker,
 )
 from larkx_persona.store import Store  # noqa: E402
 from larkx_persona.wire import RpcError  # noqa: E402
@@ -39,6 +39,82 @@ class ReplyDeliveryIntentTest(unittest.TestCase):
         for text in phrases:
             with self.subTest(text=text):
                 self.assertTrue(requests_chat_delivery(text))
+
+    def test_task_clauses_after_an_explicit_delivery_instruction_are_not_questions_about_it(self):
+        phrases = (
+            "请说明情况并直接回复",
+            "请解释这个报错后直接回复",
+            "请说明情况后直接回复",
+            "解释后再直接回复",
+            "直接回复：明天开会吗？",
+            "帮我解释下这个报错，直接回复到群里",
+            "直接回复，今天要开会吗？",
+            "直接回复到群里，这个报错是什么意思？",
+            "reply directly in the main chat: is the release ready?",
+            "Reply directly in chat, then explain whether the build passed.",
+        )
+        for text in phrases:
+            with self.subTest(text=text):
+                self.assertTrue(requests_chat_delivery(text))
+
+    def test_meta_questions_and_negations_stay_threaded_after_clause_boundaries(self):
+        phrases = (
+            "直接回复是什么意思？",
+            "怎么才能直接回复？",
+            "能直接回复吗？",
+            "请说明直接回复后再处理",
+            "能直接回复吗？另外，报错如下",
+            "解释一下直接回复的规则",
+            "直接回复功能怎么配置？",
+            "直接回复：这个功能怎么用？",
+            "直接回复：这个词是什么意思？",
+            "直接回复：如何操作？",
+            "直接回复：怎么操作？",
+            "直接回复：怎么配置？",
+            "直接回复：怎么触发？",
+            "直接回复：原理是什么？",
+            "直接回复：机制是什么？",
+            "直接回复：可以吗？",
+            "直接回复：是否支持？",
+            "直接回复，是否可以？",
+            "直接回复：what does it mean?",
+            "直接回复：how does it work?",
+            "reply directly in chat: is it allowed?",
+            "reply directly in chat: can I use this?",
+            "不要直接回复，先查证",
+            "别直接回复",
+            "不要发到群里",
+            "how does reply in the main chat work?",
+            "can you post directly in the main chat?",
+            "What does reply directly in chat mean?",
+            "Please do not reply directly in chat.",
+        )
+        for text in phrases:
+            with self.subTest(text=text):
+                self.assertFalse(requests_chat_delivery(text))
+
+    def test_meta_words_without_question_context_do_not_block_delivery(self):
+        phrases = (
+            "直接回复，总结一下当前配置。",
+            "直接回复：把规则发我。",
+        )
+        for text in phrases:
+            with self.subTest(text=text):
+                self.assertTrue(requests_chat_delivery(text))
+
+    def test_terminal_question_mark_without_task_separator_is_detected(self):
+        self.assertFalse(requests_chat_delivery("Is reply directly in chat allowed?"))
+        self.assertTrue(requests_chat_delivery("Reply directly in chat."))
+
+    def test_postposed_enablement_questions_stay_threaded(self):
+        phrases = (
+            "直接回复，如何开启？",
+            "直接回复：怎么启用？",
+            "reply directly in chat, how to enable?",
+        )
+        for text in phrases:
+            with self.subTest(text=text):
+                self.assertFalse(requests_chat_delivery(text))
 
     def test_broad_words_negations_questions_and_quoted_examples_stay_threaded(self):
         phrases = (
@@ -285,6 +361,62 @@ class ReplyDeliveryRuntimeTest(unittest.TestCase):
         self.answer(default_mid)
         self.assertEqual(self.backend.sent_calls[-1]["root"], "command-default")
         self.assertTrue(self.backend.sent_calls[-1]["reply_in_thread"])
+
+    def test_command_reset_flag_direct_is_not_a_top_level_delivery_marker(self):
+        self.c.reply_in_thread = True
+        self.c.command_threads = normalize_command_threads(
+            ['{"command":"/work","mode":"per_chat_ttl","group":"projects","reset_flag":"--direct"}'],
+            "/agent",
+        )
+        self.receive("/work plan", mid="direct-reset-old")
+        second, handed = self.receive("/work --direct plan", mid="direct-reset-new", position=2)
+        self.assertEqual(handed["text"], "plan")
+        current_thread = self.store._one(
+            "SELECT thread FROM command_threads WHERE command_group = ? AND chat = ?",
+            "cmd:projects", "g1",
+        )["thread"]
+        self.assertEqual(current_thread, "cmd:projects:g1:direct-reset-new")
+        self.assertEqual(self.store.agent_delivery_mode(second)["delivery_mode"], DELIVERY_THREAD)
+        _, followup = self.receive("/work continue", mid="direct-reset-followup", position=3)
+        self.assertEqual(followup["thread"], "cmd:projects:g1:direct-reset-new")
+        self.answer(second)
+        call = self.backend.sent_calls[-1]
+        self.assertEqual(call["root"], second)
+        self.assertTrue(call["reply_in_thread"])
+
+    def test_command_reset_direct_does_not_block_natural_language_delivery(self):
+        self.c.reply_in_thread = True
+        self.c.command_threads = normalize_command_threads(
+            ['{"command":"/work","mode":"per_chat_ttl","group":"projects","reset_flag":"--direct"}'],
+            "/agent",
+        )
+        cases = (
+            ("/work 请说明情况并直接回复", "explain-and-direct"),
+            ("/work 直接回复：明天开会吗？", "direct-with-task-question"),
+        )
+        for text, mid in cases:
+            with self.subTest(text=text):
+                _, handed = self.receive(text, mid=mid, position=2)
+                self.assertEqual(handed["text"], text[len("/work "):])
+                self.answer(mid)
+                self.assert_top_level(mid)
+
+    def test_other_command_reset_flag_and_direct_marker_can_both_apply(self):
+        self.c.reply_in_thread = True
+        self.c.command_threads = normalize_command_threads(
+            ['{"command":"/work","mode":"per_chat_ttl","group":"projects","reset_flag":"--new"}'],
+            "/agent",
+        )
+        cases = (
+            ("/work --new --direct plan", "direct-before-reset"),
+            ("/work --direct --new plan", "direct-after-reset"),
+        )
+        for text, mid in cases:
+            with self.subTest(text=text):
+                _, handed = self.receive(text, mid=mid, position=2)
+                self.assertEqual(handed["text"], "plan")
+                self.answer(mid)
+                self.assert_top_level(mid)
 
     def test_topic_group_and_dm_keep_their_original_placement(self):
         self.backend.is_thread_chat = lambda chat: chat == "g_topic"

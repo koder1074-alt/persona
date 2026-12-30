@@ -1,5 +1,11 @@
 # larkx changelog
 
+## 0.30.2 - 2026-12-30
+
+- Keep explicit top-level delivery instructions effective when the following task text contains explanatory words or a question, while still treating questions about the delivery setting itself as informational.
+- Preserve `agent_command_threads` session-reset behavior when a command rule configures `reset_flag: "--direct"`; the token is consumed by that command route instead of also changing the reply placement.
+- Require interrogative context before treating post-separator configuration or rule text as a delivery-setting question, preserve terminal question marks when no task separator follows the instruction, and recognize postposed enablement questions.
+
 ## 0.30.1 - 2026-12-30
 
 - Never take an older message with the same words for the echo of an externally delivered reply. Reading history while an extension was still sending could confirm the delivery with a message from before the request, so the reply was neither sent by larkx nor accepted as reported. A message now counts only when Feishu dates it no earlier than the request, and it confirms at most one delivery.

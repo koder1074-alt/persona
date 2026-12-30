@@ -8,7 +8,13 @@ DELIVERY_THREAD = "thread"
 DELIVERY_CHAT = "chat"
 
 _LEADING_MARKER = re.compile(r"^\s*--direct(?!\S)[ \t]*", re.IGNORECASE)
-_CLAUSE_BREAKS = "。！？!?；;，,\n\r"
+_CLAUSE_BREAKS = "。！？!?；;\n\r"
+_PREFIX_BREAKS = _CLAUSE_BREAKS + "，,、：:"
+_TASK_CONNECTORS = ("然后", "接着", "之后", "后", "再", "并")
+_QUESTION_WORDS = (
+    "什么", "怎么", "怎样", "如何", "哪", "哪些", "是否", "吗", "呢", "为什么",
+    "what", "how", "why", "can", "could", "is", "are", "does", "do",
+)
 
 # Each expression describes an explicit delivery instruction, never a bare word such as
 # "reply", "chat", or "group".
@@ -36,6 +42,8 @@ _ENGLISH_PHRASES = (
     r"\breply directly in (?:the )?chat\b",
     r"\brespond directly in (?:the )?chat\b",
     r"\bpost directly in (?:the )?chat\b",
+    r"\bpost directly in (?:the )?main (?:chat|stream|timeline)\b",
+    r"\breply directly in (?:the )?main (?:chat|stream|timeline)\b",
     r"\bsend (?:it|this|the (?:message|reply))?\s*directly (?:in|to) (?:the )?chat\b",
     r"\btop[- ]level (?:message|reply|response)\b",
     r"\breply (?:in|to) the main (?:chat|stream|timeline)\b",
@@ -57,11 +65,13 @@ _CHINESE_QUESTION_PREFIXES = (
     "是否", "能不能", "可不可以", "告诉我一下", "请问", "解释", "说明",
 )
 _ENGLISH_QUESTION_PREFIXES = (
-    "how to", "how do i", "how can i", "why should i", "what is", "what are", "what was",
+    "how to", "how do i", "how does", "how can i", "why should i", "what is", "what are", "what was",
     "what does", "what do", "what did", "can you explain", "could you explain",
-    "would you explain", "please explain", "explain what", "explain how", "explain why",
+    "can you", "could you", "would you explain", "please explain", "explain what", "explain how",
+    "explain why",
     "i want to know", "i wonder", "do you know", "tell me about", "what's the meaning",
     "what is the meaning", "what does the phrase", "what does this phrase",
+    "how to enable", "how do i enable", "how do i turn on", "how to turn on",
 )
 
 _QUOTE_CLOSE = {'"': '"', "‘": "’", "“": "”", "「": "」", "『": "』"}
@@ -95,8 +105,30 @@ def strip_direct_after_trigger(text, trigger):
 
 
 def _clause_start(text, start):
-    positions = [text.rfind(mark, 0, start) for mark in _CLAUSE_BREAKS]
+    positions = [text.rfind(mark, 0, start) for mark in _PREFIX_BREAKS]
     return max(positions) + 1 if positions else 0
+
+
+def _clause_end(text, start):
+    positions = [text.find(mark, start) for mark in _CLAUSE_BREAKS]
+    positions = [pos for pos in positions if pos >= 0]
+    return min(positions) if positions else len(text)
+
+
+def _prefix_start(text, start):
+    clause_start = _clause_start(text, start)
+    prefix = text[clause_start:start]
+    matches = [clause_start + prefix.rfind(connector) + len(connector)
+               for connector in _TASK_CONNECTORS if connector in prefix]
+    return max(matches) if matches else clause_start
+
+
+def _has_question_context(task):
+    normalized = task.casefold()
+    compact = re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", normalized)
+    if "？" in task or "?" in task:
+        return True
+    return any(word in normalized or word in compact for word in _QUESTION_WORDS)
 
 
 def _negated(text, start, end, negations, *, after=False):
@@ -180,19 +212,74 @@ def _mask_quoted_and_code(text):
 
 
 def _informational_question(text, start, end, prefixes, *, chinese=False):
-    prefix = text[_clause_start(text, start):start].strip()
+    prefix = text[_prefix_start(text, start):start].strip()
     if any(token in prefix for token in prefixes):
         return True
+    clause_end = _clause_end(text, end)
+    # Keep the terminal delimiter when there is no task separator: a question mark is the
+    # only signal in phrases such as "Is reply directly in chat allowed?".
+    initial_tail_end = clause_end + 1 if clause_end < len(text) else clause_end
+    tail = text[end:initial_tail_end].strip()
+    task_start = min(
+        (position for mark in ("：", ":", "，", ",", "、")
+         if (position := text.find(mark, end, clause_end)) >= 0),
+        default=-1,
+    )
+    if task_start >= 0:
+        separator = text[task_start]
+        task_end = _clause_end(text, task_start)
+        task = re.sub(r"\s+", " ", text[task_start + 1:task_end]).strip()
+        meta_words = (
+            "功能", "规则", "设置", "配置", "怎么用", "如何使用", "怎么设置", "怎么配置",
+            "怎么操作", "如何操作", "怎么触发", "什么意思", "原理", "机制",
+            "what does it mean", "what is the meaning", "how does it work",
+            "how to use", "how do i use", "meaning", "means",
+            "whatdoesitmean", "whatisthemeaning", "howdoesitwork", "howtouse", "howdoiuse",
+        )
+        enablement_words = (
+            "如何开启", "怎么开启", "如何打开", "怎么打开", "如何启用", "怎么启用",
+            "how to enable", "how do i enable", "how to turn on", "how do i turn on",
+        )
+        feasibility_words = (
+            "可以吗", "行吗", "能吗", "是否可以", "是否支持", "是否允许", "支不支持", "允不允许",
+            "可以么", "行不行", "能不能", "可不可以",
+            "is it allowed", "is this allowed", "is it supported", "is this supported",
+            "can i use", "can we use", "can you do that", "could i use", "could we use",
+            "is it possible", "is this possible",
+            "isitallowed", "isthisallowed", "isitsupported", "isthissupported",
+            "caniuse", "canweuse", "canyoudothat", "couldiuse", "couldweuse",
+            "isitpossible", "isthispossible",
+        )
+        is_enablement_question = any(word in task for word in enablement_words)
+        has_question_context = _has_question_context(task)
+        compact_task = re.sub(r"\s+", "", task)
+        is_enablement_question = is_enablement_question or any(
+            word.replace(" ", "") in compact_task for word in enablement_words
+        )
+        is_feasibility_question = any(word in task for word in feasibility_words)
+        is_meta_question = has_question_context and any(word in task for word in meta_words)
+        if separator in ("：", ":"):
+            if (is_enablement_question and has_question_context) or is_feasibility_question or is_meta_question:
+                return True
+        elif separator in ("，", ",", "、"):
+            task_words = ("报错", "错误", "异常", "失败", "日志", "代码", "问题", "情况")
+            if is_feasibility_question:
+                return True
+            if is_enablement_question and has_question_context and not any(
+                word in task for word in ("报错", "错误", "异常", "失败", "日志", "代码", "问题", "情况")
+            ):
+                return True
+            if any(word in task for word in task_words):
+                tail = text[end:task_start].strip()
+            elif is_meta_question:
+                return True
+        else:
+            if (is_enablement_question and has_question_context) or is_feasibility_question or is_meta_question:
+                return True
+        tail = text[end:task_start].strip()
     if chinese:
-        tail = text[end:]
-        newline = min((pos for pos in (tail.find("\n"), tail.find("。"), tail.find("！"),
-                                       tail.find("？"), tail.find("!")) if pos >= 0), default=len(tail))
-        tail = tail[:newline + 1]
-        return any(token in tail for token in ("吗", "呢", "如何", "怎么", "怎样", "什么", "哪些", "？", "?"))
-    tail = text[end:]
-    newline = min((pos for pos in (tail.find("\n"), tail.find("."), tail.find("!"), tail.find("?"))
-                   if pos >= 0), default=len(tail))
-    tail = tail[:newline + 1].strip()
+        return any(token in tail for token in
+                   ("吗", "呢", "如何", "怎么", "怎样", "什么", "哪些", "？", "?"))
     return "?" in tail or tail.startswith(("mean ", "means ", "meaning "))
 
 

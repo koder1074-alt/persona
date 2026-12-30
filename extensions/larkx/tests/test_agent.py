@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_connector import ME, Backend, Hub, NormalizeTest, message  # noqa: E402
 
 from larkx_persona import main  # noqa: E402
-from larkx_persona.command_routes import normalize_command_threads  # noqa: E402
+from larkx_persona.command_routes import CommandRoute, normalize_command_threads  # noqa: E402
 from larkx_persona.connector import (  # noqa: E402
     AGENT_EMPTY, AGENT_PREFIX, AGENT_PREFIX_LEAST, AGENT_PREFIX_MOST, AGENT_SUFFIX, AGENT_SUFFIX_LEAST, AGENT_SUFFIX_MOST,
     CHANNEL_IMAGE_MOST, MEMBERS_CACHE_SECONDS, Connector, agent_request, normalize_agent_prefix,
@@ -233,6 +233,18 @@ class CommandThreadTest(unittest.TestCase):
             received = self.receive(message(msg_id, "direct", index, sender=ME, text=text))
             self.assertEqual(received["text"], body)
             self.assert_route(received, "direct", f"cmd:projects:direct:{origin}")
+
+    def test_direct_reset_flag_is_case_insensitive_and_kept_as_command_token(self):
+        route = CommandRoute(
+            "/work", "per_chat_ttl", "projects", reset_flag="--Direct",
+        )
+        for text, body, reset in (
+            ("--direct plan", "plan", True),
+            ("--DIRECT plan", "plan", True),
+            ("--directly plan", "--directly plan", False),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(route.request(text), (body, reset))
 
     def test_ack_targets_the_request_inside_a_topic_and_is_sent_once(self):
         self.initialize({"agent_command_threads": ['{"command":"/work","ack_text":"收到"}']})
