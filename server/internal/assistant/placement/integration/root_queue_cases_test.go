@@ -363,6 +363,84 @@ func newQueuePlacementServiceFromStore(t *testing.T, hub *intTestHub, devs *intT
 	})
 }
 
+func TestProactiveSpillBeforeRefusalHonorsPlacementPins(t *testing.T) {
+	for _, tc := range []struct {
+		name, spill, policy, workspace, want                                  string
+		smallGap, dedicatedTarget, dedicatedSource, sourceOnly, sourceRefused bool
+	}{
+		{name: "clear winner moves", spill: "proactive", want: "linux-idle"},
+		{name: "small gap stays", spill: "proactive", want: "hub-box", smallGap: true},
+		{name: "fixed stays", spill: "proactive", policy: "fixed", want: "hub-box"},
+		{name: "existing workspace stays", spill: "proactive", workspace: "existing", want: "hub-box"},
+		{name: "off stays", spill: "off", want: "hub-box"},
+		{name: "on refusal stays before refusal", spill: "on_refusal", want: "hub-box"},
+		{name: "dedicated target stays isolated", spill: "proactive", want: "hub-box", dedicatedTarget: true},
+		{name: "dedicated source cannot spill", spill: "proactive", want: "hub-box", dedicatedSource: true, sourceRefused: true},
+		{name: "source only candidate list stays", spill: "proactive", want: "hub-box", sourceOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			adm := map[string]any{"enabled": true, "dynamic_slots": "on", "spill": tc.spill}
+			if tc.dedicatedTarget || tc.dedicatedSource {
+				id := "linux-idle"
+				if tc.dedicatedSource {
+					id = "hub-box"
+				}
+				adm["machines"] = map[string]any{id: map[string]any{"dedicated_capabilities": []string{"gpu"}}}
+			}
+			svc, hub, devs, st := newQueuePlacementServiceAdm(t, adm, nil)
+			devs.samples["hub-box"] = makeSample(6.5, 32, 12, 1)
+			if tc.smallGap {
+				devs.samples["linux-idle"] = makeSample(6.5, 32, 12, 1)
+			} else {
+				devs.samples["linux-idle"] = makeSample(0.5, 32, 12, 0)
+			}
+			task := map[string]any{
+				"title": "Portable admission check", "prompt": "Run the requested checks", "cwd": "/home/linux/repo",
+				"machine": "hub-box", "role": "worker", "readonly": true,
+				"goal": "Verify admission placement", "user_requested": true, "why": "Exercise dynamic spill",
+				"placement_constraints": map[string]any{"candidate_machines": []string{"hub-box", "linux-idle"}},
+			}
+			if tc.sourceOnly {
+				task["placement_constraints"] = map[string]any{"candidate_machines": []string{"hub-box"}}
+			}
+			if tc.dedicatedTarget {
+				delete(task, "placement_constraints")
+				for i := range hub.devices {
+					id := hub.devices[i].ID
+					if id != "hub-box" && id != "linux-idle" {
+						hub.devices[i].Reachable = false
+					}
+				}
+			}
+			if tc.policy != "" {
+				task["machine_policy"] = tc.policy
+			}
+			if tc.workspace == "existing" {
+				task["workspace"] = map[string]any{"existing": "/home/linux/repo"}
+			} else {
+				task["workspace"] = "none"
+			}
+			raw, err := json.Marshal(map[string]any{"tasks": []any{task}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			planID := startQueueTask(t, svc, st, string(raw))
+			if tc.sourceRefused {
+				tasks := queuePlanTasks(t, st, planID)
+				if len(tasks) != 1 || tasks[0].Machine != tc.want {
+					t.Fatalf("dedicated source moved: %+v", tasks)
+				}
+				return
+			}
+			waitQueueStart(t, hub, tc.want)
+			tasks := queuePlanTasks(t, st, planID)
+			if len(tasks) != 1 || tasks[0].Machine != tc.want {
+				t.Fatalf("persisted placement = %+v, want machine %q", tasks, tc.want)
+			}
+		})
+	}
+}
+
 func TestPlacementAssignHardConstraintsAdmissionCASAndAudit(t *testing.T) {
 	svc, hub, devs, st := newQueuePlacementService(t)
 	activatePlacementLease(t, svc)

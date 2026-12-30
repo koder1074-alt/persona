@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/settings/permissions"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -134,4 +135,35 @@ func TestAdmissionAdaptivePlacementHTTPAndSettingsToolContract(t *testing.T) {
 		t.Fatal("timed out waiting for adaptive_placement approval card")
 	}
 	_ = hub
+}
+
+func TestProactiveSpillAdmissionHTTPConfiguration(t *testing.T) {
+	svc, _, _, _ := newDiskService(t, permissions.OrchestrationAutonomous, nil)
+	doHTTP := func(method, path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set(assistant.RoleHeader, "full")
+		svc.ServeHTTP(rec, req)
+		return rec
+	}
+	path := "/api/v1/assistant/admission"
+	bad := doHTTP(http.MethodPut, path, `{"expected_revision":0,"settings":{"dynamic_slots":"on","spill":"sometimes"}}`)
+	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), "spill must be off, on_refusal or proactive") {
+		t.Fatalf("invalid spill = %d %s, want 400 with explicit mode error", bad.Code, bad.Body.String())
+	}
+	put := doHTTP(http.MethodPut, path, `{"expected_revision":0,"settings":{"enabled":true,"dynamic_slots":"on","spill":"proactive"}}`)
+	if put.Code != http.StatusOK {
+		t.Fatalf("proactive spill PUT = %d %s, want 200", put.Code, put.Body.String())
+	}
+	get := doHTTP(http.MethodGet, path, "")
+	if get.Code != http.StatusOK {
+		t.Fatalf("admission GET = %d %s", get.Code, get.Body.String())
+	}
+	var view assistantwire.AdmissionView
+	if err := json.Unmarshal(get.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.Settings.Spill != admissionline.SpillProactive || view.Settings.DynamicSlots != admissionline.DynamicSlotsOn {
+		t.Fatalf("saved dynamic placement = %+v, want on/proactive", view.Settings)
+	}
 }

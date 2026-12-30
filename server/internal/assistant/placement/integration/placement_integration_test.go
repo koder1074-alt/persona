@@ -146,6 +146,12 @@ func (h *intTestHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) 
 			stats = append(stats, stat{Path: p, Kind: "dir"})
 		}
 		return json.Marshal(map[string]any{"stats": stats})
+	case "workspace.resolve":
+		var req struct {
+			Path string `json:"path"`
+		}
+		_ = json.Unmarshal(call.Params, &req)
+		return json.RawMessage(fmt.Sprintf(`{"available":true,"cwd":%q}`, req.Path)), nil
 	default:
 		return json.RawMessage(`{}`), nil
 	}

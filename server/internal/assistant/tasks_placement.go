@@ -18,7 +18,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
-	"github.com/nwverse/persona/server/internal/assistant/loadadmit"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
@@ -105,11 +104,8 @@ func (s *Service) taskRerouteWorkspace(ctx context.Context, task PlanTask, from,
 
 // rerouteCwd keeps the probed repository mapping when a task is persisted on the target machine.
 func (s *Service) rerouteCwd(ctx context.Context, task PlanTask, from, alt Device) string {
-	cwd := models.Rehome(task.Cwd, from, alt)
-	if mapped, ok := s.repoMappedCwd(ctx, task, from, alt); ok {
-		return mapped
-	}
-	return cwd
+	fallback := models.Rehome(task.Cwd, from, alt)
+	return standing.MappedRepoPath(ctx, s, s.admissionSettings(ctx).RepoPaths, from.ID, taskRunDir(task), alt.ID, alt.Name, fallback)
 }
 
 // placeTask names t's machine by its id and makes ~ in its directory that machine's home; false: no such machine.
@@ -204,24 +200,6 @@ func (s *Service) fitTaskLauncher(ctx context.Context, t *PlanTask, m Device, ow
 	t.noteWhy(models.FormatLaunchNotices(resolved, s.lang(ctx)))
 	t.Launcher, t.Model, t.Effort, t.Speed = cmp.Or(resolved.LegacyLauncher, resolved.Runtime), resolved.EffectiveModel(), resolved.Effort, resolved.Speed
 	return agent, nil
-}
-
-// readonlyLaunchersOn lists launchers m permits for read-only work.
-func (s *Service) readonlyLaunchersOn(ctx context.Context, m Device) []string {
-	return s.models().ReadonlyLaunchersOn(ctx, m.ID, m.ClaudeVersion)
-}
-
-// repoMappedCwd maps the source Git remote to the target's configured path; a miss keeps home re-homing.
-func (s *Service) repoMappedCwd(ctx context.Context, task PlanTask, from, alt Device) (string, bool) {
-	paths := loadadmit.RepoPaths(s.admissionSettings(ctx).RepoPaths)
-	if len(paths) == 0 || task.Cwd == "" {
-		return "", false
-	}
-	identity, ok := standing.ReadIdentity(ctx, s, from.ID, taskRunDir(task))
-	if !ok || identity.Origin == "" {
-		return "", false
-	}
-	return loadadmit.RepoPathForMachines(paths, identity.Origin, alt.ID, alt.Name)
 }
 
 // taskDirectoryExists checks a flexible task's directory, coalescing probes.

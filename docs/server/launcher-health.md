@@ -391,12 +391,21 @@ as automatic, while an explicitly configured cap remains a hard line. Machine pl
 resolved estimate as `free_slots` in `headroom`; the legacy ratio used by other placement previews is not published as
 `free_slots`. Dispatch capacity can use the same fleet headroom while dynamic slots are on.
 
-`spill` is `off` (the default) or `on_refusal`; `proactive` is reserved and rejected. Spill has no effect unless
-`dynamic_slots` is `on`. On refusal, the existing immediate alternative-placement path may move only work that is
-otherwise allowed to move: explicit `flexible` tasks and non-local tasks whose stored `machine_policy` is omitted.
-Explicit `fixed`, local-bound, Space, prepared and other pinned work never spills. On the spill-only path, a task that
-named a dedicated source computer is not moved to an ordinary computer; ordinary explicit-flexible rerouting keeps its
-existing rules. Dedicated target isolation, `require_hub`, OS/capability, launcher, runtime-pool and directory checks still run.
+`spill` is `off` (the default), `on_refusal` or `proactive`. Spill has no effect unless `dynamic_slots` is `on`.
+`on_refusal` keeps the existing behavior: the immediate alternative-placement path starts only after the named computer
+refuses the task. `proactive` also compares the named computer's dynamic free slots before that first claim and may move
+work when the best fully compatible alternative has at least two more free slots; it uses the same candidate ordering,
+workload budget, recent-start reservations and health facts as admission. If no sufficiently better alternative can be
+claimed, the original computer still gets its normal admission attempt, and refusal fallback remains available.
+
+Both spill modes move only work that is otherwise allowed to move: explicit `flexible` tasks and non-local tasks whose
+stored `machine_policy` is omitted. Explicit `fixed`, an explicitly named target normalized to fixed, local `existing`
+workspaces, in-pane/remedying sessions, Space, backend/container, prepared and already created/reused workspaces never
+spill. On either spill path, a task that named a dedicated source computer is not moved to an ordinary computer; ordinary
+explicit-flexible rerouting keeps its existing rules. Candidate-machine lists, `require_hub`, OS/capability and manifest
+constraints, dedicated target isolation, launcher presence and health, runtime pools, resource locks, scheduler verdicts
+and directory/repository checks still run before a proactive move. Read-only and other launch-constrained work must also
+resolve successfully on the alternative.
 
 The persistence detail matters for older plans: plans saved before the omitted-policy distinction was introduced have
 `machine_policy: "fixed"` and therefore stay on their named machine under `on_refusal`. New non-local plans may store

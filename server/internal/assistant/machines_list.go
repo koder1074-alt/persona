@@ -139,10 +139,8 @@ func (s *Service) machinePlacementReviewer(ctx context.Context, cfg AdmissionSet
 			exclusions = append(exclusions, placementrank.NewHit("machine_blocked_by_scheduler", nil))
 		}
 		lim := s.limitsForAt(ctx, now, id, "", "", cfg)
-		lim.Workload = placementrank.ResolveWorkloadArg(workload...)
-		if !lim.MinMemoryExplicit {
-			lim.RaiseMinMemory(recommendMinMemoryBytes)
-		}
+		lim = lim.WithWorkload(placementrank.ResolveWorkloadArg(workload...))
+		lim = lim.ForRecommendation(recommendMinMemoryBytes)
 		pl := newPlacement("auto", "report")
 		s.machineViolationWith(pl, id, lim, h.InFlightClaims)
 		score = placementrank.ApplyDynamicResult(h, score, s.dynamicSlots(id, facts, lim, h.InFlightClaims), facts.MemTotal(), facts.OS())

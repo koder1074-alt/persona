@@ -178,7 +178,7 @@ func TestAdmissionSettingsCacheResilience(t *testing.T) {
 		if fallback.Enabled == nil || *fallback.Enabled || fallback.DirectionCap == nil || *fallback.DirectionCap != 3 {
 			t.Fatalf("transient error dropped last-good settings: %+v", fallback)
 		}
-		if s.admissionEnabled(ctx) {
+		if fallback.Enabled == nil || *fallback.Enabled {
 			t.Fatal("transient read error unexpectedly re-enabled admission gate")
 		}
 

@@ -1079,7 +1079,7 @@ func (s *Service) autopullTodoEligible(ctx context.Context, cfg Settings, admCfg
 			return false, nil
 		}
 		lim := s.withPoolLimit(ctx, admissionLimits{}, poolTask.Pool, cmp.Or(poolTask.Launcher, dirPick.Launcher, s.launcherNow(ctx), cfg.Launcher))
-		for _, g := range lim.Groups {
+		for _, g := range lim.Groups() {
 			if g.Cap() > 0 && s.autopullGroupActive(g, sessionsByMachine, sessionReadOK)+s.groupClaims(g.Name()) >= g.Cap() {
 				return false, nil
 			}

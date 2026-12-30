@@ -405,18 +405,18 @@ func (s *Service) admissionLineClear(ctx context.Context, now time.Time, pt Plan
 			return false
 		}
 		launcher = s.models().StartLauncher(ctx, launcher)
-		lim := s.limitsForAt(ctx, now, pt.Machine, direction, pt.Project, cfg).withLauncher(cfg, launcher)
+		lim := s.limitsForAt(ctx, now, pt.Machine, direction, pt.Project, cfg).WithLauncher(cfg, launcher)
 		if q.Key == admissionGroupFullKey {
 			return s.groupViolation(s.withPoolLimit(ctx, lim, pt.Pool, launcher)) == nil
 		}
-		lim.Workload = placementrank.TaskWorkload(pt.PlacementConstraints)
+		lim = lim.WithWorkload(placementrank.TaskWorkload(pt.PlacementConstraints))
 		return s.machineViolation(ctx, pt.Machine, lim) == nil
 	case "assistant-tasks.admission_direction_full":
 		if gateOff || direction == "" {
 			return true
 		}
 		lim := s.limitsForAt(ctx, now, pt.Machine, direction, pt.Project, cfg)
-		return admissionline.DirectionLineClear(s.directionInFlight(ctx, direction), lim.DirectionCap)
+		return admissionline.DirectionLineClear(s.directionInFlight(ctx, direction), lim.DirectionCap())
 	default:
 		if !admissionline.ResourceRefusal(q.Key) && !slices.Contains([]string{
 			"assistant-tasks.admission_procs", "assistant-tasks.admission_stale", "assistant-tasks.admission_no_metrics",
@@ -427,11 +427,11 @@ func (s *Service) admissionLineClear(ctx context.Context, now time.Time, pt Plan
 			return true
 		}
 		lim := s.limitsForAt(ctx, now, pt.Machine, direction, pt.Project, cfg)
-		lim.Workload = placementrank.TaskWorkload(pt.PlacementConstraints)
+		lim = lim.WithWorkload(placementrank.TaskWorkload(pt.PlacementConstraints))
 		if pt.PlacementConstraints != nil {
-			lim.ResourceLock = pt.PlacementConstraints.ResourceLock
+			lim = lim.WithResourceLock(pt.PlacementConstraints.ResourceLock)
 		}
-		return s.machineViolation(ctx, pt.Machine, lim) == nil && s.resourceLockViolation(ctx, pt.Machine, lim.ResourceLock) == nil
+		return s.machineViolation(ctx, pt.Machine, lim) == nil && s.resourceLockViolation(ctx, pt.Machine, lim.ResourceLock()) == nil
 	}
 }
 

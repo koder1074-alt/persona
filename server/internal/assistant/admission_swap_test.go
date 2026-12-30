@@ -61,7 +61,7 @@ func TestAdmissionSwapSetting(t *testing.T) {
 }
 
 func swapMemoryRefusal(s *Service, used, memTotal, available int64, maxSwap float64) string {
-	limit := int64(math.Round(float64(memTotal) * admissionDarwinSwapBudgetNum * maxSwap / (100 * admissionDarwinSwapBudgetDen)))
+	limit := int64(math.Round(float64(memTotal) * 2 * maxSwap / (100 * 5)))
 	return admissionText(s, "admission_swap_memory", i18n.Args{
 		"used":      humanBytes(used),
 		"percent":   int(used * 100 / memTotal),

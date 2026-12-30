@@ -63,12 +63,29 @@ func TestSpillOnlyActiveWithEnforcement(t *testing.T) {
 	if got := SpillMode(cfg); got != SpillOnRefusal {
 		t.Fatalf("spill while on = %q, want on_refusal", got)
 	}
-	cfg.Spill = SpillProactive
-	if got := SpillMode(cfg); got != SpillOff {
-		t.Fatalf("unavailable proactive spill = %q, want off", got)
+	for _, mode := range []string{SpillOff, SpillOnRefusal, SpillProactive} {
+		cfg.Spill = mode
+		if got := SpillMode(cfg); got != mode {
+			t.Fatalf("spill while on = %q, want %q", got, mode)
+		}
+		if err := ValidateSettings(cfg); err != nil {
+			t.Fatalf("valid spill mode %q rejected: %v", mode, err)
+		}
 	}
-	if err := ValidateSettings(cfg); err == nil {
-		t.Fatal("proactive spill must be rejected until a later change wires it")
+}
+
+func TestProactiveSpillRequiresDynamicEnforcementAndValidates(t *testing.T) {
+	for _, dynamic := range []string{"", DynamicSlotsOff, DynamicSlotsShadow} {
+		cfg := assistantwire.AdmissionSettings{DynamicSlots: dynamic, Spill: SpillProactive}
+		if got := SpillMode(cfg); got != SpillOff {
+			t.Fatalf("proactive spill with dynamic %q = %q, want off", dynamic, got)
+		}
+	}
+	if err := ValidateDynamic(assistantwire.AdmissionSettings{Spill: " PROACTIVE "}); err != nil {
+		t.Fatalf("trimmed uppercase proactive rejected: %v", err)
+	}
+	if err := ValidateDynamic(assistantwire.AdmissionSettings{Spill: "sometimes"}); err == nil {
+		t.Fatal("unknown spill accepted")
 	}
 }
 

@@ -172,7 +172,7 @@ func TestExecutionPoolsOffWithoutTheModule(t *testing.T) {
 	}); err != nil || res == nil {
 		t.Errorf("bus release while off = (%v, %v)", res, err)
 	}
-	if lim := s.withPoolLimit(ctx, admissionLimits{DirectionCap: 4}, "dev", "claude"); len(lim.Groups) != 0 {
+	if lim := s.withPoolLimit(ctx, admissionLimits{}.WithDirectionCap(4), "dev", "claude"); len(lim.Groups()) != 0 {
 		t.Errorf("withPoolLimit grouped while off: %+v", lim)
 	}
 	caps := []string{assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityExecutionPoolReserve}

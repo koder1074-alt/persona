@@ -22,6 +22,7 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/agentcomm"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/loadadmit"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/db"
@@ -294,6 +295,23 @@ func ReadIdentity(ctx context.Context, p Source, machine, dir string) (proto.Rep
 		return proto.RepositoryIdentity{}, false
 	}
 	return out, true
+}
+
+// MappedRepoPath returns the configured checkout path for targetMachine when the source directory's Git remote has a
+// mapping. A missing mapping or unreadable identity keeps fallback, normally the source path re-homed for the target.
+func MappedRepoPath(ctx context.Context, p Source, cfg map[string]map[string]string, sourceMachine, sourceDir, targetMachine, targetName, fallback string) string {
+	paths := loadadmit.RepoPaths(cfg)
+	if len(paths) == 0 || sourceDir == "" {
+		return fallback
+	}
+	identity, ok := ReadIdentity(ctx, p, sourceMachine, sourceDir)
+	if !ok || identity.Origin == "" {
+		return fallback
+	}
+	if mapped, ok := loadadmit.RepoPathForMachines(paths, identity.Origin, targetMachine, targetName); ok {
+		return mapped
+	}
+	return fallback
 }
 
 // Prepare validates a submitted change and computes its diff without writing it.

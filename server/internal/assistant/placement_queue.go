@@ -1013,14 +1013,14 @@ func (s *Service) assignPendingPlacementChecked(ctx context.Context, planID, con
 			release()
 		}
 	}()
-	if s.devs != nil && s.admissionEnabled(ctx) {
+	if s.devs != nil && admissionline.AdmissionEnabled(s.admissionSettings(ctx)) {
 		cfg := s.admissionSettings(ctx)
 		direction := s.taskDirection(ctx, &candidate)
 		launcher := s.models().StartLauncher(ctx, cmp.Or(candidate.Launcher, resolvedLauncher))
-		lim := s.withPoolLimit(ctx, s.limitsForAt(ctx, s.placementNow(), m.ID, direction, candidate.Project, cfg).withLauncher(cfg, launcher), candidate.Pool, launcher)
-		lim.Workload = placementrank.TaskWorkload(candidate.PlacementConstraints)
+		lim := s.withPoolLimit(ctx, s.limitsForAt(ctx, s.placementNow(), m.ID, direction, candidate.Project, cfg).WithLauncher(cfg, launcher), candidate.Pool, launcher)
+		lim = lim.WithWorkload(placementrank.TaskWorkload(candidate.PlacementConstraints))
 		if candidate.PlacementConstraints != nil {
-			lim.ResourceLock = candidate.PlacementConstraints.ResourceLock
+			lim = lim.WithResourceLock(candidate.PlacementConstraints.ResourceLock)
 		}
 		var violation *i18n.Message
 		release, violation = s.claimIfAllowed(context.WithValue(ctx, placementKey{}, pl), m.ID, direction, lim)

@@ -240,8 +240,7 @@ func (s *Service) withPoolLimit(ctx context.Context, lim admissionLimits, poolID
 	// restart lost before admission reads it under its lock.
 	s.refreshPoolOwners(ctx)
 	group := admissionline.PoolGroupCap(name, launchers, machines, scoped, capVal).OwnedBy(s.canonicalPoolID(ctx, poolID))
-	lim.Groups = append(slices.Clone(lim.Groups), group)
-	return lim
+	return lim.WithGroups(append(slices.Clone(lim.Groups()), group))
 }
 
 // execPoolHost is the core as the execution pools module reaches it (execpoolhost.Host).

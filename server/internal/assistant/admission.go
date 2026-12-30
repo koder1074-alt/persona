@@ -36,12 +36,10 @@ const admissionSettingsKey = "assistant.admission"
 // the tighter memory line and its own process cap; every other computer gets the generic line. All are overridable in
 // the setting, per machine, without naming any machine in code.
 const (
-	admissionDarwinSwapBudgetNum = admissionline.DarwinSwapBudgetNum
-	admissionDarwinSwapBudgetDen = admissionline.DarwinSwapBudgetDen
-	recommendMinMemoryBytes      = placementrank.RecommendMinMemoryBytes
-	placementSlotMemoryBytes     = placementrank.SlotMemoryBytes
-	admissionHubMaxClaudeProcs   = admissionline.DefaultHubMaxClaudeProcs
-	admissionSettingsFresh       = 5 * time.Second
+	recommendMinMemoryBytes    = placementrank.RecommendMinMemoryBytes
+	placementSlotMemoryBytes   = placementrank.SlotMemoryBytes
+	admissionHubMaxClaudeProcs = admissionline.DefaultHubMaxClaudeProcs
+	admissionSettingsFresh     = 5 * time.Second
 	// admissionSampleFresh matches devices.metricsFresh (3 samples): an older sample means the node stopped reporting.
 	admissionSampleFresh = 30 * time.Second
 )
@@ -62,31 +60,8 @@ func (s *Service) admissionLauncherGroups(ctx context.Context) ([]models.Launche
 	return cfg.LauncherGroups, cfg.Enabled == nil || *cfg.Enabled
 }
 
-// admissionLimits joins the pure memory/process lines with the start's direction, pool and workload policy.
-type admissionLimits struct {
-	admissionline.Limits
-	DirectionCap int
-	// MinMemoryExplicit names an explicit memory floor so recommendations do not raise it.
-	MinMemoryExplicit bool
-	// Groups contains global launcher-group and execution-pool caps governing this start.
-	Groups []admissionline.GroupCap
-	// Launcher selects the runtime-pool line; it is empty outside a concrete start decision.
-	Launcher string
-	// Dynamic is the resolved slot mode; Workload is the declared session class ("" means standard).
-	Dynamic, Workload string
-	// ResourceLock names an optional host-scoped exclusive lock (e.g. "docker-pg16") held for this task.
-	ResourceLock string
-}
-
-// withLauncher resets lim.Groups to launcher's global launcher group (if any); call before withPoolLimit.
-func (lim admissionLimits) withLauncher(cfg AdmissionSettings, launcher string) admissionLimits {
-	lim.Groups = nil
-	if g, ok := models.LauncherGroupOf(cfg.LauncherGroups, launcher); ok && g.Cap > 0 {
-		lim.Groups = []admissionline.GroupCap{admissionline.GroupCapOf(g)}
-	}
-	lim.Launcher = strings.TrimSpace(launcher)
-	return lim
-}
+// admissionLimits keeps the root's name for task-level policy owned by admissionline.
+type admissionLimits = admissionline.TaskLimits
 
 // admissionBook keeps the setting cache and the in-flight claims that make check-then-start atomic: a start counts
 // against its machine, direction and launcher group from the moment it passes until its agent is linked into the todo
@@ -185,10 +160,6 @@ func (s *Service) admissionSettings(ctx context.Context) AdmissionSettings {
 	return AdmissionSettings{}
 }
 
-func (s *Service) admissionEnabled(ctx context.Context) bool {
-	return admissionline.AdmissionEnabled(s.admissionSettings(ctx))
-}
-
 // limitsForAt resolves the lines for machineID and the starting task's direction and project at one instant: the
 // computer's matched time window, then its static lines, the global matched window, the global (or hub) static lines
 // and the OS defaults, each line falling back in that order. now is the scheduler's clock, so a queue sweep and a
@@ -200,8 +171,7 @@ func (s *Service) limitsForAt(ctx context.Context, now time.Time, machineID, dir
 	if s.devs != nil {
 		lim.UseExternalSignals(admissionline.ResolveExternalSignals(cfg.ExternalSignals, machineID, s.devs.Canonical(machineID)))
 	}
-	return admissionLimits{Limits: lim, DirectionCap: s.directionCap(ctx, direction, project, cfg),
-		MinMemoryExplicit: eff.MinMemoryExplicit(), Dynamic: admissionline.DynamicSlotsMode(cfg)}
+	return admissionline.NewTaskLimits(lim, s.directionCap(ctx, direction, project, cfg), eff.MinMemoryExplicit(), admissionline.DynamicSlotsMode(cfg))
 }
 
 // admissionMachineFacts is what effective-limit resolution needs about one computer: its OS, whether it is the hub's
@@ -215,11 +185,6 @@ func (s *Service) admissionMachineFacts(ctx context.Context, machineID string) (
 		}
 	}
 	return osName, nodeTimezone, isHub
-}
-
-// limitsFor resolves the lines as of the scheduler's clock.
-func (s *Service) limitsFor(ctx context.Context, machineID, direction, project string, cfg AdmissionSettings) admissionLimits {
-	return s.limitsForAt(ctx, s.placementNow(), machineID, direction, project, cfg)
 }
 
 // directionCap resolves one start's direction line. The count is taken per supervising conversation, so the first and
@@ -273,13 +238,13 @@ func (s *Service) machineFacts(machineID string) (facts loadadmit.ResourceFacts,
 
 // dynamicSlots evaluates headroom from the current facts plus recent-start and claim reservations.
 func (s *Service) dynamicSlots(machineID string, facts loadadmit.ResourceFacts, lim admissionLimits, claims int, resolved ...loadadmit.ExternalReading) loadadmit.Result {
-	budget := loadadmit.EffectiveSessionBudget(lim.Workload, lim.SessionMemoryBytes(), lim.AdaptivePlacement(), facts.MemTotal())
+	budget := loadadmit.EffectiveSessionBudget(lim.Workload(), lim.SessionMemoryBytes(), lim.AdaptivePlacement(), facts.MemTotal())
 	reserved := loadadmit.ReservedMemory(s.admission.reservations.Memory(machineID, time.Now()), claims, budget)
 	var samples []float64
 	if facts.Load1() != nil {
 		samples = s.admission.loads.Observe(machineID, facts.SampleT(), *facts.Load1())
 	}
-	in := loadadmit.SlotInput(facts, lim.Workload, lim.MinMemory(), reserved, lim.MaxSwap(), samples).
+	in := loadadmit.SlotInput(facts, lim.Workload(), lim.MinMemory(), reserved, lim.MaxSwap(), samples).
 		WithSessionMemory(lim.SessionMemoryBytes()).WithAdaptivePlacement(lim.AdaptivePlacement()).WithExternalReading(loadadmit.ExternalReadingFromFacts(facts, lim.ExternalSignals(), time.Now(), resolved...))
 	return loadadmit.Evaluate(in)
 }
@@ -338,7 +303,7 @@ func (s *Service) machineViolationWith(p *placement, machineID string, lim admis
 	// Memory uses the measured available sample plus warm-up reservations for starts it cannot see yet. The process
 	// line counts working sessions from the fleet snapshot when one exists, not idle runtime processes.
 	working, hasWorking := s.workingSessions(machineID)
-	memory := loadadmit.NewMemoryPolicy(lim.MinMemory(), lim.Workload, lim.SessionMemoryBytes(),
+	memory := loadadmit.NewMemoryPolicy(lim.MinMemory(), lim.Workload(), lim.SessionMemoryBytes(),
 		s.admission.reservations.Memory(machineID, time.Now()), claims, loadadmit.ExternalFromFacts(facts, lim.ExternalSignals(), time.Now())).WithAdaptivePlacement(lim.AdaptivePlacement())
 	for _, v := range loadadmit.CoreViolations(facts, lim.MinMemory(), lim.MaxProcs(), lim.LoadPerCore(), lim.MaxSwap(),
 		claims, working, hasWorking, memory) {
@@ -356,14 +321,14 @@ func (s *Service) machineViolationWith(p *placement, machineID string, lim admis
 	}
 	// A full runtime pool makes the start wait at the gateway instead of queueing behind a busy runtime; a flexible
 	// task may move to another eligible machine.
-	for _, v := range loadadmit.PoolViolations(facts.Pools(), lim.Launcher) {
+	for _, v := range loadadmit.PoolViolations(facts.Pools(), lim.Launcher()) {
 		hit(admissionline.Message(v.Key(), v.Args()))
 	}
-	if lim.Dynamic == admissionline.DynamicSlotsOn {
+	if lim.Dynamic() == admissionline.DynamicSlotsOn {
 		slots := s.dynamicSlots(machineID, facts, lim, claims, memory.ExternalReading()).Total()
 		if slots < 1 {
 			hit(admissionline.Message("assistant-tasks.admission_slots", i18n.Args{
-				"workload": firstNonEmpty(lim.Workload, loadadmit.WorkloadStandard)}))
+				"workload": firstNonEmpty(lim.Workload(), loadadmit.WorkloadStandard)}))
 		}
 	}
 	return first
@@ -420,10 +385,8 @@ func (s *Service) rankedAdmissionCandidates(ctx context.Context, except string, 
 			continue
 		}
 		lim := s.limitsForAt(ctx, s.placementNow(), d.ID, "", "", cfg)
-		lim.Workload = placementrank.ResolveWorkloadArg(workload...)
-		if !lim.MinMemoryExplicit {
-			lim.RaiseMinMemory(recommendMinMemoryBytes)
-		}
+		lim = lim.WithWorkload(placementrank.ResolveWorkloadArg(workload...))
+		lim = lim.ForRecommendation(recommendMinMemoryBytes)
 		s.admission.mu.Lock()
 		claims := s.admission.machineClaims[d.ID]
 		s.admission.mu.Unlock()
@@ -598,19 +561,19 @@ func (s *Service) claimIfAllowed(ctx context.Context, machineID, direction strin
 		s.admission.resourceLockClaims = map[[2]string]int{}
 	}
 	s.admission.machineClaims[machineID]++
-	if lim.TracksReservations(lim.Dynamic) {
+	if lim.TracksReservations(lim.Dynamic()) {
 		facts, _, _ := s.machineFacts(machineID)
-		s.admission.reservations.NoteBytes(machineID, loadadmit.EffectiveSessionBudget(lim.Workload, lim.SessionMemoryBytes(), lim.AdaptivePlacement(), facts.MemTotal()), time.Now())
+		s.admission.reservations.NoteBytes(machineID, loadadmit.EffectiveSessionBudget(lim.Workload(), lim.SessionMemoryBytes(), lim.AdaptivePlacement(), facts.MemTotal()), time.Now())
 	}
 	if direction != "" {
 		s.admission.directionClaims[direction]++
 	}
 	var lockKey [2]string
-	if lock := strings.ToLower(strings.TrimSpace(lim.ResourceLock)); lock != "" {
+	if lock := strings.ToLower(strings.TrimSpace(lim.ResourceLock())); lock != "" {
 		lockKey = s.resourceLockKey(machineID, lock)
 		s.admission.resourceLockClaims[lockKey]++
 	}
-	claimedGroups := admissionline.ClaimNames(lim.Groups)
+	claimedGroups := admissionline.ClaimNames(lim.Groups())
 	for _, group := range claimedGroups {
 		s.admission.groupClaims[group]++
 	}
@@ -717,13 +680,13 @@ func (s *Service) placementViolationLocked(p *placement, machine, direction stri
 	if why := s.machineViolationWith(p, machine, lim, s.admission.machineClaims[machine]); first == nil {
 		first = why
 	}
-	if why := s.resourceLockViolationLocked(p, machine, lim.ResourceLock); first == nil {
+	if why := s.resourceLockViolationLocked(p, machine, lim.ResourceLock()); first == nil {
 		first = why
 	}
-	if direction != "" && lim.DirectionCap > 0 {
+	if direction != "" && lim.DirectionCap() > 0 {
 		running := s.directionCountLocked(direction) + s.admission.directionClaims[direction]
-		if running >= lim.DirectionCap {
-			why := admissionline.Message("assistant-tasks.admission_direction_full", i18n.Args{"running": running, "limit": lim.DirectionCap})
+		if running >= lim.DirectionCap() {
+			why := admissionline.Message("assistant-tasks.admission_direction_full", i18n.Args{"running": running, "limit": lim.DirectionCap()})
 			p.violation(machine, why)
 			if first == nil {
 				first = why
@@ -739,7 +702,7 @@ const admissionGroupFullKey = "assistant-tasks.admission_launcher_group_full"
 
 // groupViolation is the launcher-group line against the claims held right now, WITHOUT taking a claim.
 func (s *Service) groupViolation(lim admissionLimits) *i18n.Message {
-	if len(lim.Groups) == 0 {
+	if len(lim.Groups()) == 0 {
 		return nil
 	}
 	s.admission.mu.Lock()
@@ -749,7 +712,7 @@ func (s *Service) groupViolation(lim admissionLimits) *i18n.Message {
 
 // groupViolationLocked is groupViolation for a caller holding admission.mu.
 func (s *Service) groupViolationLocked(lim admissionLimits) *i18n.Message {
-	for _, g := range lim.Groups {
+	for _, g := range lim.Groups() {
 		if g.Cap() <= 0 {
 			continue
 		}

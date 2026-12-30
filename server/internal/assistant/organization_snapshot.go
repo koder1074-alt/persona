@@ -404,7 +404,7 @@ func (h *orgHost) DirectionCap(direction, project string, cfg AdmissionSettings)
 }
 func (h *orgHost) WorkingSessions(machine string) (int, bool) { return h.s.workingSessions(machine) }
 func (h *orgHost) MachineLimit(machine string, cfg AdmissionSettings) int {
-	return h.s.limitsFor(h.ctx, machine, "", "", cfg).MaxProcs()
+	return h.s.limitsForAt(h.ctx, h.s.placementNow(), machine, "", "", cfg).MaxProcs()
 }
 func (h *orgHost) RemoteSessionListComplete() bool { return h.s.devs == nil }
 func (h *orgHost) BriefCriteria(id string) ([]string, bool) {

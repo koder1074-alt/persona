@@ -474,19 +474,22 @@ func (s *Service) notePlacedPoolTask(ctx context.Context, t *PlanTask) {
 // placeStart applies the built-in group, machine and direction lines. Only a flexible
 // plan may score alternatives. Reports and approval previews never acquire a claim.
 func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementStage) (func(), error) {
-	if s.devs == nil || !s.admissionEnabled(ctx) {
+	if s.devs == nil || !admissionline.AdmissionEnabled(s.admissionSettings(ctx)) {
 		return func() {}, nil
 	}
 	cfg := s.admissionSettings(ctx)
 	direction := s.taskDirection(ctx, t)
 	launcher := s.models().StartLauncher(ctx, t.Launcher)
-	lim := s.withPoolLimit(ctx, s.limitsForAt(ctx, s.placementNow(), t.Machine, direction, t.Project, cfg).withLauncher(cfg, launcher), t.Pool, launcher)
-	lim.Workload = placementrank.TaskWorkload(t.PlacementConstraints)
+	lim := s.withPoolLimit(ctx, s.limitsForAt(ctx, s.placementNow(), t.Machine, direction, t.Project, cfg).WithLauncher(cfg, launcher), t.Pool, launcher)
+	lim = lim.WithWorkload(placementrank.TaskWorkload(t.PlacementConstraints))
 	if t.PlacementConstraints != nil {
-		lim.ResourceLock = t.PlacementConstraints.ResourceLock
+		lim = lim.WithResourceLock(t.PlacementConstraints.ResourceLock)
 	}
 	spill := admissionline.SpillMode(cfg)
-	movable := t.canReroute() || spill != admissionline.SpillOff && loadadmit.Movable(t.MachinePolicy, t.machineLocalWorkspace()) && len(admissionline.DedicatedCapabilitiesFor(cfg, t.Machine, s.canonical)) == 0
+	localBound := t.machineLocalWorkspace()
+	sourceDedicated := len(admissionline.DedicatedCapabilitiesFor(cfg, t.Machine, s.canonical)) > 0
+	movable := t.canReroute() || spill != admissionline.SpillOff && loadadmit.Movable(t.MachinePolicy, localBound) && !sourceDedicated
+	proactive := stage == placementPlan && !sourceDedicated && placementrank.ProactiveAllowed(placementrank.NewProactiveSpillDecision(spill, t.MachinePolicy, localBound, sourceDedicated, 0))
 	if stage == placementReport {
 		s.placementViolation(ctx, t.Machine, direction, lim)
 		return nil, nil
@@ -498,10 +501,64 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 		if violation := s.machineViolation(ctx, t.Machine, lim); violation != nil {
 			return nil, s.admissionRefused(ctx, t, direction, launcher, violation)
 		}
-		if violation := s.resourceLockViolation(ctx, t.Machine, lim.ResourceLock); violation != nil {
+		if violation := s.resourceLockViolation(ctx, t.Machine, lim.ResourceLock()); violation != nil {
 			return nil, s.admissionRefused(ctx, t, direction, launcher, violation)
 		}
 		return nil, nil
+	}
+	if proactive {
+		if from, ok := s.machineByName(ctx, t.Machine); ok {
+			var sharedRefusal *i18n.Message
+			facts, managed, why := s.machineFacts(t.Machine)
+			targetSlots := -1
+			if managed && why == nil {
+				compareLim := lim.ForRecommendation(recommendMinMemoryBytes)
+				s.admission.mu.Lock()
+				claims := s.admission.machineClaims[t.Machine]
+				s.admission.mu.Unlock()
+				targetSlots = s.dynamicSlots(t.Machine, facts, compareLim, claims).Total()
+			}
+			var proactiveRelease func()
+			placementrank.SelectProactive(
+				s.rankedAdmissionCandidates(placementrank.WithManifestConstraints(ctx, t.PlacementConstraints), from.ID, nil, lim.Workload()),
+				placementrank.NewProactiveSpillDecision(spill, t.MachinePolicy, localBound, sourceDedicated, targetSlots),
+				func(c rankedAdmissionCandidate) *placementrank.CandidateScore { return &c.score },
+				func(c rankedAdmissionCandidate) bool {
+					alt := c.d
+					if _, _, err := s.machineMatchesPlacementConstraints(ctx, *t, alt); err != nil || !s.admissionRerouteCompatible(ctx, *t, from, alt, launcher) {
+						return false
+					}
+					candidate := *t
+					candidate.Machine, candidate.Cwd = alt.ID, s.rerouteCwd(ctx, candidate, from, alt)
+					if _, _, err := s.models().TaskStartCompatibilityModel(ctx, s.planTaskLaunchReq(ctx, &candidate), alt.ID); err != nil {
+						return false
+					}
+					verdict, ok := s.currentPlacementMachineVerdict(alt.ID, s.placementNow())
+					if ok && verdict.Level == placementMachineVerdictBlocked && t.placementForceReason() == "" {
+						return false
+					}
+					altLimits := s.withPoolLimit(ctx, s.limitsForAt(ctx, s.placementNow(), alt.ID, direction, t.Project, cfg).WithLauncher(cfg, launcher), t.Pool, launcher)
+					altLimits = altLimits.WithWorkload(lim.Workload()).WithResourceLock(lim.ResourceLock())
+					release, refused := s.claimWithMemoryReclaim(ctx, alt.ID, direction, altLimits)
+					if refused != nil {
+						if admissionline.SharedLimit(refused) {
+							sharedRefusal = refused
+							return true
+						}
+						return false
+					}
+					s.reroutePlanTask(ctx, t, from, alt, i18n.T(s.lang(ctx), "placement_auto_selected_bare"))
+					s.notePlacedPoolTask(ctx, t)
+					proactiveRelease = release
+					return true
+				})
+			if sharedRefusal != nil {
+				return nil, s.admissionRefused(ctx, t, direction, launcher, sharedRefusal)
+			}
+			if proactiveRelease != nil {
+				return proactiveRelease, nil
+			}
+		}
 	}
 	// Keep the decision and reservation atomic, including for an alternative selected by the read-only ranking.
 	release, violation := s.claimWithMemoryReclaim(ctx, t.Machine, direction, lim)
@@ -512,14 +569,13 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 	if stage == placementPlan && movable && !admissionline.SharedLimit(violation) {
 		if from, ok := s.machineByName(ctx, t.Machine); ok {
 			firstBlocked := ""
-			for _, ranked := range s.rankedAdmissionCandidates(placementrank.WithManifestConstraints(ctx, t.PlacementConstraints), from.ID, nil, lim.Workload) {
+			for _, ranked := range s.rankedAdmissionCandidates(placementrank.WithManifestConstraints(ctx, t.PlacementConstraints), from.ID, nil, lim.Workload()) {
 				alt := ranked.d
 				if !s.admissionRerouteCompatible(ctx, *t, from, alt, launcher) {
 					continue
 				}
-				altLimits := s.withPoolLimit(ctx, s.limitsForAt(ctx, s.placementNow(), alt.ID, direction, t.Project, cfg).withLauncher(cfg, launcher), t.Pool, launcher)
-				altLimits.Workload = lim.Workload
-				altLimits.ResourceLock = lim.ResourceLock
+				altLimits := s.withPoolLimit(ctx, s.limitsForAt(ctx, s.placementNow(), alt.ID, direction, t.Project, cfg).WithLauncher(cfg, launcher), t.Pool, launcher)
+				altLimits = altLimits.WithWorkload(lim.Workload()).WithResourceLock(lim.ResourceLock())
 				verdict, hasVerdict := s.currentPlacementMachineVerdict(alt.ID, s.placementNow())
 				var refused *i18n.Message
 				if hasVerdict && verdict.Level == placementMachineVerdictBlocked && t.placementForceReason() == "" {

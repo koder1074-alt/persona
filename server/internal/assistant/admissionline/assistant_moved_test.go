@@ -76,6 +76,30 @@ func TestAdmissionLauncherGroupValidation(t *testing.T) {
 	}
 }
 
+func TestTaskLimitsWithLauncherTrimsGroupLaunchers(t *testing.T) {
+	cfg := assistantwire.AdmissionSettings{LauncherGroups: []models.LauncherGroup{{
+		Name:      "pool",
+		Launchers: []string{" claude "},
+		Cap:       2,
+	}}}
+
+	lim := admissionline.NewTaskLimits(admissionline.StaticLimits("linux", false, cfg), 0, false, "").
+		WithLauncher(cfg, "claude")
+	groups := lim.Groups()
+	if len(groups) != 1 {
+		t.Fatalf("Groups = %d entries, want 1 for a whitespace-padded launcher member", len(groups))
+	}
+	if groups[0].Name() != "pool" || groups[0].Cap() != 2 {
+		t.Fatalf("group = %q cap %d, want pool cap 2", groups[0].Name(), groups[0].Cap())
+	}
+
+	empty := admissionline.NewTaskLimits(admissionline.StaticLimits("linux", false, cfg), 0, false, "").
+		WithLauncher(cfg, "   ")
+	if len(empty.Groups()) != 0 || empty.Launcher() != "" {
+		t.Fatalf("blank launcher resolved to launcher=%q groups=%v", empty.Launcher(), empty.Groups())
+	}
+}
+
 func TestGatewayQuotaPoolSettingValidation(t *testing.T) {
 	valid := models.GatewayQuotaPool{Source: "test.gateway_1", Provider: "claude"}
 	for _, item := range []struct {
