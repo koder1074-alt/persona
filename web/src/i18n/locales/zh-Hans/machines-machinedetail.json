@@ -140,6 +140,7 @@
   "channel_ok": "可用",
   "channel_not_logged_in": "未登录",
   "channel_failing": "异常",
+  "channel_model_limited": "部分模型受限",
   "channel_repairing": "修复中",
   "channel_not_logged_in_hint": "仍可通过托管渠道继续使用该引擎。",
   "agy_profiles": "Antigravity 账号"

@@ -144,6 +144,7 @@
   "health_ok": "Available",
   "health_not_logged_in": "Not signed in",
   "health_failing": "Error",
+  "health_model_limited": "Some models limited",
   "health_repairing": "Repairing",
   "native_channels_title": "Native sign-in channels",
   "native_channels_footer": "Per-computer sign-in status for built-in engines. A computer that is not signed in can still run the engine through a managed channel.",

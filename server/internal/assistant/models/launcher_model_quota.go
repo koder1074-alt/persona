@@ -16,6 +16,16 @@ func (r LauncherHealth) AgyQuota() bool {
 	return r.Kind == ErrKindUsageLimit && (r.Agent == "agy" || proto.IsAgyAccountLauncher(r.Launcher))
 }
 
+// AgyModelScopedQuota distinguishes evidence that names at least one limited model from an account-wide or
+// unattributed quota. Only the former is excluded from whole-channel alert counts; dispatch admission keeps using
+// the separate per-model/default-model checks.
+func (r LauncherHealth) AgyModelScopedQuota() bool {
+	if !r.AgyQuota() {
+		return false
+	}
+	return slices.ContainsFunc(r.LimitModels, func(model string) bool { return strings.TrimSpace(model) != "" })
+}
+
 func sessionLimitModels(sess proto.Session, text string) []string {
 	if (sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher)) && sess.Model != "" {
 		return []string{"model:" + strings.ToLower(sess.Model)}
@@ -517,7 +527,8 @@ func (r LauncherHealth) agyFallbackRetryAt() time.Time {
 // Explicit future reset timestamps defer background probes until reset + LimitContinueAfter so
 // multi-day limits do not repeatedly cold-start probes every 30 minutes, while missing or elapsed
 // resets fall back to the bounded 5/10/20/30-minute cooldown. Only a real successful call clears
-// the limit itself; manual, reconnect, and on-demand paths remain immediate.
+// the limit itself. Explicit model-targeted and quota-refresh probes remain immediate; a whole-channel
+// manual retest may verify an unaffected model or skip an unexpired limited model instead.
 func (r LauncherHealth) AgyQuotaProbe(now time.Time) (model string, due bool) {
 	var earliest time.Time
 	for _, key := range r.LimitFamilies() {
@@ -534,6 +545,48 @@ func (r LauncherHealth) AgyQuotaProbe(now time.Time) (model string, due bool) {
 		earliest = r.agyFallbackRetryAt()
 	}
 	return model, !now.Before(earliest)
+}
+
+// agyUnaffectedProbeModel returns a cached catalog model not covered by the observed AGY limits, preferring the
+// default. Aliases are matched before assuming a row is safe. Empty means preserve the quota record rather than
+// spend a whole-channel probe on an exhausted model. This is only a health-probe target, not dispatch permission.
+func (c *Component) agyUnaffectedProbeModel(ctx context.Context, machine, launcher string, h LauncherHealth) string {
+	if len(h.LimitFamilies()) == 0 {
+		return ""
+	}
+	rows := c.cachedLauncherModelRows(ctx, machine, launcher)
+	if len(rows) == 0 {
+		return ""
+	}
+	blockedRow := func(row proto.AgentModel) bool {
+		for _, id := range append([]string{row.ID, row.Resolved}, row.Aliases...) {
+			if _, blocked := h.AgyModelQuota(id); blocked {
+				return true
+			}
+			for _, limited := range h.LimitFamilies() {
+				limitedModel, ok := strings.CutPrefix(limited, "model:")
+				if ok && proto.SameLauncherModel(id, limitedModel) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	probeID := func(row proto.AgentModel) string {
+		if row.Resolved != "" {
+			return row.Resolved
+		}
+		return row.ID
+	}
+	for _, wantDefault := range []bool{true, false} {
+		for _, row := range rows {
+			if row.Default != wantDefault || blockedRow(row) || probeID(row) == "" {
+				continue
+			}
+			return probeID(row)
+		}
+	}
+	return ""
 }
 
 func (r *LauncherHealth) recordModelSuccess(key string, at time.Time) bool {

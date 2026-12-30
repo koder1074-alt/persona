@@ -30,6 +30,22 @@ describe("launcher name helpers", () => {
 });
 
 describe("aggregateLauncherFleetHealth", () => {
+  it("does not count AGY model-scoped quota as unavailable machines", () => {
+    const checked = new Date().toISOString();
+    const records: LauncherHealthRecord[] = [{
+      machine: "m1", launcher: "agy", channel: "native:agy", agent: "agy", state: "failing", kind: "usage_limit",
+      error: "Third-party quota reached", checked_at: checked, fails: 221,
+      limit_models: ["model:claude-opus-5-5-high"], limit_resets: { "model:claude-opus-5-5-high": new Date(Date.now() + 3 * 86400_000).toISOString() },
+    }];
+    const fleet = aggregateLauncherFleetHealth({ machines: [machine("m1")], records, now: Date.now() });
+    const agy = fleet.get("agy")!;
+    expect(agy.blockedMachines).toBe(0);
+    expect(agy.failingMachines).toBe(0);
+    expect(agy.healthyMachines).toBe(1);
+    expect(launcherUnavailableMachines(agy)).toBe(0);
+    expect(isLauncherAllBlocked(agy)).toBe(false);
+  });
+
   it("aggregates 10/10 blocked machines from machine launcher snapshots with dominant kind and cleaned error", () => {
     const now = Date.parse("2026-12-16T10:00:00Z");
     const checked = "2026-12-16T09:50:00Z";

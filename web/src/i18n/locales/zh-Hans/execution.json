@@ -142,6 +142,7 @@
   "health_ok": "可用",
   "health_not_logged_in": "未登录",
   "health_failing": "异常",
+  "health_model_limited": "部分模型受限",
   "health_repairing": "修复中",
   "native_channels_title": "原生登录渠道",
   "native_channels_footer": "内置引擎在各台电脑上的原生登录状态。未登录原生账号的电脑仍可通过托管渠道继续使用该引擎。",

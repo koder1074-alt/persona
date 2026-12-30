@@ -116,6 +116,7 @@ type HealthResult struct {
 	failure        startfailure.Fact // A start can supply a cause even when the wire kind is "other".
 	Ok             bool              `json:"-"`
 	manual         bool
+	quotaDeferred  bool // no request was sent: every known whole-channel probe target keeps an unexpired model limit
 	quotaRefreshed bool
 	Agent, Model   string `json:"-"`
 	Scope          string `json:"-"`
@@ -234,6 +235,11 @@ func (c *Component) persistRecheckFailure(ctx context.Context, machine, launcher
 // rules", #9386): a failure folds into it (foldLimit), a pass clears its answering model's families, an older result
 // only folds, any other failure leaves it, and every change advances the record's rev.
 func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, r HealthResult) LauncherHealth {
+	if r.quotaDeferred {
+		// No node check ran. Do not turn the zero result into a failure or clear any model's reset evidence.
+		current, _ := c.LauncherHealth(ctx, machine, launcher)
+		return current
+	}
 	target := c.ResolveHealthTarget(ctx, machine, launcher)
 	if r.Source == HealthSourceSession && r.NotLoggedIn && target.channelKind != proto.ChannelNative {
 		return LauncherHealth{} // a managed provider took the name while model.run was in flight

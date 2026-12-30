@@ -97,4 +97,29 @@ describe("MachineDetail launchers", () => {
     const alias = [...row("cc_glm").querySelectorAll("span")].filter((s) => s.textContent);
     expect(alias.map((s) => [s.textContent, s.className.includes("font-mono")])).toEqual([["cc_glm", true]]);
   });
+
+  it("marks AGY model quota as limited instead of a red whole-channel failure", async () => {
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.endsWith("/agy-profiles")) return json({ profiles: [] });
+      if (path.endsWith("/launchers")) return json({ launchers: [{ name: "agy", agent: "agy" }] });
+      if (path.includes("/execution/health")) {
+        return json({ records: [{
+          machine: "mac", launcher: "agy", channel: "native:agy", channel_kind: "native", agent: "agy",
+          state: "failing", kind: "usage_limit", error: "Third-party quota reached. Please switch to Gemini models.",
+          checked_at: new Date().toISOString(), fails: 221,
+          limit_models: ["model:claude-opus-5-5-high"],
+          limit_resets: { "model:claude-opus-5-5-high": new Date(Date.now() + 3 * 86400_000).toISOString() },
+        }] });
+      }
+      return json({});
+    });
+    await act(async () => root.render(<MachineDetail subview="management" mid="mac" onToggleSidebar={() => {}} />));
+    await flush();
+    const row = host.querySelector('[data-channel-health="native:agy"]')!;
+    expect(row.textContent).toContain("部分模型受限");
+    expect(row.textContent).not.toContain("异常");
+    expect(row.textContent).toContain("Third-party quota reached");
+    expect(row.querySelector(".text-red")).toBeNull();
+  });
 });

@@ -475,4 +475,44 @@ describe("the launcher sheet", () => {
     expect(reloads).toBe(1);
     expect($("[data-launcher=team]")?.textContent).toContain("本次检查未返回结果");
   });
+
+  it("shows AGY model quota separately from channel failures without historical failure counts", async () => {
+    const agy: LauncherHealthRecord = {
+      machine: "laptop", launcher: "agy", channel: "native:agy", channel_kind: "native", agent: "agy",
+      state: "failing", kind: "usage_limit", error: "Third-party quota reached. Please switch to Gemini models.",
+      checked_at: new Date().toISOString(), fails: 221,
+      limit_models: ["model:claude-opus-5-5-high"],
+      limit_resets: { "model:claude-opus-5-5-high": new Date(Date.now() + 3 * 86400_000).toISOString() },
+    };
+    routes["GET /api/v1/machines/laptop/launchers"] = () => json({ launchers: [{ name: "agy", agent: "agy" }, { name: "claude" }] });
+    routes["POST /api/v1/launchers/health/check"] = () => json({ records: [agy] });
+    render({ kind: "launcher", alerts: [], records: [agy] });
+    await flush();
+
+    expect($$("[data-testid=failing-launchers] [data-launcher]")).toHaveLength(0);
+    const row = $("[data-testid=model-limited-launchers] [data-launcher=agy]")!;
+    expect(row.getAttribute("data-model-limited")).toBe("true");
+    expect(row.textContent).toContain("部分模型受限");
+    expect(row.textContent).toContain("Third-party quota reached");
+    expect(row.textContent).not.toContain("连续失败");
+
+    await click(row.querySelector('[data-testid="test-again-model-limited"]'));
+    expect(posts("/launchers/health/check").map((c) => c.path)).toEqual(["/api/v1/launchers/health/check?machine=laptop&launcher=agy"]);
+    expect(row.querySelector('[role="status"]')?.textContent).toContain("受限模型仍不可用");
+  });
+
+  it("keeps AGY account-wide quota with no limit_models in the whole-channel failure list", async () => {
+    const agy: LauncherHealthRecord = {
+      machine: "laptop", launcher: "agy", channel: "native:agy", channel_kind: "native", agent: "agy",
+      state: "failing", kind: "usage_limit", error: "Third-party quota reached",
+      checked_at: new Date().toISOString(), fails: 2,
+    };
+    routes["GET /api/v1/machines/laptop/launchers"] = () => json({ launchers: [{ name: "agy", agent: "agy" }] });
+    render({ kind: "launcher", alerts: [], records: [agy] });
+    await flush();
+
+    expect($("[data-testid=failing-launchers] [data-launcher=agy]")).not.toBeNull();
+    expect($("[data-testid=model-limited-launchers]")).toBeNull();
+    expect($("[data-launcher=agy]")?.textContent).toContain("连续失败 2 次");
+  });
 });

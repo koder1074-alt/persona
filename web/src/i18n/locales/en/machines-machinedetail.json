@@ -141,6 +141,7 @@
   "channel_ok": "Available",
   "channel_not_logged_in": "Not signed in",
   "channel_failing": "Error",
+  "channel_model_limited": "Some models limited",
   "channel_repairing": "Repairing",
   "channel_not_logged_in_hint": "You can still use this engine through a managed channel.",
   "agy_profiles": "Antigravity profiles"

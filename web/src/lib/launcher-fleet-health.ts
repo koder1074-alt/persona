@@ -2,7 +2,7 @@
 // Pure: no React, no network, no startup-chunk copy.
 import { stripAnsi } from "./ansi";
 import { NOT_LOGGED_IN } from "./launcher-health";
-import { launcherHealthStale, type LauncherHealthRecord } from "./machine-alerts";
+import { launcherHealthStale, launcherModelLimited, type LauncherHealthRecord } from "./machine-alerts";
 import type { ModelProvider } from "./model-config";
 import type { ModelProfile, ModelProfileTierCandidate } from "./model-profiles";
 import type { Launcher, LauncherHealth, Machine } from "./types";
@@ -121,7 +121,7 @@ function parseCheckedMs(checkedAt?: string): number {
 }
 
 function classifyHealth(
-  health: Pick<LauncherHealth, "state" | "kind" | "error" | "checked_at"> & Partial<Pick<LauncherHealthRecord, "agent" | "launcher" | "resets_at" | "limit_resets">> | undefined,
+  health: Pick<LauncherHealth, "state" | "kind" | "error" | "checked_at"> & Partial<Pick<LauncherHealthRecord, "agent" | "launcher" | "channel" | "resets_at" | "limit_resets">> | undefined,
   now: number,
 ): Observation {
   if (!health || !health.state || health.state === "ok" || launcherHealthStale(health, now)) {
@@ -129,6 +129,11 @@ function classifyHealth(
   }
   if (health.state === NOT_LOGGED_IN) {
     return { bucket: "neutral", kind: "", error: "", checkedMs: parseCheckedMs(health.checked_at) };
+  }
+  if (launcherModelLimited(health)) {
+    // The channel remains available for unaffected models, including fallback ranking. Its model-level quota
+    // details stay on the raw health record and in the resource/settings views, not in whole-channel error counts.
+    return { bucket: "healthy", kind: "", error: "", checkedMs: parseCheckedMs(health.checked_at) };
   }
   if (health.state === "blocked") {
     return {

@@ -142,6 +142,7 @@
   "health_ok": "利用可能",
   "health_not_logged_in": "未サインイン",
   "health_failing": "エラー",
+  "health_model_limited": "一部のモデルが制限中",
   "health_repairing": "修復中",
   "native_channels_title": "ネイティブサインインチャネル",
   "native_channels_footer": "組み込みエンジンの各コンピューターでのサインイン状態です。未サインインでもマネージドチャネル経由でエンジンを利用できます。",

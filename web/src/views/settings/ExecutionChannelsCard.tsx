@@ -13,7 +13,7 @@ import {
   refreshExecutionChannelModels, saveExecutionChannel, syncExecutionChannelExtension,
   type ChannelCatalogView, type ChannelConfig, type ChannelEndpoint, type ChannelRevision, type ExecutionCatalog, type ModelPolicyMode,
 } from "../../lib/execution";
-import { launcherFailing, launcherHealthStale, launcherNotLoggedIn, type LauncherHealthRecord } from "../../lib/machine-alerts";
+import { launcherFailing, launcherHealthStale, launcherModelLimited, launcherNotLoggedIn, type LauncherHealthRecord } from "../../lib/machine-alerts";
 import { ago } from "../../lib/format";
 import { BUILTIN_MANAGER, useChosenManager, useKnownDefault } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
@@ -124,6 +124,9 @@ export function healthPillProps(r: LauncherHealthRecord): { tone: "green" | "red
   }
   if (launcherNotLoggedIn(r)) {
     return { tone: undefined, text: t("execution.health_not_logged_in"), title: t("execution.not_logged_in_managed_hint") };
+  }
+  if (launcherModelLimited(r)) {
+    return { tone: "orange", text: t("execution.health_model_limited"), title: r.error };
   }
   if (r.state === "repairing") {
     return { tone: "orange", text: t("execution.health_repairing"), title: r.error };
@@ -337,6 +340,11 @@ export function NativeChannelsHealthGroup({
             )}
             {recs.some((r) => launcherFailing(r)) && (
               <p className="text-submeta text-red">{recs.find((r) => launcherFailing(r))?.error}</p>
+            )}
+            {!recs.some((r) => launcherFailing(r)) && recs.some((r) => launcherModelLimited(r)) && (
+              <p className="text-submeta text-ink-3" data-testid="model-quota-note">
+                {recs.find((r) => launcherModelLimited(r))?.error}
+              </p>
             )}
           </div>
         );

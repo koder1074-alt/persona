@@ -1,9 +1,12 @@
 package models
 
 import (
+	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -43,7 +46,8 @@ func TestAGYQuotaCooldownAndManualResetRecovery(t *testing.T) {
 		f.launcherList = append(f.launcherList, agyRuntimeLauncher)
 		reset := time.Now().Add(48 * time.Hour)
 		s.RecordHealth(t.Context(), "l4", "agy", HealthResult{Agent: "agy", Model: "gemini-4-carbon", Kind: ErrKindUsageLimit, Err: "usage limit reached", ResetsAt: &reset, Source: HealthSourceSession})
-		f.checks["l4/agy"] = proto.LauncherCheck{OK: true, Agent: "agy", Model: "gemini-4-carbon"}
+		s.CacheLauncherModelRows(t.Context(), "l4", "agy", []proto.AgentModel{{ID: "gemini-4-carbon"}, {ID: "gemini-4-neon-high", Default: true}})
+		f.checks["l4/agy"] = proto.LauncherCheck{OK: true, Agent: "agy", Model: "gemini-4-neon-high"}
 		s.HealthRound(t.Context(), true)
 		if n := checkedCount(f, "l4/agy"); n != 0 {
 			t.Fatalf("probe during cooldown: %d", n)
@@ -57,13 +61,16 @@ func TestAGYQuotaCooldownAndManualResetRecovery(t *testing.T) {
 		if n := checkedCount(f, "l4/agy"); n != 0 {
 			t.Fatalf("periodic round probed before future reset: %d", n)
 		}
-		// Manual check before reset still recovers immediately.
+		// A manual whole-channel check before reset verifies an unaffected model. The limited model stays blocked.
 		s.CheckMachine(t.Context(), f.devices[1], s.HealthConfig(t.Context()), false, "agy")
 		if n := checkedCount(f, "l4/agy"); n != 1 {
 			t.Fatalf("manual probe count: %d", n)
 		}
-		if h := healthState(s, "l4", "agy"); h.State != HealthOK || len(h.ModelCooldowns) != 0 {
-			t.Fatalf("successful manual call before estimated reset did not recover: %+v", h)
+		if h := healthState(s, "l4", "agy"); h.State != HealthFailing || len(h.LimitModels) != 1 {
+			t.Fatalf("healthy sibling probe unexpectedly cleared model quota: %+v", h)
+		}
+		if _, blocked := s.ModelQuotaUnavailable(t.Context(), "l4", "agy", "gemini-4-carbon"); !blocked {
+			t.Fatal("limited model was admitted after a sibling-only successful probe")
 		}
 	})
 }
@@ -174,7 +181,7 @@ func TestAGYQuotaRecoveryForExplicitLauncher(t *testing.T) {
 	}
 }
 
-func TestAGYPeriodicCheckSkipsDistantResetButManualAndConfigResetStillWork(t *testing.T) {
+func TestAGYPeriodicCheckSkipsDistantResetAndWholeChannelRetestDoesNotBypassIt(t *testing.T) {
 	s, f := launcherHealthHub(t)
 	ctx := t.Context()
 	f.hello.Agents.LauncherHealth.Enabled = nil
@@ -207,22 +214,23 @@ func TestAGYPeriodicCheckSkipsDistantResetButManualAndConfigResetStillWork(t *te
 		t.Fatalf("periodic round probed agy despite 72h future limit_resets: probes=%d", n)
 	}
 
-	// Manual single-launcher Test again (only="agy") still probes immediately.
+	// Without a cached unaffected model, manual whole-channel Test again cannot prove the channel without
+	// spending the known limited model's request, so it replays the record and does not increment fails.
 	dev := f.devices[1]
 	if dev.ID != "l4" {
 		t.Fatalf("fixture device[1] = %q, want l4", dev.ID)
 	}
 	s.CheckMachine(ctx, dev, s.HealthConfig(ctx), false, "agy")
-	if n := checkedCount(f, "l4/agy"); n != 1 {
-		t.Fatalf("manual single-launcher check probes = %d, want 1", n)
+	if n := checkedCount(f, "l4/agy"); n != 0 {
+		t.Fatalf("manual single-launcher check probes = %d, want 0", n)
 	}
 
-	// Forced machine-wide check (POST /api/v1/launchers/health/check sets cfg.Interval=0) also probes immediately.
+	// Forced machine-wide check (POST /api/v1/launchers/health/check sets cfg.Interval=0) follows the same rule.
 	forcedCfg := s.HealthConfig(ctx)
 	forcedCfg.Interval = 0
 	s.CheckMachine(ctx, dev, forcedCfg, false, "")
-	if n := checkedCount(f, "l4/agy"); n != 2 {
-		t.Fatalf("forced machine-wide check probes = %d, want 2", n)
+	if n := checkedCount(f, "l4/agy"); n != 0 {
+		t.Fatalf("forced machine-wide check probes = %d, want 0", n)
 	}
 
 	// Once reset + LimitContinueAfter has elapsed, periodic round probes and recovers on passing check.
@@ -235,8 +243,8 @@ func TestAGYPeriodicCheckSkipsDistantResetButManualAndConfigResetStillWork(t *te
 	})
 	f.checks["l4/agy"] = proto.LauncherCheck{OK: true, Agent: "agy", Model: "claude-opus-4-6-thinking"}
 	s.HealthRound(ctx, true)
-	if n := checkedCount(f, "l4/agy"); n != 3 {
-		t.Fatalf("post-reset periodic round probes = %d, want 3", n)
+	if n := checkedCount(f, "l4/agy"); n != 1 {
+		t.Fatalf("post-reset periodic round probes = %d, want 1", n)
 	}
 	if h := healthState(s, "l4", "agy"); h.State != HealthOK || len(h.LimitModels) != 0 {
 		t.Fatalf("post-reset passing probe did not clear quota: %+v", h)
@@ -255,4 +263,220 @@ func TestAGYPeriodicCheckSkipsDistantResetButManualAndConfigResetStillWork(t *te
 	if h, ok := s.LauncherHealth(ctx, "l4", "agy-managed"); ok && h.State != HealthOK {
 		t.Fatalf("forgetLauncherFailures kept managed AGY quota record after setup change: %+v", h)
 	}
+}
+
+func TestAGYWholeChannelRetestDoesNotSpendUnexpiredModelQuota(t *testing.T) {
+	ctx := t.Context()
+	const limited = "claude-opus-5-5-high"
+	const healthy = "gemini-4-neon-high"
+	distantReset := time.Now().UTC().Add(72 * time.Hour).Truncate(time.Second)
+
+	newFixture := func(t *testing.T, catalog []proto.AgentModel) (*Component, *serviceHost) {
+		t.Helper()
+		s, f := launcherHealthHub(t)
+		f.hello.Agents.LauncherHealth.Enabled = nil
+		f.launcherList = append(f.launcherList, agyRuntimeLauncher)
+		s.CacheLauncherModelRows(ctx, "l4", "agy", catalog)
+		s.RecordHealth(ctx, "l4", "agy", HealthResult{
+			Agent: "agy", Model: limited, Kind: ErrKindUsageLimit,
+			Err: "Third-party quota reached. Resets in 72h.", ResetsAt: &distantReset,
+			Source: HealthSourceSession, At: time.Now().UTC().Add(-time.Hour),
+		})
+		editHealth(s, "l4", "agy", func(h *LauncherHealth) {
+			h.Fails = 221
+			h.CheckedAt = time.Now().UTC().Add(-time.Hour)
+			h.ModelCooldowns["model:"+limited] = modelQuotaCooldown{Failures: 221, CheckedAt: h.CheckedAt}
+		})
+		return s, f
+	}
+
+	t.Run("cached healthy model verifies channel without clearing limited model", func(t *testing.T) {
+		s, f := newFixture(t, []proto.AgentModel{{ID: limited}, {ID: healthy, Default: true}})
+		var mu sync.Mutex
+		var requested []string
+		f.answerNode(assistantwire.DeviceLaunchersCheck, func(_ string, raw json.RawMessage) (any, error) {
+			var p struct {
+				Model string `json:"model"`
+			}
+			if err := json.Unmarshal(raw, &p); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			requested = append(requested, p.Model)
+			mu.Unlock()
+			return proto.LauncherCheck{OK: true, Agent: "agy", Model: healthy}, nil
+		})
+		before := healthState(s, "l4", "agy")
+		dev := f.devices[1]
+		out, _ := s.CheckMachine(ctx, dev, s.HealthConfig(ctx), false, "agy")
+		if len(out) != 1 {
+			t.Fatalf("manual whole-channel check returned %d records, want 1", len(out))
+		}
+		mu.Lock()
+		gotModels := append([]string(nil), requested...)
+		mu.Unlock()
+		if len(gotModels) != 1 || gotModels[0] != healthy {
+			t.Fatalf("probe models = %v, want only %q", gotModels, healthy)
+		}
+		after := healthState(s, "l4", "agy")
+		if after.Fails != before.Fails || len(after.LimitModels) != 1 || after.LimitModels[0] != "model:"+limited {
+			t.Fatalf("limited evidence or fails changed: before=%+v after=%+v", before, after)
+		}
+		if reset, ok := after.LimitResets["model:"+limited]; !ok || !reset.Equal(distantReset) {
+			t.Fatalf("limited reset changed: %v (want %v)", after.LimitResets, distantReset)
+		}
+		if _, blocked := after.AgyModelQuota(limited); !blocked {
+			t.Fatal("healthy sibling success cleared the limited model")
+		}
+		if _, blocked := s.ModelQuotaUnavailable(ctx, "l4", "agy", limited); !blocked {
+			t.Fatal("model admission no longer blocks the exhausted model")
+		}
+	})
+
+	t.Run("no safe candidate returns existing record without request or fails increment", func(t *testing.T) {
+		s, f := newFixture(t, nil)
+		f.launcherList = []proto.Launcher{agyRuntimeLauncher}
+		var probes int
+		f.answerNode(assistantwire.DeviceLaunchersCheck, func(_ string, raw json.RawMessage) (any, error) {
+			var p struct {
+				Name  string `json:"name"`
+				Model string `json:"model"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			if p.Name == "agy" {
+				probes++
+			}
+			return proto.LauncherCheck{OK: false, Agent: "agy", Model: p.Model, Error: "Third-party quota reached."}, nil
+		})
+		before := healthState(s, "l4", "agy")
+		for _, only := range []string{"agy", ""} {
+			cfg := s.HealthConfig(ctx)
+			cfg.Interval = 0
+			out, _ := s.CheckMachine(ctx, f.devices[1], cfg, false, only)
+			var agyOut []LauncherHealth
+			for _, rec := range out {
+				if rec.Launcher == "agy" {
+					agyOut = append(agyOut, rec)
+				}
+			}
+			if len(agyOut) != 1 || agyOut[0].Fails != before.Fails {
+				t.Fatalf("only=%q: agy out=%+v (all=%d), want original record with fails=%d", only, agyOut, len(out), before.Fails)
+			}
+		}
+		if probes != 0 {
+			t.Fatalf("probes = %d, want 0 for a future-reset limited model with no known healthy target", probes)
+		}
+		after := healthState(s, "l4", "agy")
+		if after.Fails != 221 || !after.CheckedAt.Equal(before.CheckedAt) || !after.LimitResets["model:"+limited].Equal(distantReset) {
+			t.Fatalf("deferred retest mutated quota evidence: before=%+v after=%+v", before, after)
+		}
+	})
+
+	t.Run("explicit model request and due recovery still probe that model", func(t *testing.T) {
+		s, f := newFixture(t, nil)
+		var requested []string
+		f.answerNode(assistantwire.DeviceLaunchersCheck, func(_ string, raw json.RawMessage) (any, error) {
+			var p struct {
+				Model string `json:"model"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			requested = append(requested, p.Model)
+			return proto.LauncherCheck{OK: true, Agent: "agy", Model: p.Model}, nil
+		})
+		s.RecheckLauncherNow(ctx, "l4", "agy")
+		// The generic recheck intentionally keeps its legacy model selection; explicit model admission is the
+		// model-targeted path and must still issue its request immediately.
+		if len(requested) != 0 {
+			t.Fatalf("generic recheck unexpectedly probed before reset: %v", requested)
+		}
+		s.recheckAgyModelQuotaNow(ctx, "l4", "agy", "model:"+limited, limited)
+		if len(requested) != 1 || requested[0] != limited {
+			t.Fatalf("explicit model probes = %v, want [%s]", requested, limited)
+		}
+		if h := healthState(s, "l4", "agy"); len(h.LimitModels) != 0 || h.Fails != 0 {
+			t.Fatalf("explicit passing model probe did not recover: %+v", h)
+		}
+	})
+
+	t.Run("manual health APIs replay the record without a probe", func(t *testing.T) {
+		s, f := newFixture(t, nil)
+		before := healthState(s, "l4", "agy")
+		for _, path := range []string{
+			"/api/v1/launchers/health/check?machine=l4&launcher=agy",
+			"/api/v1/execution/health/check?machine=l4&channel=native:agy",
+		} {
+			var response executionHealthResponse
+			if err := json.Unmarshal(postJSON(t, s, path), &response); err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+			if len(response.Records) != 1 || response.Records[0].Fails != before.Fails {
+				t.Fatalf("%s returned %+v, want original record with fails=%d", path, response.Records, before.Fails)
+			}
+		}
+		if n := checkedCount(f, "l4/agy"); n != 0 {
+			t.Fatalf("manual APIs sent %d probes, want 0", n)
+		}
+	})
+
+	t.Run("window alias of limited default is not selected as a safe probe", func(t *testing.T) {
+		s, f := newFixture(t, []proto.AgentModel{{ID: limited + "[1m]", Default: true}, {ID: healthy}})
+		var requested string
+		f.answerNode(assistantwire.DeviceLaunchersCheck, func(_ string, raw json.RawMessage) (any, error) {
+			var p struct {
+				Model string `json:"model"`
+			}
+			_ = json.Unmarshal(raw, &p)
+			requested = p.Model
+			return proto.LauncherCheck{OK: true, Agent: "agy", Model: p.Model}, nil
+		})
+		s.CheckMachine(ctx, f.devices[1], s.HealthConfig(ctx), false, "agy")
+		if requested != healthy {
+			t.Fatalf("probe model = %q, want unaffected non-default %q", requested, healthy)
+		}
+		if h := healthState(s, "l4", "agy"); !h.AgyQuota() || h.Fails != 221 {
+			t.Fatalf("safe sibling probe changed limited quota/fails: %+v", h)
+		}
+	})
+
+	t.Run("fresh launcher listing inside cache window reveals account switch and recovers", func(t *testing.T) {
+		s, f := newFixture(t, nil)
+		oldScope := proto.RuntimeAccountQuotaScope("agy", "agy", "account-a")
+		newScope := proto.RuntimeAccountQuotaScope("agy", "agy", "account-b")
+		editHealth(s, "l4", "agy", func(h *LauncherHealth) {
+			h.QuotaScope, h.AccountScope = oldScope, oldScope
+		})
+		f.launcherList = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "antigravity", Assistant: true, QuotaScope: oldScope}}
+		if _, _, _, err := s.MachineLaunchersOn(ctx, "l4", ""); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		f.launcherList[0].QuotaScope = newScope
+		f.mu.Unlock()
+		f.checks["l4/agy"] = proto.LauncherCheck{OK: true, Agent: "agy", Model: healthy}
+
+		s.CheckMachine(ctx, f.devices[1], s.HealthConfig(ctx), false, "agy")
+		if n := checkedCount(f, "l4/agy"); n != 1 {
+			t.Fatalf("checks after account switch = %d, want 1", n)
+		}
+		h := healthState(s, "l4", "agy")
+		if h.State != HealthOK || h.Fails != 0 || len(h.LimitModels) != 0 || h.QuotaScope != newScope {
+			t.Fatalf("account switch was not cleared and recovered: %+v", h)
+		}
+		f.mu.Lock()
+		refreshedLists := 0
+		for _, call := range f.calls {
+			if call.Method != assistantwire.DeviceLaunchersList {
+				continue
+			}
+			var params map[string]any
+			_ = json.Unmarshal(call.Params, &params)
+			if params["refresh"] == true {
+				refreshedLists++
+			}
+		}
+		f.mu.Unlock()
+		if refreshedLists == 0 {
+			t.Fatal("manual retest did not force a fresh launcher-list account read")
+		}
+	})
 }

@@ -374,7 +374,7 @@ func (c *Component) MachineHealthSummary(ctx context.Context, machine string) (f
 	failingNames = make([]string, 0)
 	for _, r := range recs {
 		name := strings.TrimSpace(r.Launcher)
-		if r.Failing() && !r.AgyQuota() {
+		if r.Failing() && !r.AgyModelScopedQuota() {
 			failed = append(failed, r)
 			if name != "" && !slices.Contains(failingNames, name) {
 				failingNames = append(failingNames, name)

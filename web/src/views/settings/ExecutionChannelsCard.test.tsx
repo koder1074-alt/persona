@@ -404,8 +404,8 @@ describe("Channels", () => {
             { machine: "offline-mac", launcher: "claude", channel: "native:claude", channel_kind: "native", state: "not_logged_in", kind: "not_logged_in", checked_at: staleAt },
             // Active usage limit past 6h with future resets_at stays visible.
             { machine: "win-box", launcher: "codex", channel: "native:codex", channel_kind: "native", state: "failing", kind: "usage_limit", error: "usage limit reached", checked_at: staleAt, resets_at: futureReset },
-            // Active AGY quota past 6h stays visible.
-            { machine: "win-box", launcher: "agy", channel: "native:agy", channel_kind: "native", agent: "agy", state: "failing", kind: "usage_limit", error: "RESOURCE_EXHAUSTED", checked_at: staleAt },
+            // Active AGY model quota past 6h stays visible as a model limit, not a whole-channel error.
+            { machine: "win-box", launcher: "agy", channel: "native:agy", channel_kind: "native", agent: "agy", state: "failing", kind: "usage_limit", error: "Third-party quota reached. Please switch to Gemini models.", checked_at: staleAt, fails: 221, limit_models: ["model:claude-opus-5-5-high"], limit_resets: { "model:claude-opus-5-5-high": futureReset } },
           ],
         });
       }
@@ -428,7 +428,12 @@ describe("Channels", () => {
     const codexSection = document.querySelector('[data-native-channel="native:codex"]')!;
     expect(codexSection.querySelector('[data-machine-health="win-box"]')?.getAttribute("data-state")).toBe("failing");
     const agySection = document.querySelector('[data-native-channel="native:agy"]')!;
-    expect(agySection.querySelector('[data-machine-health="win-box"]')?.getAttribute("data-state")).toBe("failing");
+    const agyPill = agySection.querySelector('[data-machine-health="win-box"]')!;
+    expect(agyPill.getAttribute("data-state")).toBe("failing");
+    expect(agyPill.textContent).toContain(t("execution.health_model_limited"));
+    expect(agyPill.textContent).not.toContain(t("execution.health_failing"));
+    expect(agySection.querySelector('[data-testid="model-quota-note"]')?.textContent).toContain("Third-party quota reached");
+    expect(agySection.querySelector(".text-red")).toBeNull();
   });
 
   it("is not there on a hub without channels", async () => {

@@ -40,7 +40,7 @@ import {
   type Level,
   type MetricRange,
 } from "../../lib/machine-detail";
-import { alertLabel, launcherFailing, launcherHealthStale, launcherNotLoggedIn, loadDefinition, machineAlerts, perCoreLabel, type LauncherHealthRecord } from "../../lib/machine-alerts";
+import { alertLabel, launcherFailing, launcherHealthStale, launcherModelLimited, launcherNotLoggedIn, loadDefinition, machineAlerts, perCoreLabel, type LauncherHealthRecord } from "../../lib/machine-alerts";
 import { channelLabel, executionHealth } from "../../lib/execution";
 import { hubLabel } from "../../lib/mesh";
 import { routeText } from "../../lib/hub-route";
@@ -625,12 +625,15 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
                 const label = r.channel_kind === "native" ? channelLabel(undefined, name) : name;
                 const notLoggedIn = launcherNotLoggedIn(r);
                 const failing = launcherFailing(r);
-                const tone = r.state === "ok" ? "green" : failing ? "red" : r.state === "repairing" ? "orange" : undefined;
+                const modelLimited = launcherModelLimited(r);
+                const tone = r.state === "ok" ? "green" : failing ? "red" : (r.state === "repairing" || modelLimited) ? "orange" : undefined;
                 const badge = r.state === "ok"
                   ? t("machines-machinedetail.channel_ok")
                   : notLoggedIn
                     ? t("machines-machinedetail.channel_not_logged_in")
-                    : r.state === "repairing"
+                    : modelLimited
+                      ? t("machines-machinedetail.channel_model_limited")
+                      : r.state === "repairing"
                       ? t("machines-machinedetail.channel_repairing")
                       : t("machines-machinedetail.channel_failing");
                 return (
@@ -649,7 +652,7 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
                     {notLoggedIn && (
                       <p className="text-submeta text-ink-3">{t("machines-machinedetail.channel_not_logged_in_hint")}</p>
                     )}
-                    {failing && r.error && (
+                    {(failing || modelLimited) && r.error && (
                       <p className="line-clamp-2 break-words font-mono text-submeta text-ink-3" title={r.error}>{r.error}</p>
                     )}
                     {(() => {
@@ -658,8 +661,8 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
                       return (
                         <div className="flex flex-wrap gap-1 pt-0.5">
                           {eps.map((ep) => (
-                            <Pill key={ep.protocol} size="sm" tone={ep.state === "ok" ? "green" : launcherFailing(ep) ? "red" : undefined}>
-                              {ep.protocol} · {ep.state === "ok" ? t("machines-machinedetail.channel_ok") : t("machines-machinedetail.channel_failing")}
+                            <Pill key={ep.protocol} size="sm" tone={ep.state === "ok" ? "green" : launcherFailing(ep) ? "red" : launcherModelLimited(ep) ? "orange" : undefined}>
+                              {ep.protocol} · {ep.state === "ok" ? t("machines-machinedetail.channel_ok") : launcherModelLimited(ep) ? t("machines-machinedetail.channel_model_limited") : t("machines-machinedetail.channel_failing")}
                             </Pill>
                           ))}
                         </div>
