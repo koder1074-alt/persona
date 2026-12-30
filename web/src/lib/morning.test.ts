@@ -12,6 +12,7 @@ import {
   readDismissedRecapFailures,
   recapDay,
   recapRows,
+  splitRecapRows,
 } from "./morning";
 import type { Task } from "./routines";
 import type { Todo, TodoStatus } from "./todos";
@@ -58,8 +59,8 @@ describe("recapRows", () => {
     expect(rows.map((r) => [r.title, r.ok, r.why])).toEqual([["Nightly backup", false, "NAS offline"], ["Blog moved", true, undefined], ["Orders fixed", true, undefined]]);
   });
   it("falls back to the Today card without a brief", () => {
-    const today: TodayBody = { date: "2026-12-01", done: [{ id: "1", title: "Notes sorted" }], failed: [{ kind: "task", id: "x", title: "Deploy", at: iso(30, 19) }] };
-    expect(recapRows(undefined, today).map((r) => r.title)).toEqual(["Deploy", "Notes sorted"]);
+    const today: TodayBody = { date: "2026-12-01", done: [{ id: "1", title: "Notes sorted" }, { id: "2", title: "Timed done", at: iso(1, 7) }], failed: [{ kind: "task", id: "x", title: "Deploy", at: iso(30, 19) }] };
+    expect(recapRows(undefined, today).map((r) => [r.title, r.at])).toEqual([["Timed done", iso(1, 7)], ["Deploy", iso(30, 19)], ["Notes sorted", undefined]]);
   });
 });
 
@@ -211,6 +212,32 @@ describe("recapDay", () => {
     const shifted = new Date(local.getTime() + offset * 60_000).toISOString().slice(0, 19) + `${sign}${pad(Math.trunc(offset / 60))}:${pad(offset % 60)}`;
     expect(recapDay(shifted, now)).toBe("today");
     expect(recapDay(new Date(local.getTime() - 7 * 3_600_000).toISOString(), now)).toBe("yesterday");
+  });
+});
+
+describe("recap calendar-day buckets", () => {
+  const row = (key: string, at?: string, ok = true) => ({ key, ok, title: key, at });
+
+  it("keeps today and undated legacy-card rows out of Yesterday, including failures", () => {
+    const rows = [
+      row("today", iso(1, 8)),
+      row("undated", undefined),
+      row("invalid", "not-a-time", false),
+      row("last-night", iso(30, 23)),
+      row("earlier", iso(29, 18)),
+    ];
+    expect(splitRecapRows(rows, now).today.map((r) => r.key)).toEqual(["today", "undated", "invalid"]);
+    expect(splitRecapRows(rows, now).earlier.map((r) => r.key)).toEqual(["last-night", "earlier"]);
+    expect(splitRecapRows(rows, now)).toMatchObject({ doneToday: 2, doneEarlier: 2, doneBeforeYesterday: 1, failedToday: 1, failedEarlier: 0 });
+  });
+
+  it("counts completed and active failures separately in each bucket", () => {
+    const today = row("today", iso(1, 8));
+    const yesterday = row("yesterday", iso(30, 20));
+    const earlier = row("earlier", iso(29, 20));
+    const failed = row("failed", iso(30, 21), false);
+    expect(splitRecapRows([today, failed], now)).toMatchObject({ doneToday: 1, doneEarlier: 0, failedToday: 0, failedEarlier: 1 });
+    expect(splitRecapRows([yesterday, earlier], now)).toMatchObject({ doneToday: 0, doneEarlier: 2, doneBeforeYesterday: 1, failedToday: 0, failedEarlier: 0 });
   });
 });
 

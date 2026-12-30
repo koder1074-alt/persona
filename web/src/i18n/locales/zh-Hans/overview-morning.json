@@ -1,5 +1,8 @@
 {
-  "head_done_other": "昨天完成了 {n} 件事",
+  "head_done_other": "昨日至今完成了 {n} 件事",
+  "head_done_day_other": "{day}完成了 {n} 件事",
+  "head_day_today": "今天",
+  "head_day_yesterday": "昨天",
   "head_meetings_other": "今天有 {n} 个会",
   "head_follow_other": "{n} 件要跟进",
   "head_quiet": "今天没有安排，可以从容开始",
@@ -22,7 +25,7 @@
   "decision_recheck_hint": "这些请求已等待较久，或可能已失效。请先打开核对，再决定是否处理。",
   "yesterday": "昨天",
   "from_brief": "来自今早的早报",
-  "yesterday_empty": "昨天没有记录完成的事。",
+  "yesterday_empty": "昨天没有记录。",
   "follow": "要跟进",
   "follow_all": "待办",
   "follow_empty": "没有要跟进的。",

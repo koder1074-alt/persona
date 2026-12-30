@@ -36,6 +36,19 @@ const headline = () => host.querySelector("h1")!;
 const links = () => [...headline().parentElement!.querySelectorAll("a")];
 const highlighted = () => host.querySelectorAll(".outline-2[id^=overview-]");
 
+const atLocalDay = (dayOffset: number, hour: number) => {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + dayOffset, hour, 15).toISOString();
+};
+
+function replaceToday(body: { done?: { id: string; title: string; at?: string }[]; failed?: { id: string; title: string; kind: "routine"; at: string }[] }) {
+  const now = new Date();
+  receiveFeedItems([{
+    id: "today", conversation: "daily", at: now.toISOString(), kind: "today",
+    body: { date: now.toLocaleDateString("sv"), meetings: [], ...body },
+  }]);
+}
+
 beforeAll(async () => { await loadPages(); }, 60_000);
 
 beforeEach(async () => {
@@ -86,33 +99,35 @@ it.each(["en", "zh-Hans", "ja"] as const)("keeps each %s count inside its comple
   await render();
   const phrases = [
     t("overview-morning.needs", { count: 1 }),
-    t("overview-morning.head_done", { count: 2, n: 2 }),
-    t("overview-morning.head_meetings", { count: 1, n: 1 }),
     t("overview-morning.head_follow", { count: 1, n: 1 }),
+    t("overview-morning.head_meetings", { count: 1, n: 1 }),
+    t("overview-morning.head_done_day", { count: 2, n: 2, day: t("overview-morning.head_day_today") }),
   ];
   expect(headline().textContent).toBe(phrases.join(t("overview-morning.head_separator")));
   expect(links().map((a) => a.textContent)).toEqual([...phrases, t("overview-morning.failed", { count: 1 })]);
   expect(links().every((a) => a.tabIndex === 0)).toBe(true);
-  const [needs, done, meetings, follow] = links();
+  const [needs, follow, meetings, done] = links();
   expect(needs.querySelector(".text-status-needs-ink .bg-status-needs[aria-hidden]")).not.toBeNull();
   expect(done.querySelector(".text-green")?.textContent).toBe("2");
   expect(meetings.querySelector(".text-accent")?.textContent).toBe("1");
   expect(follow.querySelector(".text-attention")?.textContent).toBe("1");
+  const order = ["overview-follow", "overview-today", "overview-yesterday"].map((id) => host.querySelector(`#${id}`)!);
+  expect(order.every((section, i) => i === 0 || order[i - 1].compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
 });
 
 it("focuses, scrolls and briefly marks only the requested section, including clicks on the numbers", async () => {
   await render();
   vi.useFakeTimers();
-  const [needs, done, meetings, follow, failed] = links();
-  for (const [source, title] of [
-    [needs, "lib-state-labels.needs_you"],
-    [done.querySelector("span")!, "overview-morning.yesterday"],
-    [meetings, "overview-morning.today"],
-    [follow.querySelector("span")!, "overview-morning.follow"],
-    [failed, "overview-morning.yesterday"],
+  const [needs, follow, meetings, done, failed] = links();
+  for (const source of [
+    needs,
+    follow,
+    meetings,
+    done,
+    failed,
   ] as const) {
-    const heading = [...host.querySelectorAll("section h2")].find((h) => h.textContent === t(title))!;
-    const section = heading.closest("section")!.parentElement!;
+    const section = host.querySelector<HTMLElement>(source.hash)!;
+    expect(section).not.toBeNull();
     section.scrollIntoView = vi.fn();
     act(() => source.click());
     expect(section.scrollIntoView).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
@@ -128,7 +143,7 @@ it("focuses, scrolls and briefly marks only the requested section, including cli
 it("restarts feedback on the same destination and cancels the timer on unmount", async () => {
   await render();
   vi.useFakeTimers();
-  const [, done, , , failed] = links();
+  const [, , , done, failed] = links();
   const target = host.querySelector<HTMLElement>(done.hash)!;
   target.scrollIntoView = vi.fn();
   act(() => done.click());
@@ -145,7 +160,7 @@ it("handles Space and reduced motion while Follow-ups is suspended", async () =>
   let resume!: () => void;
   pending = new Promise<void>((resolve) => { resume = resolve; });
   await render();
-  const follow = links()[3];
+  const follow = links()[1];
   const target = host.querySelector<HTMLElement>(follow.hash)!;
   expect(target.querySelector("section")).toBeNull();
   target.scrollIntoView = vi.fn();
@@ -166,7 +181,7 @@ it("opens To-dos when the direction outline replaces Follow-ups", async () => {
   await render();
   expect(host.querySelector("[data-overview-outline]")).not.toBeNull();
   expect(host.querySelector("#overview-follow")).toBeNull();
-  const follow = links()[3];
+  const follow = links()[1];
   expect(follow.getAttribute("href")).toBe("/todos");
   act(() => follow.click());
   expect(location.pathname + location.search).toBe("/todos");
@@ -204,6 +219,87 @@ it("drops a recovered routine failure from the headline and renders it as muted 
   const stoppedRow = host.querySelector(`[data-recap-row="failed:routine:disabled:${failedAt}"]`)!;
   expect(stoppedRow.getAttribute("data-recap-stopped")).toBe("true");
   expect(stoppedRow.textContent).toContain(t("overview-morning.recap_routine_off"));
+});
+
+it("puts all-yesterday completions and failures in Yesterday and links the headline there", async () => {
+  const yesterdayAt = atLocalDay(-1, 18);
+  replaceToday({
+    done: [{ id: "old", title: "Finished last evening", at: yesterdayAt }],
+    failed: [{ id: "old-failure", title: "Old failure", kind: "routine", at: yesterdayAt }],
+  });
+  await render();
+  const done = links().find((a) => a.textContent === t("overview-morning.head_done_day", { count: 1, n: 1, day: t("overview-morning.head_day_yesterday") }))!;
+  const failed = links().at(-1)!;
+  expect(done.hash).toBe("#overview-yesterday");
+  expect(failed.hash).toBe("#overview-yesterday");
+  expect(host.querySelector("#overview-yesterday [data-recap-row^='done:old']")).not.toBeNull();
+  expect(host.querySelector("#overview-yesterday [data-recap-row^='failed:routine:old-failure']")).not.toBeNull();
+  expect(host.querySelector("[data-overview-today-recap]")).toBeNull();
+  expect(host.querySelector("#overview-yesterday [data-recap-day='today']")).toBeNull();
+});
+
+it.each([
+  [0, 1, "1 thing done today", "#overview-today"],
+  [0, 2, "2 things done today", "#overview-today"],
+  [-1, 1, "1 thing done yesterday", "#overview-yesterday"],
+  [-1, 2, "2 things done yesterday", "#overview-yesterday"],
+] as const)("renders the English single-day done phrase at day offset %i with %i item(s)", async (day, count, expected, hash) => {
+  const at = atLocalDay(day, 7);
+  replaceToday({
+    done: Array.from({ length: count }, (_, i) => ({ id: `phrase-${i}`, title: `Finished ${i}`, at })),
+    failed: [],
+  });
+  await render();
+  const done = links().find((a) => a.querySelector(".text-green"))!;
+  expect(done.textContent).toBe(expected);
+  expect(done.hash).toBe(hash);
+});
+
+it("uses the spanning wording and Today target when completions cross local calendar days", async () => {
+  const todayAt = atLocalDay(0, 7);
+  const yesterdayAt = atLocalDay(-1, 18);
+  replaceToday({
+    done: [
+      { id: "early", title: "Finished this morning", at: todayAt },
+      { id: "late", title: "Finished last evening", at: yesterdayAt },
+    ],
+    failed: [{ id: "old-failure", title: "Old failure", kind: "routine", at: yesterdayAt }],
+  });
+  await render();
+  const done = links().find((a) => a.textContent === t("overview-morning.head_done", { count: 2, n: 2 }))!;
+  const failed = links().at(-1)!;
+  expect(done.hash).toBe("#overview-today");
+  expect(failed.hash).toBe("#overview-yesterday");
+  expect(host.querySelector("#overview-today [data-recap-row='done:early']")).not.toBeNull();
+  expect(host.querySelector("#overview-yesterday [data-recap-row='done:late']")).not.toBeNull();
+  expect(host.querySelector("#overview-yesterday [data-recap-row='done:early']")).toBeNull();
+});
+
+it("does not call older-than-yesterday completions yesterday-only", async () => {
+  replaceToday({
+    done: [{ id: "older", title: "Finished earlier", at: atLocalDay(-2, 18) }],
+    failed: [],
+  });
+  await render();
+  const done = links().find((a) => a.textContent === t("overview-morning.head_done", { count: 1, n: 1 }))!;
+  expect(done.hash).toBe("#overview-yesterday");
+  expect(host.querySelector("#overview-yesterday [data-recap-row='done:older']")).not.toBeNull();
+  expect(host.querySelector("#overview-today [data-recap-row='done:older']")).toBeNull();
+});
+
+it("sends an active today failure to Today even when all completions are yesterday", async () => {
+  const todayAt = atLocalDay(0, 7);
+  const yesterdayAt = atLocalDay(-1, 18);
+  replaceToday({
+    done: [{ id: "old", title: "Finished last evening", at: yesterdayAt }],
+    failed: [{ id: "new-failure", title: "New failure", kind: "routine", at: todayAt }],
+  });
+  await render();
+  const failed = links().at(-1)!;
+  expect(failed.textContent).toBe(t("overview-morning.failed", { count: 1 }));
+  expect(failed.hash).toBe("#overview-today");
+  expect(host.querySelector("#overview-today [data-recap-row^='failed:routine:new-failure']")).not.toBeNull();
+  expect(host.querySelector("#overview-yesterday [data-recap-row^='failed:routine:new-failure']")).toBeNull();
 });
 
 it("dismisses an active failure from the headline and remembers it across remounts", async () => {

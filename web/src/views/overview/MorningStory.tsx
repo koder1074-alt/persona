@@ -19,66 +19,71 @@ function Line({ to, className, children, before }: { to: Route; className?: stri
   return <a href={href(to)} onClick={(e) => { before?.(); onLinkClick(e, to); }} className={cx("min-w-0 hover:underline", className)}>{children}</a>;
 }
 
-/** Since yesterday, newest first: a time, a tick or a cross on a thread, the title and why one failed. */
+/** Recap rows newest first. Yesterday names the day above each row; Today already has a day heading, so its rows keep
+ *  only the clock. Links, failure state and dismissal are identical in both places. */
+function RecapList({ rows, now, onDismiss, showDay }: { rows: RecapRow[]; now: Date; onDismiss?: (key: string) => void; showDay: boolean }) {
+  return (
+    <ol aria-label={showDay ? t("overview-morning.yesterday") : t("overview-morning.recap_today")}>
+      {rows.map((r, i) => {
+        const last = i === rows.length - 1;
+        const to: Route = r.ok ? { name: "todos", id: r.key.slice("done:".length) } : r.key.startsWith("failed:routine:") ? { name: "routines" } : { name: "todos" };
+        const failed = isActiveRecapFailure(r);
+        const day = recapDay(r.at, now);
+        const dayWord = showDay && (day === "yesterday" ? t("overview-morning.recap_yesterday") : day === "earlier" && r.at ? formatDate(r.at, { month: "short", day: "numeric" }) : "");
+        const note = r.stopped
+          ? t("overview-morning.recap_routine_off")
+          : r.recovered
+            ? t("overview-morning.recap_routine_recovered")
+            : r.dismissed
+              ? t("overview-morning.recap_dismissed")
+              : "";
+        return (
+          <li
+            key={r.key}
+            className="flex gap-2"
+            data-recap-row={r.key}
+            data-recap-stopped={r.stopped || undefined}
+            data-recap-recovered={r.recovered || undefined}
+            data-recap-dismissed={r.dismissed || undefined}
+          >
+            <span className="w-12 shrink-0 pt-0.5 font-mono text-label text-ink-3 tabular-nums">
+              {dayWord && <span data-recap-day={day} className="block font-sans text-submeta leading-tight">{dayWord}</span>}
+              {clock(r.at)}
+            </span>
+            <span aria-hidden className="flex w-5 shrink-0 flex-col items-center">
+              <Icon name={r.ok ? "check" : "x"} size={13} stroke={2.6} className={cx("mt-1", r.ok ? "text-green" : failed ? "text-red" : "text-ink-3")} />
+              {!last && <span className="mt-1 w-px flex-1 bg-line" />}
+            </span>
+            <div className={cx("min-w-0 flex-1", !last && "pb-4")}>
+              <div className="flex items-start gap-2">
+                <Line to={to} className={cx("block min-w-0 flex-1 truncate text-card-title font-semibold", r.ok ? "text-ink" : failed ? "text-red" : "text-ink-2")}>{r.title}</Line>
+                {failed && onDismiss && (
+                  <button
+                    type="button"
+                    onClick={() => onDismiss(r.key)}
+                    aria-label={t("overview-morning.recap_dismiss_aria", { title: r.title })}
+                    className="touch-hit shrink-0 whitespace-nowrap rounded-control px-1.5 py-0.5 text-label text-ink-3 transition-colors hover:bg-hover hover:text-ink"
+                  >
+                    {t("overview-morning.recap_dismiss")}
+                  </button>
+                )}
+              </div>
+              {r.why && <p className="mt-0.5 truncate text-meta text-ink-2">{r.why}</p>}
+              {note && <p className="mt-0.5 text-meta text-ink-3">{note}</p>}
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** Yesterday and earlier, never rows whose local day is today. */
 export function Yesterday({ rows, fromBrief, now = new Date(), onDismiss }: { rows: RecapRow[]; fromBrief: boolean; now?: Date; onDismiss?: (key: string) => void }) {
   return (
     <section>
       <Rule title={t("overview-morning.yesterday")} link={fromBrief ? { to: { name: "routines" }, label: t("overview-morning.from_brief") } : undefined} />
-      {rows.length === 0 ? <Quiet>{t("overview-morning.yesterday_empty")}</Quiet> : (
-        <ol>
-          {rows.map((r, i) => {
-            const last = i === rows.length - 1;
-            const to: Route = r.ok ? { name: "todos", id: r.key.slice("done:".length) } : r.key.startsWith("failed:routine:") ? { name: "routines" } : { name: "todos" };
-            const failed = isActiveRecapFailure(r);
-            // the list spans two days: each row says which, in the same time zone its clock is read in
-            const day = recapDay(r.at, now);
-            const dayWord = day === "today" ? t("overview-morning.recap_today") : day === "yesterday" ? t("overview-morning.recap_yesterday") : day === "earlier" && r.at ? formatDate(r.at, { month: "short", day: "numeric" }) : "";
-            const note = r.stopped
-              ? t("overview-morning.recap_routine_off")
-              : r.recovered
-                ? t("overview-morning.recap_routine_recovered")
-                : r.dismissed
-                  ? t("overview-morning.recap_dismissed")
-                  : "";
-            return (
-              <li
-                key={r.key}
-                className="flex gap-2"
-                data-recap-row={r.key}
-                data-recap-stopped={r.stopped || undefined}
-                data-recap-recovered={r.recovered || undefined}
-                data-recap-dismissed={r.dismissed || undefined}
-              >
-                <span className="w-12 shrink-0 pt-0.5 font-mono text-label text-ink-3 tabular-nums">
-                  {dayWord && <span data-recap-day={day} className="block font-sans text-submeta leading-tight">{dayWord}</span>}
-                  {clock(r.at)}
-                </span>
-                <span aria-hidden className="flex w-5 shrink-0 flex-col items-center">
-                  <Icon name={r.ok ? "check" : "x"} size={13} stroke={2.6} className={cx("mt-1", r.ok ? "text-green" : failed ? "text-red" : "text-ink-3")} />
-                  {!last && <span className="mt-1 w-px flex-1 bg-line" />}
-                </span>
-                <div className={cx("min-w-0 flex-1", !last && "pb-4")}>
-                  <div className="flex items-start gap-2">
-                    <Line to={to} className={cx("block min-w-0 flex-1 truncate text-card-title font-semibold", r.ok ? "text-ink" : failed ? "text-red" : "text-ink-2")}>{r.title}</Line>
-                    {failed && onDismiss && (
-                      <button
-                        type="button"
-                        onClick={() => onDismiss(r.key)}
-                        aria-label={t("overview-morning.recap_dismiss_aria", { title: r.title })}
-                        className="touch-hit shrink-0 whitespace-nowrap rounded-control px-1.5 py-0.5 text-label text-ink-3 transition-colors hover:bg-hover hover:text-ink"
-                      >
-                        {t("overview-morning.recap_dismiss")}
-                      </button>
-                    )}
-                  </div>
-                  {r.why && <p className="mt-0.5 truncate text-meta text-ink-2">{r.why}</p>}
-                  {note && <p className="mt-0.5 text-meta text-ink-3">{note}</p>}
-                </div>
-              </li>
-            );
-          })}
-        </ol>
-      )}
+      {rows.length === 0 ? <Quiet>{t("overview-morning.yesterday_empty")}</Quiet> : <RecapList rows={rows} now={now} onDismiss={onDismiss} showDay />}
     </section>
   );
 }
@@ -153,7 +158,7 @@ export function FollowUps({ rows, moreOverdue = [], showFollowAll = true }: { ro
 const KIND_ICON: Record<AgendaRow["kind"], IconName> = { meeting: "video", todo: "todo", routine: "clock" };
 
 /** Today by the clock: all-day to-dos first, then each thing at its time, a line where now is; what is past is grey. */
-export function Today({ rows, now }: { rows: AgendaRow[]; now: Date }) {
+export function Today({ rows, recap = [], fromBrief = false, now, onDismiss }: { rows: AgendaRow[]; recap?: RecapRow[]; fromBrief?: boolean; now: Date; onDismiss?: (key: string) => void }) {
   const nowAt = rows.findIndex((r) => r.at && r.at > now);
   const nowLine = (
     <div className="my-0.5 flex items-center gap-2" aria-label={t("overview-morning.now")}>
@@ -164,8 +169,8 @@ export function Today({ rows, now }: { rows: AgendaRow[]; now: Date }) {
   );
   return (
     <section>
-      <Rule title={t("overview-morning.today")} />
-      {rows.length === 0 ? <Quiet>{t("overview-morning.today_empty")}</Quiet> : (
+      <Rule title={t("overview-morning.today")} link={fromBrief ? { to: { name: "routines" }, label: t("overview-morning.from_brief") } : undefined} />
+      {rows.length === 0 && recap.length === 0 ? <Quiet>{t("overview-morning.today_empty")}</Quiet> : (
         <>
           {rows.map((r, i) => {
             const past = Boolean(r.at && r.at <= now);
@@ -185,6 +190,7 @@ export function Today({ rows, now }: { rows: AgendaRow[]; now: Date }) {
             );
           })}
           {nowAt < 0 && nowLine}
+          {recap.length > 0 && <div className="pt-4" data-overview-today-recap><RecapList rows={recap} now={now} onDismiss={onDismiss} showDay={false} /></div>}
         </>
       )}
     </section>

@@ -115,7 +115,7 @@ export function recapRows(
   dismissed?: ReadonlySet<string>,
 ): RecapRow[] {
   const byId = new Map(routines.map((r) => [r.id, r]));
-  const done: RecapRow[] = brief ? brief.done.map((x) => ({ key: `done:${x.id}`, ok: true, title: x.title, at: x.at })) : (today?.done ?? []).map((x) => ({ key: `done:${x.id}`, ok: true, title: x.title }));
+  const done: RecapRow[] = brief ? brief.done.map((x) => ({ key: `done:${x.id}`, ok: true, title: x.title, at: x.at })) : (today?.done ?? []).map((x) => ({ key: `done:${x.id}`, ok: true, title: x.title, at: x.at }));
   const seenFailed = new Set<string>();
   const failed: RecapRow[] = [];
   for (const x of brief?.failed ?? today?.failed ?? []) {
@@ -148,6 +148,28 @@ export function recapDay(at: string | undefined, now: Date): "today" | "yesterda
   const d = new Date(ms);
   const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / DAY_MS);
   return days <= 0 ? "today" : days === 1 ? "yesterday" : "earlier";
+}
+
+/** Split recap rows by local calendar day without changing their newest-first order inside either bucket. A missing
+ *  or invalid timestamp on an older Today card cannot prove that a row is historical, so it stays with today's card. */
+export function splitRecapRows(rows: readonly RecapRow[], now: Date) {
+  const today: RecapRow[] = [];
+  const earlier: RecapRow[] = [];
+  let doneBeforeYesterday = 0;
+  for (const row of rows) {
+    const day = recapDay(row.at, now);
+    (day === "yesterday" || day === "earlier" ? earlier : today).push(row);
+    if (row.ok && day === "earlier") doneBeforeYesterday++;
+  }
+  return {
+    today,
+    earlier,
+    doneToday: today.filter((row) => row.ok).length,
+    doneEarlier: earlier.filter((row) => row.ok).length,
+    doneBeforeYesterday,
+    failedToday: today.filter(isActiveRecapFailure).length,
+    failedEarlier: earlier.filter(isActiveRecapFailure).length,
+  };
 }
 
 export type Due = "overdue" | "today" | "soon" | "later";
