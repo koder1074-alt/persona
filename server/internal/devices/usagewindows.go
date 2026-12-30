@@ -434,10 +434,14 @@ func (u *usageWindowsHub) mergeLocked(sources []usageSource, now time.Time) []pr
 // dropped, and the remaining samples are marked stale according to their source. Accounts show where they were seen
 // and the gateway's name when available. The most used accounts come first, stale ones last.
 func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAccount {
+	supersededRollouts := supersededCodexRollouts(in, now)
 	var live, passed []proto.UsageAccount
 	fileAccounts := map[string]proto.UsageAccount{}
 	for _, a := range in {
 		if now.Sub(a.SampledAt) > usageHubMaxAge {
+			continue
+		}
+		if supersededRollouts[a.Origin] && a.ReadingSource == proto.UsageReadingRollout {
 			continue
 		}
 		if a.Pass { // an extension's row stands as it was sent
@@ -955,6 +959,75 @@ func mergeUsageAccounts(in []proto.UsageAccount, now time.Time) []proto.UsageAcc
 	}
 	sortUsageAccounts(out)
 	return append(out, passed...) // an extension's rows last, in the order it gave them
+}
+
+// supersededCodexRollouts identifies stale fallback readings that a machine has clearly replaced with one verified
+// live Codex account. Rollout samples have no account key, so this is deliberately per machine and all-or-nothing:
+// multiple account keys or any additional unidentified local source leaves every historical reading available.
+// Matching plan windows provide the final correspondence check; machines, gateways and unidentified team readings
+// never collapse into one another merely because their reset seconds agree.
+func supersededCodexRollouts(in []proto.UsageAccount, now time.Time) map[string]bool {
+	type machineState struct {
+		rollouts     []proto.UsageAccount
+		current      []proto.UsageAccount
+		unidentified int
+		keys         map[string]bool
+	}
+	byMachine := map[wireids.MachineID]*machineState{}
+	for _, a := range in {
+		if now.Sub(a.SampledAt) > usageHubMaxAge || a.Pass || !a.Local || len(a.Sources) > 0 || a.Provider != "codex" || a.Origin == "" {
+			continue
+		}
+		// Origins are authoritative machine-scoped keys even when the canonical wire machine-ID helper rejects
+		// punctuation for MachineIDs. Only the first segment is needed to compare samples from the same hub source.
+		machineID, _, ok := strings.Cut(a.Origin, "/")
+		if !ok || machineID == "" {
+			continue
+		}
+		machine := wireids.MachineID(machineID)
+		state := byMachine[machine]
+		if state == nil {
+			state = &machineState{keys: map[string]bool{}}
+			byMachine[machine] = state
+		}
+		if a.CodexAccountKey == "" {
+			// Count every retained unidentified local source before classifying freshness or ReadingSource. Another
+			// fresh rollout, stale keyless runtime sample or registered file can own a different account/home.
+			state.unidentified++
+		}
+		switch {
+		case a.ReadingSource == proto.UsageReadingRollout && a.CodexAccountKey == "" && now.Sub(a.SampledAt) > usageHubStaleAfter:
+			state.rollouts = append(state.rollouts, a)
+		case a.ReadingSource == "" && now.Sub(a.SampledAt) <= usageHubStaleAfter:
+			state.current = append(state.current, a)
+		}
+		if a.Provider == "codex" && a.CodexAccountKey != "" {
+			state.keys[a.CodexAccountKey] = true
+		}
+	}
+
+	superseded := map[string]bool{}
+	for _, state := range byMachine {
+		if len(state.rollouts) != 1 || state.unidentified != 1 || len(state.keys) != 1 {
+			continue
+		}
+		old := state.rollouts[0]
+		oldWindows := indexPassWindows(old, now)
+		if len(oldWindows.plan) == 0 || len(oldWindows.multiPlan) > 0 {
+			continue
+		}
+		var newest proto.UsageAccount
+		for _, a := range state.current {
+			if a.SampledAt.After(newest.SampledAt) {
+				newest = a
+			}
+		}
+		if !newest.SampledAt.After(old.SampledAt) || !passWindowsMatch(oldWindows, indexPassWindows(newest, now)) {
+			continue
+		}
+		superseded[old.Origin] = true
+	}
+	return superseded
 }
 
 // normalizeGatewayUsageTitle changes display metadata after account identity has been determined.

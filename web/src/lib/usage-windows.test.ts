@@ -185,6 +185,18 @@ describe("which accounts show", () => {
     expect(selectSidebarUsageItems([calm, calmer], ["calm"], true).items.map((item) => item.account.id)).toEqual(["calm"]);
     expect(sidebarUsageNeedsAttention([calm, calmer], ["calm"], NOW)).toBe(true);
   });
+  it("does not promote a historical Codex reading when healthy current accounts are filtered out", () => {
+    const healthy = account("healthy", 30);
+    const historical = {
+      ...account("old", 70),
+      reading_source: "rollout" as const,
+      stale: true,
+      sampled_at: at(-2 * H),
+    };
+    expect(selectSidebarUsageItems([healthy, historical], [], true).items).toEqual([]);
+    expect(sidebarUsageNeedsAttention([healthy, historical], [], NOW)).toBe(false);
+    expect(sidebarUsageNeedsAttention([healthy, historical], ["removed-pin"], NOW)).toBe(false);
+  });
   it("keeps tied sidebar percentages in provider and ID order across polls", () => {
     const first = [
       account("third", 38.1),

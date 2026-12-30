@@ -265,6 +265,11 @@ export function isHistoricalCodexReading(a: UsageAccount): boolean {
   return a.reading_source === "rollout" && a.stale === true && canonicalUsageProvider(a.provider) === "codex";
 }
 
+/** A current quota or balance row, as opposed to a stale local rollout retained only as source history. */
+export function hasCurrentUsageReading(a: UsageAccount): boolean {
+  return !isHistoricalCodexReading(a) && Boolean(a.windows.length || isBalanceAccount(a));
+}
+
 /** The hub's public Codex row ID survives quota resets. Saved session readings can describe an unidentified source. */
 export function canAliasUsageAccount(a: UsageAccount): boolean {
   return Boolean(a.id) && canonicalUsageProvider(a.provider) === "codex" && a.reading_source !== "rollout";
@@ -610,7 +615,7 @@ export function sidebarUsageNeedsAttention(
   })) return true;
   // Notice/headline extensions and a historical-only Codex reading have no ranked item, but UsageBars draws them directly.
   return live.some((a) => Boolean(a.notice?.trim() || a.headline?.trim() || a.problem)) ||
-    (!live.some((a) => !isHistoricalCodexReading(a) && Boolean(a.windows.length || isBalanceAccount(a))) &&
+    (!live.some(hasCurrentUsageReading) &&
       live.some(isHistoricalCodexReading));
 }
 

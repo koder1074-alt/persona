@@ -6,7 +6,7 @@ import { t as tr } from "../i18n";
 import { countUse } from "../lib/ui-placement-activation";
 import { markId } from "../lib/agent-kind";
 import { useSidebarUsageMode, useUsageAlertAt } from "../lib/sidebar-usage";
-import { canonicalUsageProvider, displayUsageAccounts, isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, usedPercent, usePinnedUsageAccounts, useUsagePercentScale, useUsageWindows, type UnconnectedProvider, type UsageAccount, type UsageWindow } from "../lib/usage-windows";
+import { canonicalUsageProvider, displayUsageAccounts, hasCurrentUsageReading, isBalanceAccount, isHistoricalCodexReading, liveAccounts, protectReserve, remainingPercent, remainingTone, selectSidebarUsageItems, sidebarUsageNeedsAttention, sidebarWindowTitle, sourceNames, tightestRemaining, usedPercent, usePinnedUsageAccounts, useUsagePercentScale, useUsageWindows, type UnconnectedProvider, type UsageAccount, type UsageWindow } from "../lib/usage-windows";
 import { AgentMark } from "../ui/AgentMark";
 import { cx } from "../ui/atoms";
 import { Icon } from "../ui/icons";
@@ -72,8 +72,12 @@ export function UsageBars({ accounts, unconnected = EMPTY_UNCONNECTED, now: fixe
   const { items } = selectSidebarUsageItems(live, pinnedIds, attentionOnly);
   const notices = live.filter((a) => !isBalanceAccount(a) && a.windows.length === 0 && Boolean(a.notice?.trim() || a.headline?.trim())).slice(0, 2);
 
-  const showHistorical = !items.length && live.some(isHistoricalCodexReading);
-  const showUnconnected = !items.length && !notices.length && !showHistorical && unconnected.length > 0;
+  // Automatic attention filtering can remove every healthy current item. In that case neither a historical reading
+  // nor the unconnected-provider fallback may fill the empty strip: both are premises of a source-only card, not a
+  // substitute for a current account that simply does not need attention (see sidebarUsageNeedsAttention).
+  const hasCurrentUsage = live.some(hasCurrentUsageReading);
+  const showHistorical = !hasCurrentUsage && live.some(isHistoricalCodexReading);
+  const showUnconnected = !hasCurrentUsage && !items.length && !notices.length && !showHistorical && unconnected.length > 0;
   if (!items.length && !notices.length && !showUnconnected && !showHistorical) return null;
 
   // The unconnected strip names what it is and where the click goes (UX review D13): the provider list lives in the

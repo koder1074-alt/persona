@@ -806,6 +806,187 @@ func TestUsagePollPreservesStaleCodexRollout(t *testing.T) {
 	}
 }
 
+func TestUsagePollDropsCodexRolloutSupersededOnSameMachine(t *testing.T) {
+	now := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
+	oldAt := now.Add(-31 * time.Minute)
+	week := now.Add(72 * time.Hour)
+	oldWindow := uw("7d", 10080, 47, week)
+	newWindow := uw("7d", 10080, 12, week.Add(time.Second))
+
+	t.Run("same verified account and window", func(t *testing.T) {
+		source := usageSource{id: "machine-a", name: "Machine A", online: true, ask: func(context.Context) (proto.UsageSnapshot, error) {
+			return proto.UsageSnapshot{Enabled: true, Accounts: []proto.UsageNodeAccount{
+				{SourceKey: "old-home", UsageAccount: proto.UsageAccount{Provider: "codex", Name: "Codex Pro",
+					ReadingSource: proto.UsageReadingRollout, SampledAt: oldAt, Windows: []proto.UsageWindow{oldWindow}}},
+				{AccountKey: "account-a", SourceKey: "runtime:codex:account-a", UsageAccount: proto.UsageAccount{Provider: "codex",
+					Name: "Codex Pro", SampledAt: now, Windows: []proto.UsageWindow{newWindow}}},
+			}}, nil
+		}}
+		var hub usageWindowsHub
+		got := hub.poll(t.Context(), []usageSource{source}, now)
+		if len(got) != 1 || got[0].ReadingSource != "" || got[0].CodexAccountKey != "account-a" ||
+			len(got[0].Windows) != 1 || got[0].Windows[0].UsedPercent != 12 {
+			t.Fatalf("expected only the replacement live account, got %+v", got)
+		}
+	})
+
+	t.Run("different machine stays as historical source", func(t *testing.T) {
+		old := proto.UsageAccount{Provider: "codex", ReadingSource: proto.UsageReadingRollout, SampledAt: oldAt, Windows: []proto.UsageWindow{oldWindow}}
+		live := proto.UsageAccount{Provider: "codex", SampledAt: now, Windows: []proto.UsageWindow{newWindow}}
+		got := mergeUsageAccounts([]proto.UsageAccount{
+			{Provider: old.Provider, ReadingSource: old.ReadingSource, SampledAt: old.SampledAt, Windows: old.Windows, Origin: "machine-b/source/old-home", Local: true},
+			{Provider: live.Provider, SampledAt: live.SampledAt, Windows: live.Windows, CodexAccountKey: "account-a", Origin: "machine-a/source/runtime:codex:account-a", Local: true},
+		}, now)
+		if len(got) != 2 {
+			t.Fatalf("expected the other machine's rollout to remain independent, got %+v", got)
+		}
+	})
+
+	t.Run("multiple current accounts leave rollout ambiguous", func(t *testing.T) {
+		old := proto.UsageAccount{Provider: "codex", ReadingSource: proto.UsageReadingRollout, SampledAt: oldAt, Windows: []proto.UsageWindow{oldWindow}}
+		live := proto.UsageAccount{Provider: "codex", SampledAt: now, Windows: []proto.UsageWindow{newWindow}}
+		got := mergeUsageAccounts([]proto.UsageAccount{
+			{Provider: old.Provider, ReadingSource: old.ReadingSource, SampledAt: old.SampledAt, Windows: old.Windows, Origin: "machine-a/source/old-home", Local: true},
+			{Provider: live.Provider, SampledAt: live.SampledAt, Windows: live.Windows, CodexAccountKey: "account-a", Origin: "machine-a/source/runtime:codex:account-a", Local: true},
+			{Provider: live.Provider, SampledAt: live.SampledAt, Windows: live.Windows, CodexAccountKey: "account-b", Origin: "machine-a/source/runtime:codex:account-b", Local: true},
+		}, now)
+		if len(got) != 3 || !slices.ContainsFunc(got, func(a proto.UsageAccount) bool { return a.ReadingSource == proto.UsageReadingRollout }) {
+			t.Fatalf("expected all three readings to remain when account ownership is ambiguous, got %+v", got)
+		}
+	})
+
+	t.Run("distinct retained account keys stay ambiguous as they age", func(t *testing.T) {
+		old := proto.UsageAccount{Provider: "codex", ReadingSource: proto.UsageReadingRollout, SampledAt: oldAt, Windows: []proto.UsageWindow{oldWindow}}
+		live := proto.UsageAccount{Provider: "codex", SampledAt: now, Windows: []proto.UsageWindow{newWindow}}
+		staleOther := live
+		staleOther.SampledAt = oldAt
+		got := mergeUsageAccounts([]proto.UsageAccount{
+			{Provider: old.Provider, ReadingSource: old.ReadingSource, SampledAt: old.SampledAt, Windows: old.Windows, Origin: "machine-a/source/old-home", Local: true},
+			{Provider: live.Provider, SampledAt: live.SampledAt, Windows: live.Windows, CodexAccountKey: "account-a", Origin: "machine-a/source/runtime:codex:account-a", Local: true},
+			{Provider: staleOther.Provider, SampledAt: staleOther.SampledAt, Windows: staleOther.Windows, CodexAccountKey: "account-b", Origin: "machine-a/source/runtime:codex:account-b", Local: true},
+		}, now)
+		if !slices.ContainsFunc(got, func(a proto.UsageAccount) bool { return a.ReadingSource == proto.UsageReadingRollout }) {
+			t.Fatalf("expected a second retained account key to prevent rollout attribution, got %+v", got)
+		}
+	})
+
+	t.Run("multiple old homes leave every rollout available", func(t *testing.T) {
+		old := proto.UsageAccount{Provider: "codex", ReadingSource: proto.UsageReadingRollout, SampledAt: oldAt, Windows: []proto.UsageWindow{oldWindow}}
+		live := proto.UsageAccount{Provider: "codex", SampledAt: now, Windows: []proto.UsageWindow{newWindow}}
+		got := mergeUsageAccounts([]proto.UsageAccount{
+			{Provider: old.Provider, ReadingSource: old.ReadingSource, SampledAt: old.SampledAt, Windows: old.Windows, Origin: "machine-a/source/old-home-a", Local: true},
+			{Provider: old.Provider, ReadingSource: old.ReadingSource, SampledAt: old.SampledAt, Windows: old.Windows, Origin: "machine-a/source/old-home-b", Local: true},
+			{Provider: live.Provider, SampledAt: live.SampledAt, Windows: live.Windows, CodexAccountKey: "account-a", Origin: "machine-a/source/runtime:codex:account-a", Local: true},
+		}, now)
+		if len(got) != 3 {
+			t.Fatalf("expected both unidentified old homes to remain, got %+v", got)
+		}
+	})
+
+	t.Run("conflicting reset does not establish same window", func(t *testing.T) {
+		conflicting := newWindow
+		conflicting.ResetsAt = func() *time.Time { t := week.Add(48 * time.Hour); return &t }()
+		old := proto.UsageAccount{Provider: "codex", ReadingSource: proto.UsageReadingRollout, SampledAt: oldAt, Windows: []proto.UsageWindow{oldWindow}}
+		live := proto.UsageAccount{Provider: "codex", SampledAt: now, Windows: []proto.UsageWindow{conflicting}}
+		got := mergeUsageAccounts([]proto.UsageAccount{
+			{Provider: old.Provider, ReadingSource: old.ReadingSource, SampledAt: old.SampledAt, Windows: old.Windows, Origin: "machine-a/source/old-home", Local: true},
+			{Provider: live.Provider, SampledAt: live.SampledAt, Windows: live.Windows, CodexAccountKey: "account-a", Origin: "machine-a/source/runtime:codex:account-a", Local: true},
+		}, now)
+		if len(got) != 2 || !slices.ContainsFunc(got, func(a proto.UsageAccount) bool { return a.ReadingSource == proto.UsageReadingRollout }) {
+			t.Fatalf("expected a different quota window not to suppress history, got %+v", got)
+		}
+	})
+
+	t.Run("fresh rollout remains a current fallback", func(t *testing.T) {
+		old := proto.UsageAccount{Provider: "codex", ReadingSource: proto.UsageReadingRollout, SampledAt: now.Add(-time.Minute), Windows: []proto.UsageWindow{oldWindow}}
+		live := proto.UsageAccount{Provider: "codex", SampledAt: now, Windows: []proto.UsageWindow{newWindow}}
+		got := mergeUsageAccounts([]proto.UsageAccount{
+			{Provider: old.Provider, ReadingSource: old.ReadingSource, SampledAt: old.SampledAt, Windows: old.Windows, Origin: "machine-a/source/old-home", Local: true},
+			{Provider: live.Provider, SampledAt: live.SampledAt, Windows: live.Windows, CodexAccountKey: "account-a", Origin: "machine-a/source/runtime:codex:account-a", Local: true},
+		}, now)
+		if len(got) != 2 {
+			t.Fatalf("expected a fresh rollout to follow the existing independent-source contract, got %+v", got)
+		}
+	})
+}
+
+func TestUsagePollRolloutSuppressionRequiresOnlyUnidentifiedLocalSource(t *testing.T) {
+	now := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)
+	oldAt := now.Add(-31 * time.Minute)
+	week := now.Add(72 * time.Hour)
+	newWindow := uw("7d", 10080, 12, week.Add(time.Second))
+	const machineID = "machine:with#punctuation"
+	oldOrigin := machineID + "/source/old-home"
+
+	nodeSample := func(source string, at time.Time, reading proto.UsageReadingSource, used float64) proto.UsageNodeAccount {
+		return proto.UsageNodeAccount{SourceKey: source, UsageAccount: proto.UsageAccount{
+			Provider: "codex", Name: "Codex Pro", ReadingSource: reading, SampledAt: at,
+			Windows: []proto.UsageWindow{uw("7d", 10080, used, week)},
+		}}
+	}
+	tests := []struct {
+		name     string
+		targetAt time.Time
+		extra    []proto.UsageNodeAccount
+		gateways []proto.UsageAccount
+		wantOld  bool
+	}{
+		{name: "special machine id still permits replacement", wantOld: false},
+		{name: "extra stale keyless reading keeps old", wantOld: true,
+			extra: []proto.UsageNodeAccount{nodeSample("stale-keyless", oldAt, "", 20)}},
+		{name: "extra fresh rollout keeps old", wantOld: true,
+			extra: []proto.UsageNodeAccount{nodeSample("fresh-rollout", now.Add(-time.Minute), proto.UsageReadingRollout, 20)}},
+		{name: "extra fresh keyless reading keeps old", wantOld: true,
+			extra: []proto.UsageNodeAccount{nodeSample("fresh-keyless", now.Add(-time.Minute), "", 20)}},
+		{name: "extra registered file keeps old", wantOld: true,
+			extra: []proto.UsageNodeAccount{nodeSample(proto.LocalFileUsageSourcePrefix+strings.Repeat("c", 64), oldAt, proto.UsageReadingLocalFile, 20)}},
+		{name: "extension pass row is not local ambiguity", wantOld: false,
+			gateways: []proto.UsageAccount{{Provider: "codex", Name: "Extension", Pass: true, Origin: "extension-codex", SampledAt: now}}},
+		{name: "gateway row is not local ambiguity", wantOld: false,
+			gateways: []proto.UsageAccount{{Provider: "codex", Name: "Relay", Ref: "gw:seat", Sources: []string{"Relay"}, SampledAt: now,
+				Windows: []proto.UsageWindow{uw("7d", 10080, 20, week.Add(96*time.Hour))}}}},
+		{name: "target exactly at stale threshold is not suppressed", targetAt: now.Add(-usageHubStaleAfter), wantOld: true},
+		{name: "extra at stale threshold still counts", wantOld: true,
+			extra: []proto.UsageNodeAccount{nodeSample("threshold-keyless", now.Add(-usageHubStaleAfter), "", 20)}},
+		{name: "extra at max age still counts", wantOld: true,
+			extra: []proto.UsageNodeAccount{nodeSample("retained-keyless", now.Add(-usageHubMaxAge), "", 20)}},
+		{name: "extra older than max age is ignored", wantOld: false,
+			extra: []proto.UsageNodeAccount{nodeSample("expired-keyless", now.Add(-usageHubMaxAge-time.Second), "", 20)}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			targetAt := tc.targetAt
+			if targetAt.IsZero() {
+				targetAt = oldAt
+			}
+			accounts := []proto.UsageNodeAccount{
+				nodeSample("old-home", targetAt, proto.UsageReadingRollout, 47),
+				{AccountKey: "account-a", SourceKey: "runtime:codex:account-a", UsageAccount: proto.UsageAccount{
+					Provider: "codex", Name: "Codex Pro", SampledAt: now, Windows: []proto.UsageWindow{newWindow}}},
+			}
+			accounts = append(accounts, tc.extra...)
+			source := usageSource{id: machineID, name: "Synthetic machine", online: true, ask: func(context.Context) (proto.UsageSnapshot, error) {
+				return proto.UsageSnapshot{Enabled: true, Accounts: accounts}, nil
+			}}
+			var hub usageWindowsHub
+			if tc.gateways != nil {
+				gateways := slices.Clone(tc.gateways)
+				hub.gateways = func(time.Time) []proto.UsageAccount { return gateways }
+			}
+			got := hub.poll(t.Context(), []usageSource{source}, now)
+			oldKept := slices.ContainsFunc(got, func(a proto.UsageAccount) bool { return a.Origin == oldOrigin })
+			if oldKept != tc.wantOld {
+				t.Fatalf("old origin %q retained = %t, want %t; rows: %+v", oldOrigin, oldKept, tc.wantOld, got)
+			}
+			if tc.wantOld && !slices.ContainsFunc(got, func(a proto.UsageAccount) bool {
+				return a.Origin == oldOrigin && a.ReadingSource == proto.UsageReadingRollout && len(a.Windows) == 1 && a.Windows[0].UsedPercent == 47
+			}) {
+				t.Fatalf("old rollout row or its original windows were not preserved: %+v", got)
+			}
+		})
+	}
+}
+
 func TestUsagePollDistinguishesUnidentifiedCodexHomesOnOneMachine(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	sample := func(key string, used float64) proto.UsageNodeAccount {

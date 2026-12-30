@@ -13,7 +13,7 @@ import { openFirstScreenGateForRoute } from "../lib/first-screen-gate";
 import { closePanel } from "../lib/panel";
 import { remainingText, timelinePosition } from "../lib/usage-popover";
 import { createUsageAliasStore, resetUsageTimelineOpen, resetUsageViewMode, USAGE_TIMELINE_OPEN_KEY, USAGE_UNCONNECTED_OPEN_KEY, USAGE_VIEW_MODE_KEY } from "../lib/usage-popover-model";
-import { displayUsageAccounts, PINNED_USAGE_ACCOUNTS_KEY, remainingTone, resetPinnedUsageAccounts, resetUsagePercentScale, setUsagePercentScale, USAGE_PERCENT_SCALE_KEY, usageWindowPinId, type UsageAccount, type UnconnectedProvider } from "../lib/usage-windows";
+import { displayUsageAccounts, PINNED_USAGE_ACCOUNTS_KEY, remainingTone, resetPinnedUsageAccounts, resetUsagePercentScale, setPinnedUsageAccounts, setUsagePercentScale, USAGE_PERCENT_SCALE_KEY, usageWindowPinId, type UsageAccount, type UnconnectedProvider } from "../lib/usage-windows";
 import { SidePanel } from "./shell/overlays/SidePanel";
 import { UsageBars } from "./UsageBars";
 import { compactResetText, computeUsagePopoverLayout, packedColumnHeight, POPOVER_HYSTERESIS_PX, providerHue, UsagePanel, UsagePopover, visibleTimelineTickHours } from "./UsagePopover";
@@ -2191,6 +2191,23 @@ describe("Codex historical rollout readings", () => {
     }
   });
 
+  it.each(["summary", "compact", "icon"] as const)("does not use the historical fallback for healthy current accounts in the %s attention-only strip", (variant) => {
+    const unconnected: UnconnectedProvider[] = [{ id: "claude", title: "Claude Code", agent: "claude" }];
+    try {
+      for (const pinned of [[], ["removed-pin"]]) {
+        setPinnedUsageAccounts(pinned);
+        const html = renderToStaticMarkup(<UsageBars accounts={[live, old]} unconnected={unconnected} attentionOnly variant={variant} now={NOW} />);
+        expect(html).toBe("");
+      }
+      setPinnedUsageAccounts([live.id]);
+      const pinnedHtml = renderToStaticMarkup(<UsageBars accounts={[live, old]} attentionOnly variant={variant} now={NOW} />);
+      expect(pinnedHtml).toContain('role="progressbar"');
+      expect(pinnedHtml).not.toContain(t("usage.codex_local_reading"));
+    } finally {
+      resetPinnedUsageAccounts();
+    }
+  });
+
   it("keeps both accounts at a shared reset, including old-hub and keyless team readings", () => {
     const team = account("team", 55, 11, { name: "Team", local: true, machines: ["Machine C"] });
     for (const other of [team, { ...team, stale: true }, { ...team, reading_source: "rollout" as const }]) {
@@ -3316,6 +3333,13 @@ describe("Antigravity account freshness", () => {
     expect(notice.classList.contains("basis-full")).toBe(true);
     expect(notice.lastElementChild?.classList.contains("truncate")).toBe(false);
     expect(host.textContent).toContain("73%");
+  });
+
+  it("keeps the stale Antigravity notice in attention-only mode beside a healthy account", () => {
+    const html = renderToStaticMarkup(<UsageBars accounts={[pro, old]} attentionOnly now={NOW} />);
+    expect(html).toContain('data-usage-notice-strip="Ultra"');
+    expect(html).toContain(t("usage.stale_quota"));
+    expect(html).not.toContain("73%");
   });
 
   it("checks the deadline at completion when a reading expires during refresh", async () => {
