@@ -235,6 +235,11 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 	deniedText := "The user declined " + name + "."
 	unansweredText := prompts.RenderOutboundUnanswered(prompts.OutboundUnanswered{Outcome: proto.OutcomeUnanswered, Nothing: name + " did not run"})
 	durable := buildConnectorDurable(by, name, prep, origin, class, confirmEach, privacyReview, canFollow, summary, moveSummary, ix, deniedText, unansweredText)
+	// Apply accepts an autonomous answer only outside privacy/confirm-each
+	// sessions and after the outward-preview floor. Use the same decision before
+	// autonomous pre-evaluation so these proposals become owner phone cards
+	// instead of being selected for cardless execution and then rejected.
+	ownerOnly := privacyReview || files || confirmEach || inSpace(ix.Cwd) || !proto.AutonomousApprovalEligible(ix)
 	var (
 		applyMu     sync.Mutex
 		applyResult *proto.ToolResult
@@ -244,6 +249,7 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 		Denied:     deniedText,
 		Unanswered: unansweredText,
 		Durable:    durable,
+		OwnerOnly:  ownerOnly,
 		Discard: func(_ context.Context, _ string) {
 			prep.Discard()
 			sandboxmedia.Cleanup(args)
@@ -257,7 +263,7 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 			// after a definite result; a failed or unknown send keeps the copy
 			// so the extension's idempotent retry can read it, and the TTL/startup
 			// sweep reclaims it later.
-			if !r.UserAllowed() && !proto.MaintenanceAllowed(ix, r, time.Now()) && !(!privacyReview && !confirmEach && !inSpace(ix.Cwd) && proto.AutonomousAllowed(ix, r, time.Now())) {
+			if !r.UserAllowed() && !proto.MaintenanceAllowed(ix, r, time.Now()) && !(!ownerOnly && proto.AutonomousAllowed(ix, r, time.Now())) {
 				return "", fmt.Errorf("%w: owner confirmation is required", approval.ErrNotApplied)
 			}
 			if (privacyReview || files) && r.Remembered {
