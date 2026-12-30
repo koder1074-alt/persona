@@ -79,23 +79,25 @@ func TestValidateRuleFieldsPresetAndExpiry(t *testing.T) {
 	allowedSup := []string{"main", "leader"}
 	allowedRoles := []string{"worker", "leader"}
 	if err := startdefaults.ValidateRuleFields("rules[0]", true, []string{"leader"}, allowedSup, "worker", allowedRoles,
-		[]string{"lead-arch"}, []string{"core-arch", "社群运营"}, "max", "boost", startdefaults.GoalFromDoneWhen, 2); err != nil {
+		[]string{"lead-arch"}, []string{"core-arch", "社群运营"}, nil, "max", "boost", startdefaults.GoalFromDoneWhen, 2); err != nil {
 		t.Fatalf("valid rule rejected: %v", err)
 	}
 	for _, tc := range []struct {
 		name string
 		err  error
 	}{
-		{"empty then", startdefaults.ValidateRuleFields("r", false, nil, allowedSup, "", allowedRoles, nil, nil, "", "", "", 0)},
-		{"unknown supervisor", startdefaults.ValidateRuleFields("r", true, []string{"owner"}, allowedSup, "", allowedRoles, nil, nil, "max", "", "", 0)},
-		{"too many supervisors", startdefaults.ValidateRuleFields("r", true, []string{"main", "leader", "extra"}, allowedSup, "", allowedRoles, nil, nil, "max", "", "", 0)},
-		{"unknown role", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "boss", allowedRoles, nil, nil, "max", "", "", 0)},
-		{"bad direction", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, []string{"bad/dir"}, nil, "max", "", "", 0)},
-		{"dup project", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, nil, []string{"p1", "p1"}, "max", "", "", 0)},
-		{"bad effort", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, nil, nil, "banana", "", "", 0)},
-		{"bad agy_mode", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, nil, nil, "", "swarm", "", 0)},
-		{"bad goal", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, nil, nil, "", "", "on", 0)},
-		{"too many presets", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, nil, nil, "", "", "", startdefaults.MaxPresets+1)},
+		{"empty then", startdefaults.ValidateRuleFields("r", false, nil, allowedSup, "", allowedRoles, nil, nil, nil, "", "", "", 0)},
+		{"unknown supervisor", startdefaults.ValidateRuleFields("r", true, []string{"owner"}, allowedSup, "", allowedRoles, nil, nil, nil, "max", "", "", 0)},
+		{"too many supervisors", startdefaults.ValidateRuleFields("r", true, []string{"main", "leader", "extra"}, allowedSup, "", allowedRoles, nil, nil, nil, "max", "", "", 0)},
+		{"unknown role", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "boss", allowedRoles, nil, nil, nil, "max", "", "", 0)},
+		{"bad direction", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, []string{"bad/dir"}, nil, nil, "max", "", "", 0)},
+		{"dup project", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, nil, []string{"p1", "p1"}, nil, "max", "", "", 0)},
+		{"bad task type", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, nil, nil, []string{"development", "deploy"}, "max", "", "", 0)},
+		{"duplicate task type", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, nil, nil, []string{"review", "review"}, "max", "", "", 0)},
+		{"bad effort", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, nil, nil, nil, "banana", "", "", 0)},
+		{"bad agy_mode", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, nil, nil, nil, "", "swarm", "", 0)},
+		{"bad goal", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, nil, nil, nil, "", "", "on", 0)},
+		{"too many presets", startdefaults.ValidateRuleFields("r", true, nil, allowedSup, "", allowedRoles, nil, nil, nil, "", "", "", startdefaults.MaxPresets+1)},
 		{"empty preset name", startdefaults.ValidatePreset("r", 0, "   ", 1, 0)},
 		{"nul preset name", startdefaults.ValidatePreset("r", 0, "a\x00b", 1, 0)},
 		{"overlong preset name", startdefaults.ValidatePreset("r", 0, strings.Repeat("x", 65), 1, 0)},
@@ -157,9 +159,42 @@ func TestMatchesDirectionProjectAndCombined(t *testing.T) {
 		{"readonly mismatch fails combined", []string{"leader"}, "worker", &yes, []string{"lead-a"}, []string{"core-arch"}, "leader", "worker", "lead-a", "core-arch", false, false},
 	}
 	for _, c := range cases {
-		got := startdefaults.Matches(c.sup, c.role, c.ro, c.dirs, c.projs, c.fSup, c.fRole, c.fRO, c.fDir, c.fProj)
+		got := startdefaults.Matches(c.sup, c.role, c.ro, c.dirs, c.projs, nil, c.fSup, c.fRole, c.fRO, c.fDir, c.fProj, "")
 		if got != c.want {
 			t.Errorf("%s: Matches = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestMatchesTaskTypesAndPreviewFacts(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		rule     []string
+		projects []string
+		taskType string
+		project  string
+		want     bool
+	}{
+		{"empty matcher", nil, nil, "", "", true},
+		{"empty matcher accepts any", nil, nil, "research", "", true},
+		{"one of several", []string{"review", "diagnose"}, nil, "diagnose", "", true},
+		{"mismatch", []string{"review", "diagnose"}, nil, "development", "", false},
+		{"omitted fact does not match restricted rule", []string{"unknown"}, nil, "", "", false},
+		{"explicit unknown matches", []string{"unknown"}, nil, "unknown", "", true},
+		{"combined with project", []string{"review"}, []string{"docs"}, "review", "core", false},
+	} {
+		if got := startdefaults.Matches(nil, "", nil, nil, tc.projects, tc.rule, "", "", false, "", tc.project, tc.taskType); got != tc.want {
+			t.Errorf("%s: Matches = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if got, err := startdefaults.ValidatePreviewTaskFacts(" review ", "", ""); err != nil || got != "review" {
+		t.Fatalf("normalized task type = %q, %v", got, err)
+	}
+	for _, tc := range []struct{ taskType, direction, project string }{
+		{"deploy", "", ""}, {"review", "bad/dir", ""}, {"review", "", "bad/project"},
+	} {
+		if _, err := startdefaults.ValidatePreviewTaskFacts(tc.taskType, tc.direction, tc.project); err == nil {
+			t.Errorf("invalid preview facts accepted: %+v", tc)
 		}
 	}
 }

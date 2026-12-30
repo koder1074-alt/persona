@@ -245,14 +245,12 @@ func TestStartDefaultsPreviewIsReadOnly(t *testing.T) {
 	s, f := defaultsHub(t)
 	ctx := context.Background()
 	// A stored policy exists, so a draft preview must not replace it and a draft-less preview must use it.
-	storeStartDefaults(t, s, `{"by":"owner","rules":[{"applies_when":{"role":"leader"},"then":{"effort":"low"}}]}`)
+	storeStartDefaults(t, s, `{"by":"owner","rules":[{"applies_when":{"role":"leader","task_types":["review"]},"then":{"effort":"low"}}]}`)
 	before, err := json.Marshal(s.settings(ctx).StartDefaults)
 	if err != nil {
 		t.Fatal(err)
 	}
-	draft := `{"start_defaults":{"rules":[{"applies_when":{"role":"worker"},"then":{
-		"candidates":[{"name":"gone","priority":9},{"name":"deep","priority":2,"weight":2},{"name":"quick","priority":2,"weight":1}],
-		"effort":"max","ultracode":true,"goal":"done_when","plan_first":true}}]}}`
+	draft := `{"start_defaults":{"rules":[{"applies_when":{"role":"worker","task_types":["development"]},"then":{"candidates":[{"name":"gone","priority":9},{"name":"deep","priority":2,"weight":2},{"name":"quick","priority":2,"weight":1}],"effort":"max","ultracode":true,"goal":"done_when","plan_first":true}}]}}`
 	post := func(body string) (int, map[string]any) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/start-defaults/preview", strings.NewReader(body))
@@ -263,7 +261,7 @@ func TestStartDefaultsPreviewIsReadOnly(t *testing.T) {
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
 		return rec.Code, out
 	}
-	code, out := post(`{"task":{"machine":"box","role":"worker","supervisor":"leader","done_when":2},` + draft[1:])
+	code, out := post(`{"task":{"machine":"box","role":"worker","supervisor":"leader","done_when":2,"task_type":"development"},` + draft[1:])
 	if code != http.StatusOK {
 		t.Fatalf("preview: %d %v", code, out)
 	}
@@ -301,18 +299,18 @@ func TestStartDefaultsPreviewIsReadOnly(t *testing.T) {
 		t.Fatal("the preview claimed a start")
 	}
 	// A draft-less preview reads the stored policy (role leader), and an unmatched one says so without side effects.
-	code, out = post(`{"task":{"machine":"box","role":"leader"}}`)
+	code, out = post(`{"task":{"machine":"box","role":"leader","task_type":"review"}}`)
 	if code != http.StatusOK || out["matched"] != true || out["effort"] != "low" {
 		t.Fatalf("the stored policy was not previewed: %d %v", code, out)
 	}
-	code, out = post(`{"task":{"machine":"box","role":"worker"}}`)
+	code, out = post(`{"task":{"machine":"box","role":"leader","task_type":"development"}}`)
 	if code != http.StatusOK || out["matched"] != false {
 		t.Fatalf("an unmatched task should report matched=false: %d %v", code, out)
 	}
 	if len(startsOf(f)) != 0 {
 		t.Fatal("a preview started an Agent")
 	}
-	// Validation: machine required, unknown machine 404, unknown field 400, bad draft 400.
+	// Validation: machine required, unknown machine 404, unknown field 400, bad task fact and bad draft 400.
 	if code, _ := post(`{"task":{"role":"worker"}}`); code != http.StatusBadRequest {
 		t.Fatalf("a preview without a machine: %d", code)
 	}
@@ -322,8 +320,10 @@ func TestStartDefaultsPreviewIsReadOnly(t *testing.T) {
 	if code, _ := post(`{"task":{"machine":"box"},"wat":1}`); code != http.StatusBadRequest {
 		t.Fatalf("an unknown preview field was accepted")
 	}
-	if code, _ := post(`{"task":{"machine":"box"},"start_defaults":{"rules":[{"when":{},"then":{"effort":"banana"}}]}}`); code != http.StatusBadRequest {
-		t.Fatalf("a bad draft was accepted")
+	for _, body := range []string{`{"task":{"machine":"box","task_type":"deploy"}}`, `{"task":{"machine":"box"},"start_defaults":{"rules":[{"when":{},"then":{"effort":"banana"}}]}}`} {
+		if code, _ := post(body); code != http.StatusBadRequest {
+			t.Fatalf("bad task fact or draft accepted: %d %s", code, body)
+		}
 	}
 }
 
@@ -339,7 +339,7 @@ func TestStartDefaultsPreviewValidationLocalization(t *testing.T) {
 			{name: "role", body: `{"task":{"machine":"box","role":"typo"}}`, key: "assistant-start_defaults_preview.field_one_of", wantEN: "task.role must be one of worker, leader", args: i18n.Args{"field": i18n.Verbatim("task.role"), "values": i18n.Verbatim("worker, leader")}},
 			{name: "supervisor", body: `{"task":{"machine":"box","supervisor":"typo"}}`, key: "assistant-start_defaults_preview.field_one_of", wantEN: "task.supervisor must be one of main, leader, background_supervisor, scheduled, other", args: i18n.Args{"field": i18n.Verbatim("task.supervisor"), "values": i18n.Verbatim("main, leader, background_supervisor, scheduled, other")}},
 			{name: "done when", body: `{"task":{"machine":"box","done_when":-1}}`, key: "assistant-start_defaults_preview.field_nonnegative", wantEN: "task.done_when must be 0 or more", args: i18n.Args{"field": i18n.Verbatim("task.done_when")}},
-			{name: "effort", body: `{"task":{"machine":"box"},"caller":{"effort":"typo"}}`, key: "assistant-start_defaults_preview.field_one_of", wantEN: "caller.effort must be one of low, medium, high, xhigh, max", args: i18n.Args{"field": i18n.Verbatim("caller.effort"), "values": i18n.Verbatim("low, medium, high, xhigh, max")}},
+			{name: "effort", body: `{"task":{"machine":"box"},"caller":{"effort":"typo"}}`, key: "assistant-start_defaults_preview.field_one_of", wantEN: "caller.effort must be one of low, medium, high, xhigh, max", args: i18n.Args{"field": i18n.Verbatim("caller.effort"), "values": i18n.Verbatim("low, medium, high, xhigh, max")}}, {name: "task type", body: `{"task":{"machine":"box","task_type":"deploy"}}`, key: "assistant-start_defaults_preview.field_one_of", wantEN: "task.task_type must be one of architecture, complex_plan, plan, research, development, frontend, review, visual, diagnose, unknown", args: i18n.Args{"field": i18n.Verbatim("task.task_type"), "values": i18n.Verbatim("architecture, complex_plan, plan, research, development, frontend, review, visual, diagnose, unknown")}},
 		} {
 			t.Run(string(lang)+"/"+tc.name, func(t *testing.T) {
 				s, _ := defaultsHub(t)

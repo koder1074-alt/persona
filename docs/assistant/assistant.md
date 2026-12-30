@@ -3757,9 +3757,17 @@ a real start and writes nothing — a draft policy in the body is only validated
   matches read-only or writable tasks, `directions` matches the task's authoritative direction ID (never an ended
   direction or a task transferred away to main), and `projects` matches the task's authoritative KB project slug
   (explicit task/to-do project, else its direction's bound project, never inferred from titles or working directories;
-  #24057). Place narrower direction/project rules ahead of broader project or global fallback rules.
+  #24057), and `task_types` matches the saved task-plan classification (`architecture`, `complex_plan`, `plan`,
+  `research`, `development`, `frontend`, `review`, `visual`, `diagnose`, or `unknown`; at most 10 distinct values,
+  unknown or repeated values are refused). Omitting `task_types`, setting it to `null`, or sending `[]` leaves this
+  dimension unrestricted. An older, blank, or unclassified task matches only rules that leave `task_types` unset, not
+  a rule naming `unknown`; real starts and previews trim the task fact before matching. Policy values are exact and
+  are not trimmed or case-folded (`" review "` and `"Review"` are refused). Classification is never guessed from free
+  text. Place narrower
+  type/direction/project rules ahead of broader project or global fallback rules.
   `POST /api/v1/assistant/start-defaults/preview` accepts optional `task.direction` and `task.project` facts using the
-  same matching rules without probing stored direction bindings.
+  same matching rules without probing stored direction bindings, and `task.task_type` (trimmed before validation) for
+  the same classification match.
 - **Applied at the task's start** (`startTaskAgent`, after the launcher fit), so retries, remedies, queued starts and
   `task_spawn` children get the same: the highest-priority candidate group with anything usable wins, within it the
   first preset whose launcher the computer has and that is not at its usage limit (weights share starts inside that

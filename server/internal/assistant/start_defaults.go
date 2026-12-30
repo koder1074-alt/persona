@@ -80,8 +80,9 @@ type StartFacts struct {
 	WorkMode string
 	// Direction: authoritative direction ID above the task (from directionForTodo or active leader), "" when none.
 	Direction string
-	// Project: authoritative KB project slug for the task (explicit task/todo project, else direction's bound project), "" when none.
-	Project string
+	// Project: authoritative KB project slug (explicit task/todo project, else direction's), "" when none.
+	// TaskType is the saved task_plan classification; "" means it was not supplied, not explicit "unknown".
+	Project, TaskType string
 }
 
 // startDefaults is the defaults the policy in force gives a task with these facts; false when none applies (no
@@ -96,7 +97,7 @@ func (s *Service) startDefaults(ctx context.Context, facts StartFacts) (StartDef
 
 // fitStartDefaults is what p gives a task with these facts.
 func fitStartDefaults(p startdefaults.Policy, f StartFacts) (startdefaults.Start, bool) {
-	return p.Fit(f.Supervisor, f.Role, f.Readonly, f.Direction, f.Project)
+	return p.Fit(f.Supervisor, f.Role, f.Readonly, f.Direction, f.Project, f.TaskType)
 }
 
 func startDefaultsOf(start startdefaults.Start) StartDefaults {
@@ -354,8 +355,7 @@ func (s *Service) taskStartFacts(ctx context.Context, t *PlanTask) StartFacts {
 		Workload:   workload,
 		Permission: perm,
 		WorkMode:   workMode,
-		Direction:  direction,
-		Project:    project,
+		Direction:  direction, Project: project, TaskType: startdefaults.NormalizeTaskType(t.TaskType),
 	}
 }
 

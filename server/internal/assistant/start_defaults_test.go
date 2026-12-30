@@ -1499,7 +1499,7 @@ func TestStartDefaultsDirectionAndProjectMatching(t *testing.T) {
 			t.Fatalf("case %d (%s): got %v, want model=%s effort=%s", i, tc.todoID, st, tc.wantModel, tc.wantEffort)
 		}
 	}
-	if facts := s.taskStartFacts(ctx, &PlanTask{TodoID: "t_over"}); facts.Direction != "lead-arch" || facts.Project != "docs-site" {
+	if facts := s.taskStartFacts(ctx, &PlanTask{TodoID: "t_over", TaskType: " review "}); facts.Direction != "lead-arch" || facts.Project != "docs-site" || facts.TaskType != "review" {
 		t.Fatalf("explicit todo.Project precedence: %+v", facts)
 	}
 	if facts := s.taskStartFacts(ctx, &PlanTask{TodoID: "t_tlw", Parent: "t_tl"}); facts.Direction != "lead-docs" || facts.Project != "docs-site" {

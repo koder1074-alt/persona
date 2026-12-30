@@ -25,7 +25,7 @@ func TestFitTakesTheGoalFromTheFirstFittingRuleThatNamesIt(t *testing.T) {
 		{"when":{"readonly":true},"then":{"goal":"done_when"}},
 		{"when":{"role":"worker"},"then":{"effort":"max","presets":[{"name":"deep","priority":2,"weight":3}]}},
 		{"when":{},"then":{"goal":"off","effort":"low"}}]}`)
-	start, ok := p.Fit("", "worker", false, "", "")
+	start, ok := p.Fit("", "worker", false, "", "", "")
 	if !ok || start.Author() != "owner" || start.Rule() != 1 || start.Effort() != "max" || start.Goal() != startdefaults.GoalOff {
 		t.Fatalf("writable worker: %+v %v", start, ok)
 	}
@@ -37,10 +37,10 @@ func TestFitTakesTheGoalFromTheFirstFittingRuleThatNamesIt(t *testing.T) {
 	if when, _ := json.Marshal(start.AppliesWhen()); string(when) != `{"role":"worker"}` {
 		t.Fatalf("applies_when: %s", when)
 	}
-	if start, ok := p.Fit("", "worker", true, "", ""); !ok || start.Rule() != 0 || start.Goal() != startdefaults.GoalFromDoneWhen || start.Effort() != "" {
+	if start, ok := p.Fit("", "worker", true, "", "", ""); !ok || start.Rule() != 0 || start.Goal() != startdefaults.GoalFromDoneWhen || start.Effort() != "" {
 		t.Fatalf("read-only worker: %+v %v", start, ok)
 	}
-	if start, ok := policyOf(t, `{"rules":[{"when":{"role":"leader"},"then":{"effort":"max"}}]}`).Fit("", "worker", false, "", ""); ok {
+	if start, ok := policyOf(t, `{"rules":[{"when":{"role":"leader"},"then":{"effort":"max"}}]}`).Fit("", "worker", false, "", "", ""); ok {
 		t.Fatalf("no rule fits: %+v", start)
 	}
 }
@@ -76,6 +76,45 @@ func TestStoredStartDefaults(t *testing.T) {
 	}
 	if out, _ := json.Marshal(s.InForce(now)); string(out) != `{"rules":[]}` {
 		t.Fatalf("no policy reads as %s", out)
+	}
+}
+
+func TestTaskTypesMatchFitAndStrictPolicyCheck(t *testing.T) {
+	p := policyOf(t, `{"rules":[
+		{"applies_when":{"task_types":["architecture","complex_plan"]},"then":{"effort":"max"}},
+		{"applies_when":{"task_types":["review"],"role":"leader"},"then":{"effort":"high"}},
+		{"applies_when":{},"then":{"effort":"low"}}]}`)
+	for _, tc := range []struct {
+		taskType, role, effort string
+		index                  int
+	}{
+		{"architecture", "worker", "max", 0},
+		{"complex_plan", "worker", "max", 0},
+		{"review", "leader", "high", 1},
+		{"review", "worker", "low", 2},
+		{"development", "worker", "low", 2},
+		{"unknown", "worker", "low", 2},
+		{"", "worker", "low", 2},
+	} {
+		start, ok := p.Fit("", tc.role, false, "", "", tc.taskType)
+		if !ok || start.Effort() != tc.effort || start.Rule() != tc.index {
+			t.Errorf("Fit(%q, %q) = effort %q rule %d ok %v, want %q rule %d", tc.taskType, tc.role, start.Effort(), start.Rule(), ok, tc.effort, tc.index)
+		}
+	}
+	for _, raw := range []string{
+		`{"rules":[{"applies_when":{"task_types":["deploy"]},"then":{"effort":"max"}}]}`,
+		`{"rules":[{"applies_when":{"task_types":["review","review"]},"then":{"effort":"max"}}]}`,
+	} {
+		if _, _, err := startdefaults.ReadPolicy(json.RawMessage(raw)); err != nil {
+			t.Fatalf("decode must leave semantic validation to Check: %v", err)
+		}
+		if own, nested := accept(t, raw); own == nil || nested == nil {
+			t.Errorf("invalid task_types accepted: own=%v nested=%v", own, nested)
+		}
+	}
+	all := `{"rules":[{"applies_when":{"task_types":["architecture","complex_plan","plan","research","development","frontend","review","visual","diagnose","unknown"]},"then":{"effort":"max"}}]}`
+	if own, nested := accept(t, all); own != nil || nested != nil {
+		t.Fatalf("all legal task types rejected: %v %v", own, nested)
 	}
 }
 
@@ -132,10 +171,10 @@ func TestAliasConflictsAndUnknownFields(t *testing.T) {
 	}
 	// Both aliases with equal values keep their content.
 	both := policyOf(t, `{"rules":[{"when":{"role":"worker"},"applies_when":{"role":"worker"},"then":{"effort":"max"}}]}`)
-	if _, ok := both.Fit("", "leader", false, "", ""); ok {
+	if _, ok := both.Fit("", "leader", false, "", "", ""); ok {
 		t.Error("the rule now matches leaders too")
 	}
-	if _, ok := both.Fit("", "worker", false, "", ""); !ok {
+	if _, ok := both.Fit("", "worker", false, "", "", ""); !ok {
 		t.Error("naming both aliases lost the match")
 	}
 }

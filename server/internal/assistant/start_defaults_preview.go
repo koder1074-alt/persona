@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -45,6 +44,7 @@ func (s *Service) startDefaultsPreviewRoutes() {
 				WorkMode   string `json:"work_mode,omitempty"`
 				Direction  string `json:"direction,omitempty"`
 				Project    string `json:"project,omitempty"`
+				TaskType   string `json:"task_type,omitempty"`
 			} `json:"task"`
 			Caller struct {
 				Launcher  string  `json:"launcher,omitempty"`
@@ -127,12 +127,9 @@ func (s *Service) startDefaultsPreviewRoutes() {
 			}))
 			return
 		}
-		if in.Task.Direction != "" && !startdefaults.ValidMatcherID(in.Task.Direction) {
-			apierr.Write(w, http.StatusBadRequest, fmt.Errorf("task.direction must be 1 to %d valid identifier characters", startdefaults.MaxMatcherIDBytes))
-			return
-		}
-		if in.Task.Project != "" && !startdefaults.ValidMatcherID(in.Task.Project) {
-			apierr.Write(w, http.StatusBadRequest, fmt.Errorf("task.project must be 1 to %d valid identifier characters", startdefaults.MaxMatcherIDBytes))
+		taskType, err := startdefaults.ValidatePreviewTaskFacts(in.Task.TaskType, in.Task.Direction, in.Task.Project)
+		if err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
 		var callerAgyMode *string
@@ -165,7 +162,7 @@ func (s *Service) startDefaultsPreviewRoutes() {
 			Machine: m.ID, Role: in.Task.Role, Readonly: in.Task.Readonly,
 			Supervisor: in.Task.Supervisor, DoneWhen: in.Task.DoneWhen,
 			Origin: origin, Guest: in.Task.Guest, Workload: workload, Permission: permission, WorkMode: workMode,
-			Direction: in.Task.Direction, Project: in.Task.Project,
+			Direction: in.Task.Direction, Project: in.Task.Project, TaskType: taskType,
 		}
 		if facts.Role == "" {
 			facts.Role = "worker"

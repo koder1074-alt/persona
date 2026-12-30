@@ -98,6 +98,7 @@ type match struct {
 	Readonly   *bool    `json:"readonly,omitempty"`
 	Directions []string `json:"directions,omitempty"`
 	Projects   []string `json:"projects,omitempty"`
+	TaskTypes  []string `json:"task_types,omitempty"`
 }
 
 // UnmarshalJSON validates the match strictly and normalizes supervisor to its distinct classes, first-seen order
@@ -210,7 +211,7 @@ func (p Policy) Check(classes []string, allowNoExpiry bool, now time.Time) error
 		at := fmt.Sprintf("start_defaults.rules[%d]", i)
 		hasThen := len(r.Then.Presets) > 0 || r.Then.Effort != "" || r.Then.Ultracode != nil || r.Then.AgyMode != "" || r.Then.Goal != "" || r.Then.PlanFirst
 		if err := ValidateRuleFields(at, hasThen, r.When.Supervisor, classes, r.When.Role, Roles(),
-			r.When.Directions, r.When.Projects, r.Then.Effort, r.Then.AgyMode, r.Then.Goal, len(r.Then.Presets)); err != nil {
+			r.When.Directions, r.When.Projects, r.When.TaskTypes, r.Then.Effort, r.Then.AgyMode, r.Then.Goal, len(r.Then.Presets)); err != nil {
 			return err
 		}
 		for j, pr := range r.Then.Presets {
@@ -262,11 +263,11 @@ type Start struct {
 // Fit returns what the first rule that fits these facts gives a task; false when none does. The goal is decided on its
 // own: by the first fitting rule that names one, which need not be that rule, so a later goal "off" still turns the
 // Codex default off for a task an earlier rule silent on the goal fits (GoalSource).
-func (p Policy) Fit(supervisor, role string, readonly bool, direction, project string) (Start, bool) {
+func (p Policy) Fit(supervisor, role string, readonly bool, direction, project, taskType string) (Start, bool) {
 	var start Start
 	fits := false
 	for i, r := range p.v.Rules {
-		if !Matches(r.When.Supervisor, r.When.Role, r.When.Readonly, r.When.Directions, r.When.Projects, supervisor, role, readonly, direction, project) {
+		if !Matches(r.When.Supervisor, r.When.Role, r.When.Readonly, r.When.Directions, r.When.Projects, r.When.TaskTypes, supervisor, role, readonly, direction, project, taskType) {
 			continue
 		}
 		if !fits {

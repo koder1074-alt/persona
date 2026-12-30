@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -25,6 +26,7 @@ const (
 	MaxPresets        = 16
 	MaxDirections     = 16
 	MaxProjects       = 16
+	MaxTaskTypes      = 10
 	MaxMatcherIDBytes = 128
 	MaxWeight         = 1000
 	MaxPriority       = 1000
@@ -45,6 +47,43 @@ const (
 	AgyModeIgnoredReadonly     = "teamwork_readonly_forbidden"
 	AgyModeIgnoredLightweight  = "teamwork_lightweight_forbidden"
 )
+
+var taskTypes = [...]string{"architecture", "complex_plan", "plan", "research", "development", "frontend", "review", "visual", "diagnose", "unknown"}
+
+// TaskTypes returns the closed task_plan classification set. An empty fact means no classification was supplied;
+// it differs from explicit unknown and therefore only fits a rule that does not restrict task types.
+func TaskTypes() []string {
+	return slices.Clone(taskTypes[:])
+}
+
+// NormalizeTaskType trims a preview task-type fact without changing its closed-set value.
+func NormalizeTaskType(taskType string) string { return strings.TrimSpace(taskType) }
+
+// ValidateTaskType checks one preview task-type fact; an omitted fact remains allowed for backward compatibility.
+func ValidateTaskType(taskType string) error {
+	if taskType != "" && !slices.Contains(TaskTypes(), taskType) {
+		return fmt.Errorf("task.task_type must be one of %v", TaskTypes())
+	}
+	return nil
+}
+
+// ValidatePreviewTaskFacts validates explicit preview matcher facts and returns the normalized task type.
+func ValidatePreviewTaskFacts(taskType, direction, project string) (string, error) {
+	taskType = NormalizeTaskType(taskType)
+	if err := ValidateTaskType(taskType); err != nil {
+		return "", i18n.ErrEnglish("assistant-start_defaults_preview.field_one_of", i18n.Args{
+			"field":  i18n.Verbatim("task.task_type"),
+			"values": i18n.Verbatim(strings.Join(TaskTypes(), ", ")),
+		})
+	}
+	if direction != "" && !ValidMatcherID(direction) {
+		return "", fmt.Errorf("task.direction must be 1 to %d valid identifier characters", MaxMatcherIDBytes)
+	}
+	if project != "" && !ValidMatcherID(project) {
+		return "", fmt.Errorf("task.project must be 1 to %d valid identifier characters", MaxMatcherIDBytes)
+	}
+	return taskType, nil
+}
 
 // DistinctStrings returns values with duplicates dropped, keeping first-seen order.
 func DistinctStrings(in []string) []string {
@@ -114,7 +153,7 @@ func ValidateRuleFields(
 	supervisor, allowedSupervisors []string,
 	role string,
 	allowedRoles []string,
-	directions, projects []string,
+	directions, projects, taskTypes []string,
 	effort, agyMode, goal string,
 	presetCount int,
 ) error {
@@ -137,6 +176,19 @@ func ValidateRuleFields(
 	}
 	if err := ValidateMatcherIDs(at+".applies_when.projects", projects, MaxProjects); err != nil {
 		return err
+	}
+	if len(taskTypes) > MaxTaskTypes {
+		return fmt.Errorf("%s.applies_when.task_types has %d entries; at most %d", at, len(taskTypes), MaxTaskTypes)
+	}
+	seenTaskTypes := make(map[string]bool, len(taskTypes))
+	for _, taskType := range taskTypes {
+		if !slices.Contains(TaskTypes(), taskType) {
+			return fmt.Errorf("%s.applies_when.task_types has %q; allowed: %v", at, taskType, TaskTypes())
+		}
+		if seenTaskTypes[taskType] {
+			return fmt.Errorf("%s.applies_when.task_types has duplicate entry %q", at, taskType)
+		}
+		seenTaskTypes[taskType] = true
 	}
 	if effort != "" && !slices.Contains(proto.EffortLevels, effort) {
 		return fmt.Errorf("%s.then.effort must be one of %v", at, proto.EffortLevels)
@@ -191,10 +243,10 @@ func Matches(
 	ruleSupervisor []string,
 	ruleRole string,
 	ruleReadonly *bool,
-	ruleDirections, ruleProjects []string,
+	ruleDirections, ruleProjects, ruleTaskTypes []string,
 	factSupervisor, factRole string,
 	factReadonly bool,
-	factDirection, factProject string,
+	factDirection, factProject, factTaskType string,
 ) bool {
 	if len(ruleSupervisor) > 0 && !slices.Contains(ruleSupervisor, factSupervisor) {
 		return false
@@ -209,6 +261,9 @@ func Matches(
 		return false
 	}
 	if len(ruleProjects) > 0 && !slices.Contains(ruleProjects, factProject) {
+		return false
+	}
+	if len(ruleTaskTypes) > 0 && !slices.Contains(ruleTaskTypes, factTaskType) {
 		return false
 	}
 	return true
