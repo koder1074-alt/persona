@@ -206,8 +206,10 @@ func (c *Component) FollowStarts(ctx context.Context, d assistantwire.DeviceSess
 		c.healthSaveLocked(ctx) // counted, even when the failure says nothing of the launcher (recordStartFailure)
 	}
 	b.Mu.Unlock()
+	c.recoverTerminalReviews(ctx, d.MachineID, d.Sessions, false)
 	for _, w := range worked {
-		c.RecordStartSuccess(ctx, d.MachineID, w.launcher)
+		// A watched row dropping Starting alone cannot prove a review was completed.
+		c.recordStartSuccess(ctx, d.MachineID, w.launcher, false)
 		if w.result != nil {
 			c.startModelUsed(ctx, d.MachineID, w.launcher, w.result)
 		}
@@ -249,4 +251,60 @@ func CodedStartRefusal(err error) (string, map[string]string) {
 		args = nil
 	}
 	return re.Code, args
+}
+
+// recoverTerminalReviews checks the published book once per list, without resolving
+// launchers for every session. RecordHealth rejects a superseded observation under
+// the health lock and publishes the same recovery as a successful explicit check.
+func (c *Component) recoverTerminalReviews(ctx context.Context, machine string, rows []proto.Session, newReply bool) {
+	if machine == "" || len(rows) == 0 {
+		return
+	}
+	records, loaded := c.LauncherHealthSnapshotNonBlocking()
+	if !loaded {
+		records, _ = c.LauncherHealthSnapshot(ctx)
+	}
+	now := time.Now()
+	for i := range records {
+		r := &records[i]
+		if r.Machine != machine || r.Kind != ErrKindTerminalReview || r.State != HealthBlocked || r.CheckedAt.IsZero() {
+			continue
+		}
+		for j := range rows {
+			row := &rows[j]
+			if row.Launcher != r.Launcher || !healthyReviewSession(row, machine, r.CheckedAt, now, newReply) {
+				continue
+			}
+			c.RecordHealth(ctx, machine, r.Launcher, HealthResult{
+				Ok: true, Source: HealthSourceSession, At: row.UpdatedAt, Scope: row.QuotaScope(), Observed: r,
+			})
+			break
+		}
+	}
+}
+
+// A list may replay an old reply with a fresh modification time. An older
+// session needs a changed reply between consecutive polls.
+func healthyReviewSession(row *proto.Session, machine string, checked, now time.Time, newReply bool) bool {
+	if row.SessionID == "" || row.Launcher == "" || row.MachineID != "" && row.MachineID != machine ||
+		!row.UpdatedAt.After(checked) || row.UpdatedAt.After(now) || row.StartedAt().After(row.UpdatedAt) ||
+		!newReply && !row.StartedAt().After(checked) {
+		return false
+	}
+	if row.Archived || row.IsDeleted() || row.Starting || row.AwaitingFirstMessage || row.BlocksSteer() ||
+		row.ForegroundStalledSince != 0 || row.BackgroundStalledSince != 0 || row.FailureReason != "" ||
+		row.StartError != "" || row.StartErrorCode != "" || row.TurnErrorCode != "" {
+		return false
+	}
+	if text, kind := LatestTurnError(*row); text != "" || kind != "" {
+		return false
+	}
+	switch row.Status {
+	case proto.StatusWorking:
+		return !newReply
+	case proto.StatusDone, proto.StatusIdle:
+		return strings.TrimSpace(row.LastText) != ""
+	default:
+		return false
+	}
 }

@@ -145,8 +145,8 @@ func (r HealthResult) SignInChecked() bool {
 const (
 	HealthSourceCheck = "check" // launchers.check, in the node's login shell
 	HealthSourceStart = "start" // an agent's start, in a terminal tab
-	// HealthSourceSession: a native model.run sign-in result or an agent turn reaching the subscription limit
-	// (launcherLimitTurnEnded). Nothing was run for it: no check, no repair.
+	// HealthSourceSession: a native model.run sign-in result, a usage limit
+	// or a healthy session after terminal review. No extra probe or repair.
 	HealthSourceSession = "session"
 )
 
@@ -332,6 +332,12 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 	at := now // when r happened (healthResult.at)
 	if !r.At.IsZero() && r.At.Before(now) {
 		at = r.At.UTC()
+	}
+	// Session evidence for a review must be dated by the node. Never substitute
+	// the receipt time for a missing, stale or future observation.
+	if rec != nil && rec.Kind == ErrKindTerminalReview && r.Source == HealthSourceSession && r.Ok &&
+		(rec.CheckedAt.IsZero() || !r.At.After(rec.CheckedAt) || r.At.After(now)) {
+		return keep(false)
 	}
 	// A native agy turn under another account (#36260: the scopes differ only by the account folded in) is as old
 	// as it is: a model success since supersedes it, and a turn of an earlier account is not this one's, whatever
@@ -857,13 +863,18 @@ func (c *Component) recordStartFailure(ctx context.Context, machine, launcher, t
 // (not_in_terminal and hooks_review) clear. Any other record stays: a start that came up says nothing of the model
 // route or the key a check found broken.
 func (c *Component) RecordStartSuccess(ctx context.Context, machine, launcher string) {
+	c.recordStartSuccess(ctx, machine, launcher, true)
+}
+
+func (c *Component) recordStartSuccess(ctx context.Context, machine, launcher string, confirmed bool) {
 	if launcher == "" {
 		launcher = "claude"
 	}
-	if r, ok := c.LauncherHealth(ctx, machine, launcher); !ok || (r.Kind != ErrKindNotInTerminal && r.Kind != ErrKindTerminalReview) || r.State == HealthOK {
+	r, ok := c.LauncherHealth(ctx, machine, launcher)
+	if !ok || r.State == HealthOK || !(r.Kind == ErrKindNotInTerminal || confirmed && r.Kind == ErrKindTerminalReview) {
 		return
 	}
-	c.RecordHealth(ctx, machine, launcher, HealthResult{Ok: true, Source: HealthSourceStart})
+	c.RecordHealth(ctx, machine, launcher, HealthResult{Ok: true, Source: HealthSourceStart, Observed: &r})
 }
 
 // RecordTestPassed: the apps' Test availability (POST /api/v1/launchers/{name}/check) passed for launcher on machine.
@@ -984,6 +995,9 @@ func (c *Component) LauncherLimitTurnSettled(ctx context.Context, machine, sid s
 	}
 	if (sess.Status == proto.StatusIdle || sess.Status == proto.StatusDone) && strings.TrimSpace(sess.LastText) != "" {
 		if text, kind := c.host.LatestTurnError(sess); text == "" && kind == "" {
+			// A delayed settlement can reread an old reply after a metadata update.
+			// Without a previous reply to compare, only a fresh session proves recovery.
+			c.recoverTerminalReviews(ctx, machine, []proto.Session{sess}, false)
 			agy := sess.Model != "" && (sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher))
 			var h LauncherHealth
 			if agy {

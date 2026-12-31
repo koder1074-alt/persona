@@ -832,6 +832,12 @@ func HealthBlockedLauncher(err error) string {
 // ResolveLaunch is the single unified server-side pipeline: draftFrom<entry> -> launch.Resolve -> ResolvedLaunchWire.
 func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
 	ctx = req.launchContext(ctx)
+	// The agent_start tool calls ResolveLaunch directly. Only its explicit
+	// target may retry a terminal review, never a default, pool or automatic retry.
+	if req.EntryPoint == "agent_start" && req.Draft.Pool == "" && req.ExcludeLauncher == "" &&
+		!deferUnhealthyPolicy(ctx).active() && req.explicitReviewTarget() {
+		req.DeferUnhealthyKinds = append(slices.Clone(req.DeferUnhealthyKinds), ErrKindTerminalReview)
+	}
 	wire, pick, err := c.resolveLaunchCandidates(ctx, req)
 	if err != nil {
 		return wire, pick, err
@@ -864,6 +870,10 @@ func (c *Component) ResolveTaskPlacement(ctx context.Context, req LaunchResolveR
 		return c.readonlyElsewhere(ctx, req, err)
 	}
 	return wire, pick, err
+}
+
+func (req LaunchResolveReq) explicitReviewTarget() bool {
+	return strings.TrimSpace(req.Draft.Launcher) != "" || strings.TrimSpace(req.Draft.Channel) != ""
 }
 
 func (req LaunchResolveReq) launchContext(ctx context.Context) context.Context {

@@ -1589,6 +1589,8 @@ func (c *Component) FinishAndCheckSendModel(ctx context.Context, machine, sid, p
 func (c *Component) ResolveAgentLaunch(ctx context.Context, req LaunchResolveReq, own StartPick) (assistantwire.ResolvedLaunchWire, error) {
 	if own.Launcher != "" && req.Draft.Channel == "" && req.Draft.Runtime == "" {
 		req.DeferUnhealthyKinds = []string{ErrKindNotInTerminal, ErrKindTerminalReview, ErrKindOther}
+	} else if req.explicitReviewTarget() {
+		req.DeferUnhealthyKinds = []string{ErrKindTerminalReview}
 	}
 	resolved, _, err := c.ResolveLaunch(WithPersonStart(ctx), req)
 	if err != nil {

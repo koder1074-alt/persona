@@ -48,6 +48,12 @@ func (c *Component) ObserveFleetSessionTurn(ctx context.Context, machine string,
 	if outcome := SessionTurnOutcomeOf(&sess); outcome == (SessionTurnOutcome{}) || outcome == previous {
 		return
 	}
+	// A short turn can finish between two stopped rows without a working edge.
+	// A timestamp change alone may just be a metadata refresh.
+	if previous.launcher == sess.Launcher && previous.lastText != "" && previous.lastText != sess.LastText &&
+		!previous.updatedAt.IsZero() && sess.UpdatedAt.After(previous.updatedAt) {
+		c.recoverTerminalReviews(ctx, machine, []proto.Session{sess}, true)
+	}
 	errText, _ := LatestTurnError(sess)
 	c.ObserveSessionTurn(ctx, machine, sess, errText, cfg, now)
 }
