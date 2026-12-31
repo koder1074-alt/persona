@@ -356,7 +356,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		return nil, planInvalid{repoErr}
 	} else if len(repoConflicts) > 0 {
 		if s.tasks.overlaps.Publish(p.ID, s.tasks.overlaps.Basis(), s.planConflictsToOverlaps(ctx, repoConflicts)) {
-			s.publishTaskPlan(ctx, p)
+			s.tasks.planBook.Republish(ctx, s.store(), id, func(row db.TaskPlanRow) { s.publishTaskPlan(ctx, planFromRow(row)) })
 		}
 		return nil, planInvalid{&planOverlapConflictsError{
 			plan:      s.planWithSpace(ctx, p),
