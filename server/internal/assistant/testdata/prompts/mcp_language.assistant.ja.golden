@@ -3688,7 +3688,7 @@
   },
   {
     "name": "conversation_send",
-    "description": "Default wake:true wakes idle; queues behind busy turns, no interrupt. wake:false: no reply/action, never wakes idle. Deadline: wake_by. Hop cap: main free; wake resets; 1st reply free. Refused: no retry. quote user words once free; main starts verbatim. Task titles.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "description": "Wakes idle, queues behind busy turns. wake:false never wakes. wake_by sets a deadline. Hop cap: main free; wake resets; 1st reply free. Refused: no retry. quote user words once free; main starts verbatim. Task titles.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "input_schema": {
       "type": "object",
       "required": [
@@ -3709,7 +3709,7 @@
         },
         "wake": {
           "type": "boolean",
-          "description": "Ack/FYI only"
+          "description": "Default true. False for ack/FYI only, never for answers."
         },
         "wake_by": {
           "type": "string",
