@@ -476,7 +476,9 @@ func (c *Component) effectiveBaseURL(l StoredLauncher) string {
 	if l.EnvSealed != "" {
 		if env, err := c.OpenKey(l.EnvSealed); err == nil {
 			if v, ok := EnvValue(env, "ANTHROPIC_BASE_URL"); ok {
-				base = v
+				if l.ChannelAlias == "" || strings.TrimSpace(v) != "" {
+					base = v
+				}
 			}
 		}
 	}

@@ -375,15 +375,67 @@ func withMarkerFor(alias, model string, disableSuffix bool) string {
 }
 
 // managedBaseURL is the Base URL claude runs provider l against: the one its own environment sets, else the stored one
-// (LaunchBaseURL); "" is Anthropic's own API.
+// (LaunchBaseURL); "" is Anthropic's own API. A managed channel alias's generated URL is authoritative when its env has
+// a blank gateway override: an empty ANTHROPIC_BASE_URL must not silently send the runtime to Anthropic's own API.
 func managedBaseURL(l proto.ManagedLauncher) string {
-	base := l.LaunchBaseURL()
-	for _, kv := range launcherEnvVars(l.Env) {
-		if kv[0] == "ANTHROPIC_BASE_URL" {
-			base = kv[1]
+	return effectiveAnthropicBaseURL(l, l.LaunchBaseURL())
+}
+
+// effectiveAnthropicBaseURL applies the launcher environment's gateway override. An explicit non-empty value still
+// wins, including for a channel alias. A blank value is an explicit return to the official API only for a standalone
+// launcher; channel aliases already carry the channel's generated gateway address and must not erase it.
+func effectiveAnthropicBaseURL(l proto.ManagedLauncher, base string) string {
+	value, found := lastLauncherEnvValue(l.Env, "ANTHROPIC_BASE_URL")
+	if !found {
+		return base
+	}
+	if l.Channel != "" && strings.TrimSpace(value) == "" && strings.TrimSpace(base) != "" {
+		return base
+	}
+	return value
+}
+
+var channelGatewayEnvKeys = []string{
+	"ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "GOOGLE_GEMINI_BASE_URL",
+}
+
+// LauncherEnvWithOverrides applies proxy settings and the launcher's own environment. A managed channel alias owns
+// its generated gateway address: when the last assignment to a gateway variable is blank, that blank clears an
+// earlier custom assignment and restores the generated URL. Standalone launchers keep an explicit blank value.
+func LauncherEnvWithOverrides(env []string, l proto.ManagedLauncher) []string {
+	for _, kv := range launcherProxyVars(l) {
+		env = append(env, kv[0]+"="+kv[1])
+	}
+	for _, kv := range launcherEnvOverrides(l.Env) {
+		env = slices.DeleteFunc(env, func(e string) bool { return strings.HasPrefix(e, kv[0]+"=") })
+		env = append(env, kv[0]+"="+kv[1])
+	}
+	if l.Channel == "" {
+		return env
+	}
+	base := strings.TrimSpace(l.LaunchBaseURL())
+	if base == "" {
+		return env
+	}
+	for _, key := range channelGatewayEnvKeys {
+		value, found := lastLauncherEnvValue(l.Env, key)
+		if !found || strings.TrimSpace(value) != "" {
+			continue
+		}
+		env = slices.DeleteFunc(env, func(e string) bool { return strings.HasPrefix(e, key+"=") })
+		env = append(env, key+"="+base)
+	}
+	return env
+}
+
+func lastLauncherEnvValue(raw, name string) (string, bool) {
+	value, found := "", false
+	for _, kv := range launcherEnvVars(raw) {
+		if kv[0] == name {
+			value, found = kv[1], true
 		}
 	}
-	return base
+	return value, found
 }
 
 // anthropicEndpoint: base, an ANTHROPIC_BASE_URL ("" none), is Anthropic's own API, as Claude Code tells it (the host
@@ -873,12 +925,7 @@ func providerEnv(l proto.ManagedLauncher, model, effort string, mainConversation
 	// Claude Code puts CLAUDE_CODE_EFFORT_LEVEL above --effort and /effort, which would override the caller's
 	// choice and lock the session's effort control (#2307). A default effort goes to the command line (--effort)
 	// instead, and the environment variable is set only when the provider's own env sets it explicitly.
-	baseURL := l.LaunchBaseURL()
-	for _, kv := range launcherEnvVars(l.Env) {
-		if kv[0] == "ANTHROPIC_BASE_URL" {
-			baseURL = kv[1]
-		}
-	}
+	baseURL := effectiveAnthropicBaseURL(l, l.LaunchBaseURL())
 	headers := l.Headers
 	if modelhttp.OpenCodeGo(baseURL) && !modelhttp.HasOpenCodeSessionHeader(headers) {
 		line := modelhttp.OpenCodeSessionHeader + ": " + modelhttp.OpenCodeSessionID("launcher:"+cmp.Or(l.Name, baseURL))
@@ -919,6 +966,9 @@ func providerEnv(l proto.ManagedLauncher, model, effort string, mainConversation
 			continue
 		}
 		env[kv[0]] = kv[1]
+	}
+	if l.Channel != "" && strings.TrimSpace(env["ANTHROPIC_BASE_URL"]) == "" && strings.TrimSpace(l.LaunchBaseURL()) != "" {
+		env["ANTHROPIC_BASE_URL"] = l.LaunchBaseURL()
 	}
 	if gateway {
 		withoutTierAliases(env, ours, l.DisableOneMillionSuffix)

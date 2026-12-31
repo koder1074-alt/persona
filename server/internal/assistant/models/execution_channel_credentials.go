@@ -70,7 +70,11 @@ func (s *Component) checkChannelCredentials(c StoredChannel) error {
 			return i18n.Err("assistant-models.err_key_decrypt")
 		}
 		for _, name := range channelBaseEnv {
-			if base, ok := EnvValue(env, name); ok && strings.TrimSpace(base) != "" && !aiwire.KeylessLoopback(base) {
+			base, ok := EnvValue(env, name)
+			if !ok || strings.TrimSpace(base) == "" {
+				continue
+			}
+			if !aiwire.KeylessLoopback(base) {
 				return missing
 			}
 		}

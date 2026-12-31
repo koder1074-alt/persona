@@ -83,7 +83,9 @@ func (c *Component) effectiveCodexBaseURL(l StoredLauncher) string {
 	}
 	if env != "" {
 		if v, ok := EnvValue(env, "OPENAI_BASE_URL"); ok {
-			base = strings.TrimSpace(v)
+			if l.ChannelAlias == "" || strings.TrimSpace(v) != "" {
+				base = strings.TrimSpace(v)
+			}
 		}
 	}
 	return base

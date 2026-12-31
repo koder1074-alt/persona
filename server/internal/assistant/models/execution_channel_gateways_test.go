@@ -119,15 +119,37 @@ func TestChannelGatewayValidation(t *testing.T) {
 func TestChannelEmptyGatewayEnvAllowedWithoutKey(t *testing.T) {
 	s, _ := tieredService(t)
 	const path = "/api/v1/execution/channels/demo"
-
-	for _, env := range []string{
+	envCases := []string{
 		"OPENAI_BASE_URL=",
 		"ANTHROPIC_BASE_URL= # cleared",
 		"OPENAI_BASE_URL=\nANTHROPIC_BASE_URL= # cleared",
-	} {
+		"ANTHROPIC_BASE_URL=   ",
+	}
+
+	for _, env := range envCases {
 		body := loopbackChannelPrefix + `,"env":"` + strings.ReplaceAll(env, "\n", `\n`) + `"}`
 		if w := request(s, "PUT", path, body); w.Code != 200 {
 			t.Fatalf("empty gateway env %q: %d %s", env, w.Code, w.Body)
+		}
+
+		for _, tc := range []struct {
+			alias, name string
+		}{
+			{"demo-claude", "ANTHROPIC_BASE_URL"},
+			{"demo-codex", "OPENAI_BASE_URL"},
+		} {
+			full, err := pull(t, s, "server", tc.alias)
+			if err != nil {
+				t.Fatalf("pull %s with env %q: %v", tc.alias, env, err)
+			}
+			if full.Channel != "demo" || full.BaseURL == "" {
+				t.Fatalf("%s with env %q: channel=%q base=%q", tc.alias, env, full.Channel, full.BaseURL)
+			}
+			// The hub preserves the shared env as saved; the node's launcher-env merge is responsible for not
+			// letting a blank gateway variable erase the generated channel Base URL.
+			if got := envValueMap(full.Env, tc.name); got != envValueMap(env, tc.name) {
+				t.Fatalf("%s env %q: %s=%q, want preserved %q", tc.alias, env, tc.name, got, envValueMap(env, tc.name))
+			}
 		}
 	}
 
@@ -135,6 +157,42 @@ func TestChannelEmptyGatewayEnvAllowedWithoutKey(t *testing.T) {
 	if w := request(s, "PUT", path, body); w.Code != 400 || !strings.Contains(w.Body.String(), "api_key") {
 		t.Fatalf("external gateway env: %d %s", w.Code, w.Body)
 	}
+}
+
+func TestChannelRepeatedGatewayEnvUsesLastAssignmentForCredentials(t *testing.T) {
+	s, _ := tieredService(t)
+	const path = "/api/v1/execution/channels/demo"
+	for _, env := range []string{
+		"OPENAI_BASE_URL=https://gateway.example.com/v1\nOPENAI_BASE_URL=",
+		"ANTHROPIC_BASE_URL=https://gateway.example.com\nANTHROPIC_BASE_URL=   ",
+	} {
+		body := loopbackChannelPrefix + `,"env":"` + strings.ReplaceAll(env, "\n", `\n`) + `"}`
+		if w := request(s, "PUT", path, body); w.Code != 200 {
+			t.Fatalf("final blank gateway env %q: %d %s", env, w.Code, w.Body)
+		}
+		full, err := pull(t, s, "server", "demo-codex")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if full.BaseURL == "" || !strings.HasPrefix(full.BaseURL, "http://localhost:8000") {
+			t.Fatalf("generated channel base %q was not preserved", full.BaseURL)
+		}
+	}
+
+	for _, env := range []string{
+		"OPENAI_BASE_URL=\nOPENAI_BASE_URL=https://gateway.example.com/v1",
+		"ANTHROPIC_BASE_URL=\nANTHROPIC_BASE_URL=https://gateway.example.com",
+	} {
+		body := loopbackChannelPrefix + `,"env":"` + strings.ReplaceAll(env, "\n", `\n`) + `"}`
+		if w := request(s, "PUT", path, body); w.Code != 400 || !strings.Contains(w.Body.String(), "api_key") {
+			t.Fatalf("final external gateway env %q: %d %s", env, w.Code, w.Body)
+		}
+	}
+}
+
+func envValueMap(env, name string) string {
+	v, _ := EnvValue(env, name)
+	return v
 }
 
 func TestChannelFoldAndRestoreGateway(t *testing.T) {

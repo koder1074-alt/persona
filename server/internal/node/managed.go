@@ -177,7 +177,7 @@ func managedEnv(l proto.ManagedLauncher) []string {
 		if l.APIKey != "" {
 			env = append(env, "OPENAI_API_KEY="+l.APIKey)
 		}
-		env = withLauncherEnv(env, l)
+		env = modelswitch.LauncherEnvWithOverrides(env, l)
 		env = codexstart.WithCodexHeaders(env, l.Headers)
 		if effectiveBase := envValue(env, "OPENAI_BASE_URL"); modelhttp.OpenCodeGo(effectiveBase) && envValue(env, codexstart.OpenCodeSessionEnv) == "" {
 			session := cmp.Or(modelhttp.OpenCodeSessionHeaderValue(l.Headers), modelhttp.OpenCodeSessionID("launcher:"+cmp.Or(l.Name, effectiveBase)))
@@ -192,21 +192,9 @@ func managedEnv(l proto.ManagedLauncher) []string {
 		if l.APIKey != "" {
 			env = append(env, "GEMINI_API_KEY="+l.APIKey)
 		}
-		return withLauncherEnv(env, l)
+		return modelswitch.LauncherEnvWithOverrides(env, l)
 	}
 	return envList(providerEnv(l, "", "", false))
-}
-
-// withLauncherEnv adds the proxy fields and then the launcher's explicit environment (#5953).
-func withLauncherEnv(env []string, l proto.ManagedLauncher) []string {
-	for _, kv := range launcherProxyVars(l) {
-		env = append(env, kv[0]+"="+kv[1])
-	}
-	for _, kv := range launcherEnvOverrides(l.Env) {
-		env = slices.DeleteFunc(env, func(e string) bool { return strings.HasPrefix(e, kv[0]+"=") })
-		env = append(env, kv[0]+"="+kv[1])
-	}
-	return env
 }
 
 // envNames are the names env (KEY=value entries) sets.
