@@ -203,6 +203,63 @@ func TestTieredBaseURLEnvLoopback(t *testing.T) {
 	_ = f
 }
 
+func TestChannelAliasGatewayEnvKeepsRemoteFallbackForEachRuntime(t *testing.T) {
+	const public = "https://gateway.example.com/v1"
+	for _, tc := range []struct {
+		name string
+		env  string
+	}{
+		{"blank before loopback", "ANTHROPIC_BASE_URL=\nOPENAI_BASE_URL=http://127.0.0.1:8000"},
+		{"loopback before blank", "OPENAI_BASE_URL=http://127.0.0.1:8000\nANTHROPIC_BASE_URL="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := tieredService(t)
+			body := `{"base_url":"` + public + `","api_key":"sk-test-channel-gate-0000",` +
+				`"endpoints":[{"protocol":"anthropic_messages"},{"protocol":"openai_responses"}],` +
+				`"env":"` + strings.ReplaceAll(tc.env, "\n", `\n`) + `"}`
+			if w := request(s, "PUT", "/api/v1/execution/channels/demo", body); w.Code != 200 {
+				t.Fatalf("save channel: %d %s", w.Code, w.Body)
+			}
+
+			full, err := pull(t, s, "work", "demo-codex")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if full.BaseURL != public {
+				t.Fatalf("remote Codex base = %q, want stored public fallback %q", full.BaseURL, public)
+			}
+			for _, name := range []string{"OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"} {
+				if got, ok := EnvValue(full.Env, name); !ok || got != public {
+					t.Fatalf("remote Codex %s = %q (found %v), want %q", name, got, ok, public)
+				}
+			}
+		})
+	}
+}
+
+func TestChannelAliasRepeatedGatewayEnvFinalBlankIsIgnored(t *testing.T) {
+	s, _ := tieredService(t)
+	const public = "https://gateway.example.com/v1"
+	const env = "OPENAI_BASE_URL=http://127.0.0.1:8000\nOPENAI_BASE_URL="
+	body := `{"base_url":"` + public + `","api_key":"sk-test-channel-gate-0000",` +
+		`"endpoints":[{"protocol":"anthropic_messages"},{"protocol":"openai_responses"}],` +
+		`"env":"` + strings.ReplaceAll(env, "\n", `\n`) + `"}`
+	if w := request(s, "PUT", "/api/v1/execution/channels/demo", body); w.Code != 200 {
+		t.Fatalf("save channel: %d %s", w.Code, w.Body)
+	}
+	alias, ok := s.ManagedNamed(context.Background(), "demo-codex")
+	if !ok {
+		t.Fatal("Codex alias not found")
+	}
+	if d := s.deliveredBaseFor(alias, "work"); d != (deliveredBase{}) {
+		t.Fatalf("final blank OPENAI_BASE_URL selected an earlier loopback override: %+v", d)
+	}
+	full, err := pull(t, s, "work", "demo-codex")
+	if err != nil || full.BaseURL != public {
+		t.Fatalf("remote Codex: base %q, err %v; want %q", full.BaseURL, err, public)
+	}
+}
+
 // A computer's own address wins over both; the API checks the addresses and the computers named.
 func TestTieredBaseURLMachineOverrideAndValidation(t *testing.T) {
 	s, f := tieredService(t)

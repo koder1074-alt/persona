@@ -112,11 +112,12 @@ func (c *Component) deliveredBaseFor(l StoredLauncher, machine string) delivered
 				}
 				if l.ChannelAlias != "" && strings.TrimSpace(base) == "" {
 					// A blank final assignment clears an earlier custom override and restores the stored/generated
-					// channel address, matching the node's last-assignment-wins environment merge.
+					// channel address, matching the node's last-assignment-wins environment merge. Other runtimes
+					// share this environment, so their gateway variables can still require a remote fallback.
 					if strings.TrimSpace(stored) != "" {
 						effective = stored
 					}
-					break
+					continue
 				}
 				if l.ChannelAlias == "" || loopbackBase(base) {
 					effective = base
