@@ -125,12 +125,13 @@ type fakeHub struct {
 	noModel              bool
 	asked                []modelCall
 	pushes               []Notification
-	failNotify           int              // notify.request fails this many more times as when the hub is away and nothing was kept
-	refuseNotify         error            // notify.request is the hub's refusal (answered) while set
-	notifyResult         NotifyResult     // the held/reason answer notify.request returns once it succeeds
-	events               []string         // the type of each event the apps were sent
-	onBroadcast          func()           // runs once an event is recorded, while Broadcast has not returned yet
-	liveEvents           []map[string]any // the meeting_live events as sent
+	failNotify           int               // notify.request fails this many more times as when the hub is away and nothing was kept
+	refuseNotify         error             // notify.request is the hub's refusal (answered) while set
+	notifyResult         NotifyResult      // the held/reason answer notify.request returns once it succeeds
+	events               []string          // the type of each event the apps were sent
+	eventMessages        []json.RawMessage // raw payload of each event the apps were sent
+	onBroadcast          func()            // runs once an event is recorded, while Broadcast has not returned yet
+	liveEvents           []map[string]any  // the meeting_live events as sent
 	snaps                []Snapshot
 	sessionsContextCheck bool // sessions.list rejects an expired caller context, as a real RPC does
 	// Agents a task starts (session.start a1, a2…) and what was sent to them; a machine offline, a node refusing.
@@ -1048,6 +1049,7 @@ func (f *fakeHub) Broadcast(_ context.Context, b Broadcast) {
 	_ = json.Unmarshal(b.Message, &ev)
 	f.mu.Lock()
 	f.events = append(f.events, ev.Type)
+	f.eventMessages = append(f.eventMessages, slices.Clone(b.Message))
 	if ev.Type == "meeting_live" {
 		var live map[string]any
 		_ = json.Unmarshal(b.Message, &live)

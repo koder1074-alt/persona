@@ -355,6 +355,9 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 	if repoConflicts, _, repoErr := s.checkPlanRepositoryDuplicatesAll(ctx, p.Tasks, opts.excluded, s.autonomousOrchestration(ctx)); repoErr != nil {
 		return nil, planInvalid{repoErr}
 	} else if len(repoConflicts) > 0 {
+		if s.tasks.overlaps.Publish(p.ID, s.tasks.overlaps.Basis(), s.planConflictsToOverlaps(ctx, repoConflicts)) {
+			s.publishTaskPlan(ctx, p)
+		}
 		return nil, planInvalid{&planOverlapConflictsError{
 			plan:      s.planWithSpace(ctx, p),
 			conflicts: repoConflicts,
