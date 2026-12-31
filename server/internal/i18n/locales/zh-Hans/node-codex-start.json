@@ -11,6 +11,7 @@
   "not_logged_in": "电脑上的 Codex 还没登录：它打开后停在登录界面，Agent 没有启动。在那台电脑的终端里运行 codex login 登录，再重新启动 Agent。",
   "hooks_review": "Codex 在进入输入框前停在「Hooks need review」审核提示，Agent 没有启动。请先在电脑上的 Codex 中审核 hooks，再重新启动 Agent。",
   "review_wait": "Codex 有 {count} 个新增或变更的 hooks，任务正在等待。受信任的 hooks 可以在沙盒外运行。选择“不信任并继续”后，这些 hooks 将不会运行。你也可以在原终端逐项审核。",
+  "review_preview": "本地配置中可能匹配的 hooks（只读）。如需信任，请在原终端确认。\n{hooks}",
   "review_terminal": "在原终端审核",
   "review_without": "不信任并继续",
   "review_cancel": "取消启动",

@@ -2,13 +2,21 @@ package codexstart
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/pelletier/go-toml/v2"
+
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orcahost"
@@ -61,12 +69,16 @@ func ReviewContext(ctx context.Context, peer *rpc.Peer, reserved bool) (context.
 func (r *Review) Card(ctx context.Context, id, session, cwd string) proto.Interaction {
 	lang := i18n.From(ctx)
 	until, _ := ctx.Deadline()
+	question := i18n.T(lang, "node-codex-start.review_wait", i18n.Args{"count": r.count})
+	if preview := r.hookPreview(ctx); preview != "" {
+		question += "\n\n" + i18n.T(lang, "node-codex-start.review_preview", i18n.Args{"hooks": preview})
+	}
 	return proto.Interaction{
 		ID: "codex-start-" + id, Agent: "codex", SessionID: session, Cwd: cwd,
 		Kind: proto.IxQuestion, ToolName: "codex_start_hooks", Private: true, Reversible: new(false),
 		Resumable: true, CanCancel: true, CreatedAt: time.Now().UTC(), ExpiresAt: until.UTC(),
 		Questions: []proto.Question{{
-			Question: i18n.T(lang, "node-codex-start.review_wait", i18n.Args{"count": r.count}),
+			Question: question,
 			Options: []proto.QuestionOption{
 				{Label: i18n.T(lang, "node-codex-start.review_terminal")},
 				{Label: i18n.T(lang, "node-codex-start.review_without")},
@@ -74,6 +86,189 @@ func (r *Review) Card(ctx context.Context, id, session, cwd string) proto.Intera
 			},
 		}},
 	}
+}
+
+// The startup picker exposes a count, not the handler list. Look only in the
+// pinned process's home, never the node's defaults or the task's checkout.
+// This is a hint for the owner. Only Codex knows the effective configuration.
+func (r *Review) hookPreview(ctx context.Context) string {
+	if r.pid <= 0 || r.birth == "" || ctx.Err() != nil {
+		return ""
+	}
+	block, err := hostproc.ReadProcEnviron(r.pid)
+	if err != nil || procinfo.StartMark(r.pid) != r.birth {
+		return ""
+	}
+	var home, user string
+	for entry := range strings.SplitSeq(block, "\x00") {
+		key, value, _ := strings.Cut(entry, "=")
+		switch key {
+		case "CODEX_HOME":
+			home = value
+		case "HOME":
+			user = value
+		}
+	}
+	if home == "" {
+		home = filepath.Join(user, ".codex")
+	}
+	if !filepath.IsAbs(home) || filepath.Clean(home) != home {
+		return ""
+	}
+	// A slow home directory must not hold up the original question.
+	count := r.count
+	ready := make(chan string, 1)
+	go func() { ready <- localHookPreview(home, count) }()
+	select {
+	case preview := <-ready:
+		if procinfo.StartMark(r.pid) == r.birth {
+			return preview
+		}
+	case <-ctx.Done():
+	case <-time.After(250 * time.Millisecond):
+	}
+	return ""
+}
+
+func readHookFile(root *os.Root, name string) ([]byte, bool) {
+	const limit = 64 << 10
+	info, err := root.Lstat(name)
+	if err != nil {
+		return nil, errors.Is(err, os.ErrNotExist)
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, false
+	}
+	f, err := localpath.OpenNoBlockInRoot(root, name)
+	if err != nil {
+		return nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	after, statErr := f.Stat()
+	return data, err == nil && statErr == nil && int64(len(data)) == info.Size() && localpath.SameFileRead(info, after)
+}
+
+type reviewGroup struct {
+	Matcher string
+	Hooks   []struct{ Type, Command string }
+}
+
+type reviewEvents struct {
+	SessionStart, SessionEnd, UserPromptSubmit, Stop, Interrupt []reviewGroup
+	PreToolUse, PostToolUse, PermissionRequest                  []reviewGroup
+	SubagentStart, SubagentStop, PreCompact, PostCompact        []reviewGroup
+	PreModelRequest, PostModelRequest                           []reviewGroup
+}
+
+// Codex keys saved decisions by file, event, group index and handler index.
+func (e reviewEvents) each(visit func(name, key string, groups []reviewGroup)) {
+	visit("SessionStart", "session_start", e.SessionStart)
+	visit("SessionEnd", "session_end", e.SessionEnd)
+	visit("UserPromptSubmit", "user_prompt_submit", e.UserPromptSubmit)
+	visit("Stop", "stop", e.Stop)
+	visit("Interrupt", "interrupt", e.Interrupt)
+	visit("PreToolUse", "pre_tool_use", e.PreToolUse)
+	visit("PostToolUse", "post_tool_use", e.PostToolUse)
+	visit("PermissionRequest", "permission_request", e.PermissionRequest)
+	visit("SubagentStart", "subagent_start", e.SubagentStart)
+	visit("SubagentStop", "subagent_stop", e.SubagentStop)
+	visit("PreCompact", "pre_compact", e.PreCompact)
+	visit("PostCompact", "post_compact", e.PostCompact)
+	visit("PreModelRequest", "pre_model_request", e.PreModelRequest)
+	visit("PostModelRequest", "post_model_request", e.PostModelRequest)
+}
+
+// Only fixed event, matcher and executable names cross the card boundary.
+// Never echo arbitrary labels, paths, arguments, status messages or errors.
+func hookLine(event, matcher, command, source string) string {
+	line := "• " + event
+	switch matcher {
+	case "Bash", "Edit", "Write", "Read", "apply_patch", "request_user_input", "startup", "resume", "compact":
+		line += " (" + matcher + ")"
+	case "":
+	default:
+		line += " (…)"
+	}
+	command = strings.TrimPrefix(strings.TrimSpace(command), "exec ")
+	first, _, _ := strings.Cut(command, " ")
+	switch name := filepath.Base(first); name {
+	case "sh", "bash", "zsh", "node", "python", "python3", "ruby", "curl", "git", "npm", "npx", "personad", "persona-node":
+		line += " · " + name + " …"
+	default:
+		line += " · …"
+	}
+	return line + " · " + source
+}
+
+func localHookPreview(home, count string) string {
+	dir, err := os.Lstat(home)
+	if err != nil || !dir.IsDir() {
+		return ""
+	}
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(dir, opened) {
+		return ""
+	}
+	config, ok := readHookFile(root, "config.toml")
+	var cfg struct {
+		Hooks struct {
+			reviewEvents
+			State map[string]struct {
+				Enabled     *bool
+				TrustedHash string `toml:"trusted_hash"`
+			}
+		}
+	}
+	if !ok || toml.Unmarshal(config, &cfg) != nil {
+		return ""
+	}
+	data, ok := readHookFile(root, "hooks.json")
+	var file struct{ Hooks reviewEvents }
+	if !ok || data != nil && json.Unmarshal(data, &file) != nil {
+		return ""
+	}
+
+	var all, unseen []string
+	for _, src := range []struct {
+		name   string
+		events reviewEvents
+	}{{"hooks.json", file.Hooks}, {"config.toml", cfg.Hooks.reviewEvents}} {
+		src.events.each(func(name, eventKey string, groups []reviewGroup) {
+			path := filepath.Join(home, src.name)
+			for i, group := range groups {
+				for j, hook := range group.Hooks {
+					key := fmt.Sprintf("%s:%s:%d:%d", path, eventKey, i, j)
+					state := cfg.Hooks.State[key]
+					if state.Enabled != nil && !*state.Enabled || hook.Type != "command" || strings.TrimSpace(hook.Command) == "" {
+						continue
+					}
+					line := hookLine(name, group.Matcher, hook.Command, src.name)
+					all = append(all, line)
+					if state.TrustedHash == "" {
+						unseen = append(unseen, line)
+					}
+				}
+			}
+		})
+	}
+	// A saved hash may describe a modified hook. Never guess which subset
+	// changed or try to reproduce Codex's trust decision.
+	lines := unseen
+	if strconv.Itoa(len(lines)) != count {
+		lines = all
+	}
+	if strconv.Itoa(len(lines)) != count {
+		return ""
+	}
+	if len(lines) > 3 {
+		lines = append(lines[:3], "…")
+	}
+	return strings.Join(lines, "\n")
 }
 
 var errReviewChanged = errors.New("Codex startup terminal changed")
@@ -188,7 +383,7 @@ func (r *Review) Wait(ctx context.Context, p ReviewPorts, cwd, filePrompt string
 // a new rollout proves readiness.
 func (r *Review) wait(ctx context.Context, cwd, filePrompt string, began time.Time) (string, error) {
 	p := r.ports
-	ix := r.Card(ctx, p.CardID, p.Session, cwd)
+	var ix proto.Interaction
 	ask, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var answer <-chan proto.Resolution
@@ -216,6 +411,7 @@ func (r *Review) wait(ctx context.Context, cwd, filePrompt string, began time.Ti
 			since = time.Time{}
 			switch {
 			case !asked:
+				ix = r.Card(ctx, p.CardID, p.Session, cwd)
 				asked = true
 				ch := make(chan proto.Resolution, 1)
 				answer = ch
