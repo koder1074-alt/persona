@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The pure Codex source-rule suites now live in node/agentexec/modelswitch
@@ -137,7 +138,7 @@ func TestCodexModelSourceKeepsTheLaunchersProviderNamed(t *testing.T) {
 	t.Setenv(modelhttp.SourceHostsEnv, "*.example.com")
 	home, cwd, env := sourceCodexFixture(t, "")
 	launcher := []string{"OPENAI_BASE_URL=https://gw.example.com/v1", "OPENAI_API_KEY=example"}
-	input := append([]string{"codex"}, codexstart.ManagedProviderArgs(nil, launcher, "")...)
+	input := append([]string{"codex"}, codexstart.ManagedProviderArgs(nil, launcher, "", proto.CodexProviderOptions{})...)
 	input = append(input, "-m", "example-model", "--", "prompt")
 	argv, outEnv := modelswitch.CodexModelSource(input, append(env, launcher...), cwd, home)
 	if reflect.DeepEqual(argv, input) {

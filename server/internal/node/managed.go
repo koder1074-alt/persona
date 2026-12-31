@@ -19,7 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/modelhttp/sourceproxy"
-	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexmodel"
@@ -381,6 +380,8 @@ type launcherEnvResponse struct {
 	// for a provider whose bypass list joins the inherited ones (mergesNoProxy): the user's settings env's lists, which
 	// come before the shell's. An older node does not send it: the provider's list alone.
 	NoProxyMerge map[string]string `json:"no_proxy_merge"`
+
+	CodexProvider proto.CodexProviderOptions `json:"codex_provider,omitzero"`
 	// for a Codex provider whose gateway serves Codex's model catalog (codex_catalog.go): its URL, and the codex
 	// whose version the node checked. An older node sends neither: no catalog, as before.
 	CodexCatalogURL   string `json:"codex_catalog_url"`
@@ -634,21 +635,13 @@ func crossManagedProfileEnv(env []string, launcher, nodeDir string) bool {
 	return owner != launcher && sameScopePath(cleanDir, filepath.Join(profilesRoot, owner))
 }
 
-// launchArgv builds the argument vector for starting an agent.
-// For Claude Code, provider effort is passed as --effort only when the arguments carry no --effort (#2307), and
-// Launch leaves it out for a session model the gateway says takes none (launchEffort, #8798).
-// codexCatalog is the model catalog URL of a Codex provider's gateway, "" for none (codexstart.ManagedProviderArgs).
-func launchArgv(agent string, args, respArgs []string, respEffort, respModel string, respEnv []string, codexCatalog string) []string {
-	return codexstart.BuildManagedLaunchArgv(agent, args, respArgs, respEffort, respModel,
-		agentexec.WithoutModelArgs,
-		func(merged []string) []string { return codexstart.ManagedProviderArgs(merged, respEnv, codexCatalog) },
-		codexstart.ValueFlags,
-		func() string {
-			if provider := agyLauncherProvider(respEnv); provider != "" {
-				return agyProviderSettings(provider)
-			}
-			return ""
-		})
+func managedLaunchArgv(agent string, args, respArgs []string, options proto.CodexProviderOptions, respModel string, respEnv []string, codexCatalog string) []string {
+	return codexstart.BuildManagedLaunchArgv(agent, args, respArgs, options, respModel, respEnv, codexCatalog, func() string {
+		if provider := agyLauncherProvider(respEnv); provider != "" {
+			return agyProviderSettings(provider)
+		}
+		return ""
+	})
 }
 
 // managedProbeProgram rewrites a node-based CLI to its node interpreter for a
@@ -768,6 +761,9 @@ func (n *Node) launcherEnv(name string) map[string]any {
 	if limits := outputLimits(l); limits != nil && l.AgentType() == "claude" { // the session model's limit (sessionOutput)
 		out["max_output_tokens"] = limits
 	}
+	if l.AgentType() == "codex" && l.CodexProvider != (proto.CodexProviderOptions{}) {
+		out["codex_provider"] = l.CodexProvider
+	}
 	if catalog, codex := n.codexCatalogFor(l); catalog != "" { // waited for briefly: it never holds a start long
 		out["codex_catalog_url"], out["codex_catalog_codex"] = catalog, codex
 	}
@@ -846,7 +842,7 @@ func (o *launchOwner) beforeTicket(_ string, resp *launcherEnvResponse, _ []stri
 }
 
 func (o *launchOwner) postTicketArgv(_, _ string, resp *launcherEnvResponse, args, _, env []string, catalog string) ([]string, []string, error) {
-	return launchArgv(o.agent, args, resp.Args, "", resp.Model, resp.Env, catalog), env, nil
+	return managedLaunchArgv(o.agent, args, resp.Args, resp.CodexProvider, resp.Model, resp.Env, catalog), env, nil
 }
 
 func (o *launchOwner) prepareNative(_ context.Context, _ *launcherEnvResponse, exe string, argv, env []string) (string, []string, []string, error) {

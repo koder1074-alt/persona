@@ -140,6 +140,8 @@ type LauncherView struct {
 	TimeoutMS     int      `json:"timeout_ms,omitempty"`
 	CompactWindow int      `json:"compact_window,omitempty"`
 	MaxContext    int      `json:"max_context,omitempty"`
+
+	CodexProvider proto.CodexProviderOptions `json:"codex_provider,omitzero"`
 	// DisableOneMillionSuffix is the provider's capability choice: its gateway catalog names bare model IDs and does
 	// not route the "[1m]" name marker, so the node must not append it (the window still goes as numeric env).
 	DisableOneMillionSuffix bool   `json:"disable_one_million_suffix,omitempty"`
@@ -200,7 +202,7 @@ func PickerSlack() time.Duration { return max(LauncherSyncTimeout/10, pickerSlac
 func launcherView(l StoredLauncher) LauncherView {
 	v := LauncherView{Kind: l.Kind, Agent: l.Agent, API: l.API, Name: l.Name, Fallbacks: l.Fallbacks, DisplayName: l.DisplayName, Source: "persona", BaseURL: l.BaseURL, Model: l.Model, SmallModel: l.SmallModel,
 		SubagentModel: l.SubagentModel, CustomModel: l.CustomModel, CustomModelName: l.CustomModelName,
-		CustomModelDescription: l.CustomModelDescription, Args: l.Args, HasKey: l.KeySealed != "", Auth: l.Auth,
+		CustomModelDescription: l.CustomModelDescription, Args: l.Args, CodexProvider: l.CodexProvider, HasKey: l.KeySealed != "", Auth: l.Auth,
 		Models: l.Models, OpusModel: l.OpusModel, SonnetModel: l.SonnetModel, HaikuModel: l.HaikuModel, FableModel: l.FableModel,
 		SubagentForce: l.SubagentForce, HasHeaders: l.HeadersSealed != "", HasEnv: l.EnvSealed != "", Proxy: safeProxyForView(l.Proxy), NoProxy: l.NoProxy, TimeoutMS: l.TimeoutMS,
 		CompactWindow: l.CompactWindow, MaxContext: l.MaxContext, DisableOneMillionSuffix: l.DisableOneMillionSuffix, Effort: l.Effort, Origin: l.Source,

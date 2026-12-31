@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
@@ -104,14 +106,24 @@ func MergeManagedArgs(launchArgs, args []string, valueFlags map[string]bool) []s
 
 // ProviderArgs formats the -c overrides pointing a managed Codex launcher at a
 // gateway provider table.
-func ProviderArgs(base string, hasKey bool, catalog string, bindings map[string]string) []string {
-	q := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+func ProviderArgs(base string, hasKey bool, catalog string, bindings map[string]string, options proto.CodexProviderOptions) []string {
+	// JSON string escapes are valid in TOML basic strings. TOML also forbids a literal DEL.
+	q := func(s string) string {
+		b, _ := json.Marshal(s)
+		return strings.ReplaceAll(string(b), "\x7f", `\u007f`)
+	}
 	provider := "{name=" + q("Persona launcher") + ",base_url=" + q(base) + `,wire_api="responses"`
 	if hasKey {
 		provider += `,env_key="OPENAI_API_KEY"`
 		if catalog != "" {
 			provider += ",model_catalog_url=" + q(catalog)
 		}
+	}
+	if ws := options.SupportsWebsockets; ws == proto.BoolFalse || ws == proto.BoolTrue {
+		provider += ",supports_websockets=" + strconv.FormatBool(ws == proto.BoolTrue)
+	}
+	if mode := options.RemoteCompaction; mode != "" && mode.Valid() {
+		provider += ",capabilities={remote_compaction=" + q(string(mode)) + "}"
 	}
 	if len(bindings) > 0 {
 		names := make([]string, 0, len(bindings))
@@ -125,7 +137,7 @@ func ProviderArgs(base string, hasKey bool, catalog string, bindings map[string]
 		}
 		provider += `,env_http_headers={` + strings.Join(entries, ",") + `}`
 	}
-	return []string{"-c", `model_provider="persona-launcher"`, "-c", "model_providers.persona-launcher=" + provider + "}"}
+	return []string{"-c", `model_provider="persona-launcher"`, "-c", providerKey + "=" + provider + "}"}
 }
 
 // BuildManagedLaunchArgv assembles the argument vector for a managed Codex or
@@ -134,21 +146,33 @@ func ProviderArgs(base string, hasKey bool, catalog string, bindings map[string]
 func BuildManagedLaunchArgv(
 	agent string,
 	args, respArgs []string,
-	respEffort, respModel string,
-	withoutModelArgs func([]string) []string,
-	codexProvider func(mergedArgs []string) []string,
-	codexValueFlags map[string]bool,
+	options proto.CodexProviderOptions,
+	respModel string,
+	env []string,
+	catalog string,
 	agySettings func() string,
 ) []string {
 	launchArgs, cleanRespArgs, respModel, hasModelArg, hasSettingsArg :=
-		agentexec.PrepareManagedLaunchArgs(agent, args, respArgs, respModel, withoutModelArgs)
+		agentexec.PrepareManagedLaunchArgs(agent, args, respArgs, respModel, agentexec.WithoutModelArgs)
 	switch agent {
 	case "codex":
-		launchArgs = InsertBeforeDashDash(launchArgs, codexProvider(MergeManagedArgs(slices.Clone(cleanRespArgs), args, codexValueFlags)))
+		merged := MergeManagedArgs(slices.Clone(cleanRespArgs), args, ValueFlags)
+		provider := ManagedProviderArgs(merged, env, catalog, options)
+		// Codex replaces earlier dotted keys with a later inline table.
+		// Keep the usual order unless the launcher itself overrides a field.
+		if providerOverrides(cleanRespArgs).subkey {
+			launchArgs = slices.Insert(launchArgs, 1, provider...)
+		} else {
+			launchArgs = InsertBeforeDashDash(launchArgs, provider)
+		}
 		if respModel != "" && !hasModelArg {
 			launchArgs = InsertBeforeDashDash(launchArgs, []string{"-m", respModel})
 		}
-		return MergeManagedArgs(launchArgs, args, codexValueFlags)
+		launchArgs = MergeManagedArgs(launchArgs, args, ValueFlags)
+		if len(provider) != 0 {
+			scanProviderOverrides(launchArgs, true)
+		}
+		return launchArgs
 	case "agy":
 		if respModel != "" && !hasModelArg {
 			launchArgs = append(launchArgs, "--model", respModel)

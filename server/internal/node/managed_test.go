@@ -1,6 +1,7 @@
 package node
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/secretref"
 )
+
+func launchArgv(agent string, args, respArgs []string, _, model string, env []string, catalog string) []string {
+	return managedLaunchArgv(agent, args, respArgs, proto.CodexProviderOptions{}, model, env, catalog)
+}
 
 // setManagedEntries replaces the managed catalog from a map keyed by launcher name.
 func setManagedEntries(n *Node, e map[string]proto.ManagedLauncher) {
@@ -312,59 +317,6 @@ func TestManagedClaudeLaunchKeepsPromptFile(t *testing.T) {
 	}
 }
 
-// A managed Codex launcher's gateway reaches codex as a model provider of its own: Codex 0.16x reads neither
-// OPENAI_BASE_URL nor OPENAI_API_KEY for its built-in provider, and went to api.openai.com instead.
-func TestLaunchArgsCodexGateway(t *testing.T) {
-	env := []string{"OPENAI_BASE_URL=http://127.0.0.1:9/v1", "OPENAI_API_KEY=k"}
-	provider := []string{"-c", `model_provider="persona-launcher"`,
-		"-c", `model_providers.persona-launcher={name="Persona launcher",base_url="http://127.0.0.1:9/v1",wire_api="responses",env_key="OPENAI_API_KEY"}`}
-	got := launchArgv("codex", []string{"exec", "--ephemeral", "hi"}, nil, "", "gpt-x", env, "")
-	if want := append(append([]string{"codex"}, provider...), "-m", "gpt-x", "exec", "--ephemeral", "hi"); !slices.Equal(got, want) {
-		t.Fatalf("gateway: got %v, want %v", got, want)
-	}
-	keyless := launchArgv("codex", nil, nil, "", "", env[:1], "")
-	if want := []string{"codex", "-c", `model_provider="persona-launcher"`, "-c", `model_providers.persona-launcher={name="Persona launcher",base_url="http://127.0.0.1:9/v1",wire_api="responses"}`}; !slices.Equal(keyless, want) {
-		t.Fatalf("no key: got %v", keyless)
-	}
-	for _, own := range [][]string{{"-c", "model_provider=mine"}, {"--config=model_provider=\"mine\""}, {"-cmodel_provider=mine"}, {"-c=model_provider=mine"},
-		{"-c", "profile=work"}, {"--config", "profile=work"}, {"--config=profile=work"}, {"-cprofile=work"}, {"-c=profile=work"}, {"-p", "work"}, {"-pwork"}, {"--profile=work"}, {"--oss"}} {
-		if got := launchArgv("codex", own, nil, "", "", env, ""); !slices.Equal(got, append([]string{"codex"}, own...)) {
-			t.Fatalf("own provider %v: got %v", own, got)
-		}
-	}
-	if got := launchArgv("codex", nil, []string{"-c", "model_provider=mine"}, "", "", env, ""); !slices.Equal(got, []string{"codex", "-c", "model_provider=mine"}) {
-		t.Fatalf("the launcher's own provider: got %v", got)
-	}
-	if got := launchArgv("codex", nil, nil, "", "gpt-x", nil, ""); !slices.Equal(got, []string{"codex", "-m", "gpt-x"}) {
-		t.Fatalf("no gateway: got %v", got)
-	}
-	// The gateway's model catalog the node found goes in the provider table, and only there.
-	catalog := "http://127.0.0.1:9/v1/models"
-	withCatalog := launchArgv("codex", []string{"exec", "hi"}, nil, "", "gpt-x", env, catalog)
-	if want := []string{"codex", "-c", `model_provider="persona-launcher"`,
-		"-c", `model_providers.persona-launcher={name="Persona launcher",base_url="http://127.0.0.1:9/v1",wire_api="responses",env_key="OPENAI_API_KEY",model_catalog_url="http://127.0.0.1:9/v1/models"}`,
-		"-m", "gpt-x", "exec", "hi"}; !slices.Equal(withCatalog, want) {
-		t.Fatalf("catalog: got %v, want %v", withCatalog, want)
-	}
-	if got := launchArgv("codex", nil, nil, "", "", env[:1], catalog); !slices.Equal(got, keyless) {
-		t.Fatalf("a keyless provider with a catalog: got %v, want %v", got, keyless) // codex would fetch it with no key
-	}
-	for _, own := range [][]string{{"-c", "model_provider=mine"}, {"-p", "work"}, {"--oss"}} {
-		if got := launchArgv("codex", own, nil, "", "", env, catalog); !slices.Equal(got, append([]string{"codex"}, own...)) {
-			t.Fatalf("own provider %v with a catalog: got %v", own, got)
-		}
-	}
-	if got := launchArgv("codex", nil, nil, "", "gpt-x", nil, catalog); !slices.Equal(got, []string{"codex", "-m", "gpt-x"}) {
-		t.Fatalf("no gateway with a catalog: got %v", got)
-	}
-	// The prompt after "--" is no option, and an option's value is not one either: the gateway still applies.
-	for _, prompt := range [][]string{{"--", "--oss"}, {"--", "-p"}, {"-m", "-p"}, {"exec", "--", "--profile=work"}, {"--", "-c", "profile=work"}, {"-c", "other=x"}} {
-		if got, want := launchArgv("codex", prompt, nil, "", "", env, ""), append(append([]string{"codex"}, provider...), prompt...); !slices.Equal(got, want) {
-			t.Fatalf("prompt %v: got %v", prompt, got)
-		}
-	}
-}
-
 func TestLaunchArgsCodexBeforePromptSeparator(t *testing.T) {
 	got := launchArgv("codex", nil, []string{"--"}, "", "gpt-x", nil, "")
 	if want := []string{"codex", "-m", "gpt-x", "--"}; !slices.Equal(got, want) {
@@ -377,5 +329,26 @@ func TestLaunchArgsCodexBeforePromptSeparator(t *testing.T) {
 	got = launchArgv("codex", []string{"-c", `mcp_servers.persona_reports.command="/bin/p"`, "--", "Inspect"}, []string{"--"}, "", "gpt-x", nil, "")
 	if want := []string{"codex", "-m", "gpt-x", "-c", `mcp_servers.persona_reports.command="/bin/p"`, "--", "Inspect"}; !slices.Equal(got, want) {
 		t.Fatalf("caller flags before managed separator: got %v, want %v", got, want)
+	}
+}
+
+func TestCodexProviderLauncherResponse(t *testing.T) {
+	n := &Node{}
+	l := proto.ManagedLauncher{Name: "gateway", Agent: "codex", BaseURL: "https://gateway.example/v1",
+		CodexProvider: proto.CodexProviderOptions{SupportsWebsockets: proto.BoolFalse, RemoteCompaction: proto.CodexCompactionUnsupported}}
+	n.setManaged([]proto.ManagedLauncher{l})
+	raw, err := json.Marshal(n.launcherEnv(l.Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resp launcherEnvResponse
+	if err := json.Unmarshal(raw, &resp); err != nil || resp.CodexProvider != l.CodexProvider {
+		t.Fatalf("provider options lost on local socket: %v", err)
+	}
+	owner := codexLaunchOwner{launchOwner{agent: "codex"}}
+	argv, _, err := owner.postTicketArgv(l.Name, "", &resp, nil, nil, nil, "")
+	flags := strings.Join(argv, " ")
+	if err != nil || !strings.Contains(flags, "supports_websockets=false") || !strings.Contains(flags, `capabilities={remote_compaction="unsupported"}`) {
+		t.Fatalf("launch = %q: %v", argv, err)
 	}
 }

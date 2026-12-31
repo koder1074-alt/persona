@@ -1,5 +1,6 @@
 {
   "err_no_preset": "没有这个供应商预设（提供它的扩展停用或卸载了？）",
+  "err_codex_provider": "只有 Codex 启动器支持 codex_provider。请将 remote_compaction 设为 v2 或 unsupported，或省略该字段。",
   "err_kind": "接入类型不支持",
   "err_api": "API 协议不支持",
   "err_chat_protocol_change": "此 Chat Completions 供应商不能改为其他协议。请使用支持 Chat Completions 的客户端，或另建供应商。",

@@ -1,5 +1,6 @@
 {
   "err_no_preset": "No such provider preset (was the extension that offers it turned off or uninstalled?)",
+  "err_codex_provider": "Only Codex launchers accept codex_provider. Set remote_compaction to v2 or unsupported, or omit it.",
   "err_kind": "Unsupported connection type",
   "err_api": "Unsupported API protocol",
   "err_chat_protocol_change": "This Chat Completions provider cannot be changed to another protocol. Use a client that supports Chat Completions or add a separate provider.",

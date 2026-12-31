@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/agentexec/light"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // HeaderBindingsEnv carries the header name to generated environment-variable
@@ -85,21 +86,29 @@ func headerBindings(env []string) map[string]string {
 	return bindings
 }
 
+const providerKey = "model_providers.persona-launcher"
+
 // ManagedProviderArgs point a managed Codex launcher's codex at its gateway:
 // a model provider of Persona's own, read from the OPENAI_BASE_URL and
 // OPENAI_API_KEY the launcher sets. Codex 0.16x no longer reads those two for
 // its built-in OpenAI provider: it went to api.openai.com over a WebSocket,
-// without the key, and every turn ended in "Reconnecting... 5/5". A provider
-// of its own also talks plain HTTP, which a gateway answers. None when the
+// without the key, and every turn ended in "Reconnecting... 5/5". None when the
 // launcher names no gateway, or its arguments choose a provider or profile
 // themselves. With a key and catalog (the gateway's model catalog URL the
 // node found, codex_catalog.go) the provider has its model_catalog_url too,
 // so codex lists the gateway's models and runs them with the gateway's windows
 // and thinking levels; without, the arguments are what they always were.
-func ManagedProviderArgs(args, env []string, catalog string) []string {
+func ManagedProviderArgs(args, env []string, catalog string, options proto.CodexProviderOptions) []string {
 	base := envValue(env, "OPENAI_BASE_URL")
-	if base == "" || ChoosesProvider(args) {
+	overrides := providerOverrides(args)
+	if base == "" || overrides.chosen {
 		return nil
+	}
+	if overrides.websockets {
+		options.SupportsWebsockets = proto.BoolUnset
+	}
+	if overrides.compaction {
+		options.RemoteCompaction = ""
 	}
 	bindings := headerBindings(env)
 	if modelhttp.OpenCodeGo(base) && envValue(env, OpenCodeSessionEnv) != "" {
@@ -114,17 +123,34 @@ func ManagedProviderArgs(args, env []string, catalog string) []string {
 			bindings[modelhttp.OpenCodeSessionHeader] = OpenCodeSessionEnv
 		}
 	}
-	return ProviderArgs(base, envValue(env, "OPENAI_API_KEY") != "", catalog, bindings)
+	return ProviderArgs(base, envValue(env, "OPENAI_API_KEY") != "", catalog, bindings, options)
 }
 
 // ChoosesProvider reports whether Codex's options in args pick a model provider
 // or profile themselves (-c model_provider=…, in any spelling, -p / --profile,
 // --oss). Options end at "--": what follows is the prompt, whatever it says.
 func ChoosesProvider(args []string) bool {
+	return providerOverrides(args).chosen
+}
+
+// A provider table replaces every earlier field. Dotted keys only replace
+// their own settings, so the other managed defaults still apply.
+type providerFlags struct {
+	chosen, subkey, websockets, compaction bool
+}
+
+func providerOverrides(args []string) providerFlags {
+	return scanProviderOverrides(args, false)
+}
+
+// Only normalize the final, owned argv. Codex splits -c keys on dots and
+// treats quotes around a provider id as literal characters in its name.
+func scanProviderOverrides(args []string, normalize bool) providerFlags {
+	var flags providerFlags
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if a == "--" {
-			return false
+			return flags
 		}
 		if !strings.HasPrefix(a, "-") || a == "-" {
 			continue
@@ -135,18 +161,40 @@ func ChoosesProvider(args []string) bool {
 		} else if len(a) > 2 { // -cKEY=V, -pNAME: a short option with its value attached
 			flag, val, attached = a[:2], strings.TrimPrefix(a[2:], "="), true
 		}
-		if !attached && ValueFlags[flag] && i+1 < len(args) {
+		if !attached && ValueFlags[flag] && i+1 < len(args) && args[i+1] != "--" {
 			i++
 			val = args[i]
 		}
-		key, _, _ := strings.Cut(val, "=")
-		trimmedKey := strings.TrimSpace(key)
-		switch {
-		case flag == "--oss", flag == "-p", flag == "--profile":
-			return true
-		case (flag == "-c" || flag == "--config") && (trimmedKey == "model_provider" || trimmedKey == "profile"):
-			return true
+		switch flag {
+		case "--oss", "-p", "--profile":
+			flags.chosen = true
+		case "-c", "--config":
+			key, _, _ := strings.Cut(val, "=")
+			key = strings.TrimSpace(key)
+			switch key {
+			case "model_provider", "profile", "model_providers", providerKey:
+				flags.chosen = true
+				continue
+			}
+			for _, quoted := range []string{`model_providers."persona-launcher".`, "model_providers.'persona-launcher'."} {
+				if suffix, ok := strings.CutPrefix(key, quoted); ok {
+					key = providerKey + "." + suffix
+					if normalize {
+						args[i] = strings.Replace(args[i], quoted, providerKey+".", 1)
+					}
+					break
+				}
+			}
+			if strings.HasPrefix(key, providerKey+".") {
+				flags.subkey = true
+			}
+			switch key {
+			case providerKey + ".supports_websockets":
+				flags.websockets = true
+			case providerKey + ".capabilities", providerKey + ".capabilities.remote_compaction":
+				flags.compaction = true
+			}
 		}
 	}
-	return false
+	return flags
 }

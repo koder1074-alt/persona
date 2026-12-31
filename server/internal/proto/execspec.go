@@ -628,6 +628,8 @@ type ChannelRuntimeSettings struct {
 	Runtime string `json:"runtime,omitempty"`
 	// API is the direct API ("messages", "responses", "chat"); empty for a runtime.
 	API string `json:"api,omitempty"`
+	// CodexProvider replaces the Codex gateway options as a unit. An empty object clears them.
+	CodexProvider *CodexProviderOptions `json:"codex_provider,omitempty"`
 	// Alias (read-only) is the launcher name it runs under.
 	Alias string `json:"alias,omitempty"`
 	// Model is the default model; empty: the runtime's own.

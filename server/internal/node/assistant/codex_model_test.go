@@ -489,14 +489,14 @@ func (f *fakeCodexCommandDeps) CodexCatalog(proto.ManagedLauncher) string { retu
 func (f *fakeCodexCommandDeps) ManagedEnv(l proto.ManagedLauncher) []string {
 	return []string{"OPENAI_BASE_URL=" + l.LaunchBaseURL(), "OPENAI_API_KEY=test-key"}
 }
-func (f *fakeCodexCommandDeps) LaunchArgv(agent string, _, _ []string, _, respModel string, _ []string, _ string) []string {
-	f.gotModel = respModel
-	if respModel != "" {
-		return []string{agent, "-m", respModel}
+func (f *fakeCodexCommandDeps) LaunchArgv(provider proto.ManagedLauncher, args []string, model string, _ []string, _ string) []string {
+	f.gotModel = model
+	prefix := []string{provider.Agent}
+	if model != "" {
+		prefix = append(prefix, "-m", model)
 	}
-	return []string{agent}
+	return append(prefix, args...)
 }
-func (f *fakeCodexCommandDeps) LauncherDefaultEffort(proto.ManagedLauncher) string         { return "" }
 func (f *fakeCodexCommandDeps) EnvClearFor(proto.ManagedLauncher) []string                 { return nil }
 func (f *fakeCodexCommandDeps) OtherSpelling(string) []string                              { return nil }
 func (f *fakeCodexCommandDeps) ShellEnvCarriers([]string) ([]string, []string)             { return nil, nil }

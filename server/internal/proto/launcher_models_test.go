@@ -32,3 +32,26 @@ func TestPanesResponseJSON(t *testing.T) {
 		t.Errorf("json = %s, %v", b, err)
 	}
 }
+
+func TestCodexProviderOptionsWire(t *testing.T) {
+	var launcher ManagedLauncher
+	if err := json.Unmarshal([]byte(`{"name":"gateway","agent":"codex","args":["--search"]}`), &launcher); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(launcher)
+	if err != nil || strings.Contains(string(raw), "codex_provider") {
+		t.Fatalf("legacy launcher changed: %s, %v", raw, err)
+	}
+	launcher.CodexProvider = CodexProviderOptions{SupportsWebsockets: BoolFalse, RemoteCompaction: CodexCompactionV2}
+	raw, err = json.Marshal(launcher)
+	if err != nil || !strings.Contains(string(raw), `"codex_provider":{"supports_websockets":false,"remote_compaction":"v2"}`) {
+		t.Fatalf("explicit false lost: %s, %v", raw, err)
+	}
+	var legacy struct {
+		Name string   `json:"name"`
+		Args []string `json:"args"`
+	}
+	if err := json.Unmarshal(raw, &legacy); err != nil || legacy.Name != "gateway" || len(legacy.Args) != 1 || legacy.Args[0] != "--search" {
+		t.Fatalf("older node read %+v: %v", legacy, err)
+	}
+}

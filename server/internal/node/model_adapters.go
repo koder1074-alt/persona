@@ -133,7 +133,7 @@ func (f launcherFacts) PassesModel(ctx context.Context, name string) error {
 func (f launcherFacts) Run(ctx context.Context, name string, fresh bool) (agentexec.LauncherRun, bool) {
 	if m, ok := f.n.managed.Launcher(name); ok {
 		env := managedEnv(m)
-		argv := launchArgv(m.AgentType(), nil, m.Args, "", m.Model, env, "")
+		argv := managedLaunchArgv(m.AgentType(), nil, m.Args, m.CodexProvider, m.Model, env, "")
 		return agentexec.LauncherRun{Agent: m.AgentType(), Args: argv[1:], Env: envListToMap(env),
 			Shell: envListToMap(withoutEnv(os.Environ(), envClearFor(m)))}, true
 	}

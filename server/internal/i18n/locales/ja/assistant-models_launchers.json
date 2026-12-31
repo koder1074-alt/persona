@@ -1,5 +1,6 @@
 {
   "err_no_preset": "このプロバイダーのプリセットはありません（提供している拡張機能がオフか、アンインストールされていませんか？）",
+  "err_codex_provider": "codex_provider は Codex ランチャーでのみ使用できます。remote_compaction に v2 または unsupported を指定するか、この項目を省略してください。",
   "err_kind": "対応していない接続の種類です",
   "err_api": "対応していないAPIプロトコルです",
   "err_chat_protocol_change": "このChat Completionsプロバイダーは別のプロトコルに変更できません。Chat Completions対応のクライアントを使うか、別のプロバイダーを追加してください。",

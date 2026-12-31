@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/proto"
 	"pgregory.net/rapid"
 )
 
@@ -115,11 +116,7 @@ func TestBuildManagedLaunchArgvDashPrefixedPromptInjection(t *testing.T) {
 		t.Run("managed_separator/"+prompt, func(t *testing.T) {
 			caller := append(slices.Clone(reportArgs), "--", prompt)
 			got := BuildManagedLaunchArgv(
-				"codex", caller, []string{"--"}, "", "default-model",
-				func(argv []string) []string { return argv },
-				func([]string) []string { return nil },
-				testCodexValueFlags,
-				nil,
+				"codex", caller, []string{"--"}, proto.CodexProviderOptions{}, "default-model", nil, "", nil,
 			)
 			want := []string{"codex", "-m", "default-model", "-c", `sandbox_mode="read-only"`, "--", prompt}
 			if !slices.Equal(got, want) {
@@ -136,11 +133,7 @@ func TestBuildManagedLaunchArgvDashPrefixedPromptInjection(t *testing.T) {
 		t.Run("managed_no_separator/"+prompt, func(t *testing.T) {
 			caller := append(slices.Clone(reportArgs), "--", prompt)
 			got := BuildManagedLaunchArgv(
-				"codex", caller, []string{"-m", "launcher-model"}, "", "default-model",
-				func(argv []string) []string { return argv },
-				func([]string) []string { return nil },
-				testCodexValueFlags,
-				nil,
+				"codex", caller, []string{"-m", "launcher-model"}, proto.CodexProviderOptions{}, "default-model", nil, "", nil,
 			)
 			want := []string{"codex", "-m", "launcher-model", "-c", `sandbox_mode="read-only"`, "--", prompt}
 			if !slices.Equal(got, want) {

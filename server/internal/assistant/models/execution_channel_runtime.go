@@ -50,6 +50,9 @@ func runtimeSettingsOf(r ChannelRun) proto.ChannelRuntimeSettings {
 		SubagentForce: flag(r.SubagentForce), OpusModel: str(r.OpusModel), SonnetModel: str(r.SonnetModel),
 		HaikuModel: str(r.HaikuModel), FableModel: str(r.FableModel), CompactWindow: num(r.CompactWindow),
 		MaxContext: num(r.MaxContext), DisableOneMillionSuffix: flag(r.DisableOneMillionSuffix)}
+	if r.CodexProvider != (proto.CodexProviderOptions{}) {
+		s.CodexProvider = &r.CodexProvider
+	}
 	if len(r.Args) > 0 {
 		args := slices.Clone(r.Args)
 		s.Args = &args
@@ -169,6 +172,12 @@ func applyRuntimeSetting(n *ChannelAliasName, s proto.ChannelRuntimeSettings, rc
 	}
 	if s.DisableOneMillionSuffix != proto.BoolUnset {
 		n.DisableOneMillionSuffix = s.DisableOneMillionSuffix == proto.BoolTrue
+	}
+	if s.CodexProvider != nil {
+		if n.Runtime != "codex" || !s.CodexProvider.RemoteCompaction.Valid() {
+			return bad
+		}
+		n.CodexProvider = *s.CodexProvider
 	}
 	if s.Args != nil && !slices.Equal(*s.Args, n.Args) {
 		if len(*s.Args) > maxRuntimeArgs {

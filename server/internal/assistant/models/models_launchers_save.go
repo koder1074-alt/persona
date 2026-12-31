@@ -75,6 +75,8 @@ type LauncherInput struct {
 	TimeoutMS     *int                   `json:"timeout_ms"`
 	CompactWindow *int                   `json:"compact_window"`
 	MaxContext    *int                   `json:"max_context"`
+
+	CodexProvider *proto.CodexProviderOptions `json:"codex_provider,omitempty"`
 	// DisableOneMillionSuffix opts out of the node's automatic "[1m]" marker for a relay whose catalog uses bare IDs.
 	DisableOneMillionSuffix *bool   `json:"disable_one_million_suffix"`
 	Effort                  *string `json:"effort"`
@@ -381,6 +383,9 @@ func (in LauncherInput) Check() error {
 	if proto.IsExternalLauncher(in.Name) {
 		return i18n.Err("external-adapter.purpose_unsupported")
 	}
+	if in.CodexProvider != nil && (in.Agent != "codex" || in.Kind == "api" || in.local() || !in.CodexProvider.RemoteCompaction.Valid()) {
+		return i18n.Err("assistant-models_launchers.err_codex_provider")
+	}
 	if in.local() && in.Kind != proto.KindFallback {
 		if in.Fallbacks != nil && len(*in.Fallbacks) > 0 {
 			return fallback.ErrUnsupportedFields
@@ -665,6 +670,11 @@ func (c *Component) SaveLauncher(ctx context.Context, in LauncherInput, old *Sto
 	// Stored as the agent reaches it (the address Test connection called): a pasted ".../v1" would run as /v1/v1/messages.
 	l.BaseURL = l.LaunchBaseURL()
 	l.Args = in.Args
+	if l.AgentType() != "codex" {
+		l.CodexProvider = proto.CodexProviderOptions{}
+	} else if in.CodexProvider != nil {
+		l.CodexProvider = *in.CodexProvider
+	}
 	if in.Local != nil {
 		l.Local = *in.Local
 	}
@@ -916,7 +926,7 @@ func (in LauncherInput) hasNonFallbackFields() bool {
 		in.OpusModel != nil || in.SonnetModel != nil || in.HaikuModel != nil || in.FableModel != nil ||
 		in.SubagentForce != nil || in.Headers != nil || in.Env != nil || in.Proxy != nil || in.NoProxy != nil ||
 		in.TimeoutMS != nil || in.CompactWindow != nil || in.MaxContext != nil ||
-		in.DisableOneMillionSuffix != nil || in.Effort != nil ||
+		in.CodexProvider != nil || in.DisableOneMillionSuffix != nil || in.Effort != nil ||
 		(in.ViaMachine != nil && strings.TrimSpace(*in.ViaMachine) != "") || in.Share != nil ||
 		in.ScopeMachines != nil || in.Delivery != nil || in.OwnService != nil ||
 		len(in.MachineKeys) > 0 || len(in.MachineKeyReferences) > 0 || in.Local != nil || in.Program != nil

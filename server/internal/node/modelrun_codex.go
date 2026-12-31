@@ -80,7 +80,7 @@ func (n *Node) modelRunCodexCommand(ctx context.Context, launcher string, args [
 			}
 			respArgs = append(append([]string(nil), launchArgs...), provider.Args...)
 		}
-		argv := launchArgv("codex", args, respArgs, "", provider.Model, managed, "")
+		argv := managedLaunchArgv("codex", args, respArgs, provider.CodexProvider, provider.Model, managed, "")
 		argv[0] = bin
 		cmd, err := n.resolvedCodexCommand(ctx, bin, argv, withOpGuardEnv(env, n.dir), dir, input)
 		return cmd, true, err

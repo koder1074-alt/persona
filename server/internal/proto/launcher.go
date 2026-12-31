@@ -378,6 +378,24 @@ type LauncherEnv struct {
 	Value string `json:"value"`
 }
 
+// CodexProviderOptions describes a managed Responses gateway. The zero value
+// leaves both decisions to Codex.
+type CodexProviderOptions struct {
+	SupportsWebsockets OptionalBool          `json:"supports_websockets,omitempty"`
+	RemoteCompaction   CodexRemoteCompaction `json:"remote_compaction,omitempty"`
+}
+
+type CodexRemoteCompaction string
+
+const (
+	CodexCompactionUnsupported CodexRemoteCompaction = "unsupported"
+	CodexCompactionV2          CodexRemoteCompaction = "v2"
+)
+
+func (m CodexRemoteCompaction) Valid() bool {
+	return m == "" || m == CodexCompactionUnsupported || m == CodexCompactionV2
+}
+
 // ManagedLauncher is a launcher kept by the hub (Settings › Models): what `personad launch <name>` sets before it runs claude.
 // The key only goes to nodes (in memory), never to the app.
 const KindFallback = "fallback"
@@ -404,6 +422,8 @@ type ManagedLauncher struct {
 	CustomModel            string `json:"custom_model,omitempty"`
 	CustomModelName        string `json:"custom_model_name,omitempty"`
 	CustomModelDescription string `json:"custom_model_description,omitempty"`
+	// CodexProvider applies only to the generated Codex provider table.
+	CodexProvider CodexProviderOptions `json:"codex_provider,omitzero"`
 	// Args go before the caller's (e.g. --dangerously-skip-permissions).
 	Args   []string `json:"args,omitempty"`
 	APIKey string   `json:"api_key,omitempty"`

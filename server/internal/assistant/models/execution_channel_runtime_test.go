@@ -360,3 +360,96 @@ func TestRemovedDiscoveredModelStaysRemoved(t *testing.T) {
 		t.Fatalf("beta was not brought back: %+v %v", c.Models, c.DiscoveryRemoved)
 	}
 }
+
+func TestCodexProviderRuntimeSettings(t *testing.T) {
+	s, mux := launcherTestService(t)
+	ctx := context.Background()
+	const path = "/api/v1/execution/channels/gw"
+	const base = `{"base_url":"https://gateway.example","endpoints":[{"protocol":"openai_responses","api":true},{"protocol":"anthropic_messages"}],"model_policy":{"mode":"passthrough"}`
+	put := func(extra string) {
+		t.Helper()
+		if code, raw := launcherCall(t, mux, "PUT", path, base+extra+"}"); code != 200 {
+			t.Fatal(code, raw)
+		}
+	}
+	put(`,"api_key":"` + fakeKey + `","runtime_settings":[{"runtime":"codex","codex_provider":{"supports_websockets":false,"remote_compaction":"v2"},"args":["--config=model_context_window=200000"]}]`)
+	put("")
+	put(`,"runtime_settings":[{"runtime":"codex","model":"sample"}]`)
+	want := proto.CodexProviderOptions{SupportsWebsockets: proto.BoolFalse, RemoteCompaction: proto.CodexCompactionV2}
+	stored, err := s.ReadStoredLaunchers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := s.NodeLaunchers(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(node, func(l proto.ManagedLauncher) bool { return l.Name == "gw-codex" })
+	if i < 0 || node[i].CodexProvider != want || !slices.Equal(node[i].Args, []string{"--config=model_context_window=200000"}) {
+		t.Fatalf("missing Codex launch settings at index %d", i)
+	}
+	for _, l := range node {
+		if l.AgentType() != "codex" && l.CodexProvider != (proto.CodexProviderOptions{}) {
+			t.Fatalf("options leaked to %q", l.Name)
+		}
+	}
+	settings := storedChannelNamedB1(t, s, "gw").View(s.RuntimeCaps(ctx)).RuntimeSettings
+	j := slices.IndexFunc(settings, func(r proto.ChannelRuntimeSettings) bool { return r.Runtime == "codex" })
+	if j < 0 || settings[j].CodexProvider == nil || *settings[j].CodexProvider != want {
+		t.Fatalf("settings = %+v", settings)
+	}
+	for _, setting := range []string{
+		`{"runtime":"claude","codex_provider":{"supports_websockets":false}}`,
+		`{"api":"responses","codex_provider":{"remote_compaction":"v2"}}`,
+		`{"runtime":"codex","codex_provider":{"remote_compaction":"disabled"}}`,
+		`{"runtime":"codex","codex_provider":{"remote_compaction":false}}`,
+		`{"runtime":"codex","codex_provider":{"supports_websockets":"false"}}`,
+	} {
+		if code, raw := launcherCall(t, mux, "PUT", path, base+`,"runtime_settings":[`+setting+`]}`); code != 400 {
+			t.Errorf("accepted %s: %d %s", setting, code, raw)
+		}
+	}
+	before, _ := s.ManagedNamed(ctx, "gw-codex")
+	if before.CodexProvider != want {
+		t.Fatal("refused save changed options")
+	}
+	put(`,"runtime_settings":[{"runtime":"codex","codex_provider":{}}]`)
+	after, _ := s.ManagedNamed(ctx, "gw-codex")
+	raw, err := json.Marshal(after.ManagedLauncher)
+	if err != nil || strings.Contains(string(raw), "codex_provider") || after.ProcRevFor("") == before.ProcRevFor("") {
+		t.Fatalf("clearing options must restore the old wire shape and change the process revision: %v", err)
+	}
+}
+
+func TestCodexProviderLauncherAndFold(t *testing.T) {
+	s, mux := launcherTestService(t)
+	ctx := context.Background()
+	const input = `{"name":"relay","agent":"codex","base_url":"https://gateway.example","model":"sample"`
+	if code, raw := launcherCall(t, mux, "POST", "/api/v1/launchers", input+`,"codex_provider":{"supports_websockets":true,"remote_compaction":"unsupported"}}`); code != 200 {
+		t.Fatal(code, raw)
+	}
+	if code, raw := launcherCall(t, mux, "PUT", "/api/v1/launchers/relay", input+"}"); code != 200 {
+		t.Fatal(code, raw)
+	}
+	l, ok := s.ManagedNamed(ctx, "relay")
+	want := proto.CodexProviderOptions{SupportsWebsockets: proto.BoolTrue, RemoteCompaction: proto.CodexCompactionUnsupported}
+	if !ok || launcherView(l).CodexProvider != want {
+		t.Fatal("launcher options did not survive update")
+	}
+	c := StoredChannel{Name: "gw", BaseURL: l.BaseURL, Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolOpenAIResponses}}}
+	caps := s.RuntimeCaps(ctx)
+	if err := c.foldLauncher(l, proto.ChannelReplaceSlot{}, caps, nil); err != nil {
+		t.Fatal(err)
+	}
+	c.KeepAliasName(ChannelAliasName{Runtime: "codex", Name: "relay"})
+	if len(c.AliasNames) != 1 || c.AliasNames[0].CodexProvider != want {
+		t.Fatal("legacy binding lost folded options")
+	}
+	for _, body := range []string{
+		input + `,"codex_provider":{"remote_compaction":"unknown"}}`,
+		`{"agent":"claude","base_url":"https://gateway.example","model":"sample","codex_provider":{"supports_websockets":false}}`,
+	} {
+		code, raw := launcherCall(t, mux, "PUT", "/api/v1/launchers/relay", body)
+		refusedWith(t, body, code, raw, i18n.Err("assistant-models_launchers.err_codex_provider"))
+	}
+}

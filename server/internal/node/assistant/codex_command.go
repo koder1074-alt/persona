@@ -23,8 +23,7 @@ type W123BCodexCommandDeps interface {
 	ManagedLauncher(name string) (proto.ManagedLauncher, bool)
 	CodexCatalog(l proto.ManagedLauncher) string
 	ManagedEnv(l proto.ManagedLauncher) []string
-	LaunchArgv(agent string, args, respArgs []string, respEffort, respModel string, respEnv []string, catalog string) []string
-	LauncherDefaultEffort(l proto.ManagedLauncher) string
+	LaunchArgv(provider proto.ManagedLauncher, args []string, model string, env []string, catalog string) []string
 	EnvClearFor(l proto.ManagedLauncher) []string
 	OtherSpelling(key string) []string
 	ShellEnvCarriers(assignments []string) (args, env []string)
@@ -50,8 +49,8 @@ func CodexAssistantCommand(d W123BCodexCommandDeps, shell, launcher string, args
 			if model == "" && !resume && NeedsManagedCodexCatalogModel(provider, managed) {
 				model = PickManagedCodexCatalogModel(provider.Models)
 			}
-			prefix := d.LaunchArgv("codex", nil, provider.Args, d.LauncherDefaultEffort(provider), model, managed, catalog)
-			args = append(append(prefix[1:], args...), "app-server")
+			prefix := d.LaunchArgv(provider, args, model, managed, catalog)
+			args = append(prefix[1:], "app-server")
 			env = identity.Environment(d.ClearEnv(env, d.EnvClearFor(provider)), managed...)
 			command, routeCodex = "& 'codex'", true
 			env = append(env, d.PowerShellManagedEnvironment(managed))
@@ -69,10 +68,10 @@ func CodexAssistantCommand(d W123BCodexCommandDeps, shell, launcher string, args
 		if model == "" && !resume && NeedsManagedCodexCatalogModel(provider, managed) {
 			model = PickManagedCodexCatalogModel(provider.Models)
 		}
-		prefix := d.LaunchArgv("codex", nil, provider.Args, d.LauncherDefaultEffort(provider), model, managed, catalog)
+		prefix := d.LaunchArgv(provider, args, model, managed, catalog)
 		// Keep the assistant's process and provider flags before app-server. Running
 		// personad launch here bypasses the shell's codex wrapper and starts a TUI.
-		args = append(append(prefix[1:], args...), "app-server")
+		args = append(prefix[1:], "app-server")
 		script = codexstart.AssistantPathPrelude + `if [[ -n "${PERSONA_MODEL_SOURCE_BIN-}" && -n "${PERSONA_MODEL_SOURCE_HOSTS-}" ]]; then "${PERSONA_MODEL_SOURCE_BIN}" model-source codex "$@"; else builtin command codex "$@"; fi`
 		env = identity.Environment(d.ClearEnv(env, d.EnvClearFor(provider)), managed...)
 		var proxies []string

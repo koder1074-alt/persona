@@ -113,6 +113,39 @@ becomes the alias name of its runtime or API, its Base URL its protocol's endpoi
 its endpoint `api`. The bindings are never written again (`proto.LegacyChannelBinding`,
 `docs/protocol/rolling-upgrade-compatibility.md`).
 
+#### Managed Codex gateways
+
+For an OpenAI-compatible Responses gateway, set `codex_provider` on a managed launcher with `agent` set to
+`codex`, or on the Codex entry in a channel's `runtime_settings`. For example, this channel setting selects
+HTTP for a gateway that returns 405 on WebSocket upgrades and supports remote compaction.
+
+```json
+{
+  "runtime_settings": [{
+    "runtime": "codex",
+    "codex_provider": {"supports_websockets": false, "remote_compaction": "v2"}
+  }]
+}
+```
+
+- `supports_websockets` is a boolean. Set it to `true` to advertise WebSocket support.
+- `remote_compaction` sets `capabilities.remote_compaction` in the generated provider table. Use `"v2"` for
+  a gateway that supports the compact endpoint or `"unsupported"` to disable remote compaction.
+
+Each option is optional. A save replaces the whole `codex_provider` object. Omit the object to keep it or
+send `{}` to restore Codex defaults. Older nodes ignore it. Use a Codex CLI that understands the options
+(verified with 0.180.0).
+
+An explicit provider or profile skips the generated table. Codex replaces earlier dotted settings when it reads
+a whole provider table, so Persona places the table before any launcher overrides under
+`model_providers.persona-launcher.*`, including `base_url` and `env_http_headers`. Caller options follow the
+launcher options and win on the same key. Persona accepts single or double quotes around the provider ID in
+these dotted keys and removes them for the CLI. Text after `--` stays untouched.
+
+For example, `--config=model_providers.persona-launcher.supports_websockets=false` in `args` leaves the compaction
+choice intact. Use the same single-argument form for independent settings such as `--config=model_context_window=200000`,
+`--config=model_auto_compact_token_limit=150000` and `--config=project_doc_max_bytes=64000`.
+
 ### Channel credentials
 
 A managed channel's key belongs to the channel (`execution_channel_credentials.go`). It is sealed with the manager's

@@ -93,13 +93,15 @@ type ChannelAliasName struct {
 	FableModel              string   `json:"fable_model,omitempty"`
 	MaxContext              int      `json:"max_context,omitempty"`
 	DisableOneMillionSuffix bool     `json:"disable_one_million_suffix,omitempty"`
+
+	CodexProvider proto.CodexProviderOptions `json:"codex_provider,omitzero"`
 }
 
 // tuned says n carries launch tuning of its own.
 func (n ChannelAliasName) tuned() bool {
 	return n.SmallModel != "" || n.CompactWindow != 0 || len(n.Args) > 0 || n.SubagentModel != "" || n.SubagentForce ||
 		n.OpusModel != "" || n.SonnetModel != "" || n.HaikuModel != "" || n.FableModel != "" || n.MaxContext != 0 ||
-		n.DisableOneMillionSuffix
+		n.DisableOneMillionSuffix || n.CodexProvider != (proto.CodexProviderOptions{})
 }
 
 // withTuningOf is n with o's launch tuning in place of its own.
@@ -108,6 +110,7 @@ func (n ChannelAliasName) withTuningOf(o ChannelAliasName) ChannelAliasName {
 	n.SubagentModel, n.SubagentForce, n.MaxContext = o.SubagentModel, o.SubagentForce, o.MaxContext
 	n.OpusModel, n.SonnetModel, n.HaikuModel, n.FableModel = o.OpusModel, o.SonnetModel, o.HaikuModel, o.FableModel
 	n.DisableOneMillionSuffix = o.DisableOneMillionSuffix
+	n.CodexProvider = o.CodexProvider
 	return n
 }
 
@@ -462,7 +465,7 @@ func (c StoredChannel) Alias(r ChannelRun) StoredLauncher {
 		Channel: c.Name, Models: c.providerModelsFor(r.Protocol), SmallModel: r.SmallModel, CompactWindow: r.CompactWindow,
 		Args: slices.Clone(r.Args), SubagentModel: r.SubagentModel, SubagentForce: r.SubagentForce, OpusModel: r.OpusModel,
 		SonnetModel: r.SonnetModel, HaikuModel: r.HaikuModel, FableModel: r.FableModel, MaxContext: r.MaxContext,
-		DisableOneMillionSuffix: r.DisableOneMillionSuffix}
+		DisableOneMillionSuffix: r.DisableOneMillionSuffix, CodexProvider: r.CodexProvider}
 	if r.API != "" {
 		l.Kind = "api"
 	}
@@ -974,6 +977,9 @@ func (c *StoredChannel) foldLauncher(l StoredLauncher, slot proto.ChannelReplace
 		if rc, ok := caps[n.Runtime]; ok && rc.Managed {
 			p, _ = c.runtimeProtocol(rc)
 		}
+	}
+	if n.Runtime == "codex" {
+		n.CodexProvider = l.CodexProvider
 	}
 	if p == "" || slices.ContainsFunc(folded, n.sameSlot) || !c.placeBaseURL(p, l.BaseURL) {
 		return i18n.Err("assistant-execution.err_replace", i18n.Args{"launcher": l.Name, "channel": c.Name})
