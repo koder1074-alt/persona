@@ -227,3 +227,26 @@ func TestUnrelatedProviderKeysKeepOrder(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
+
+func TestQuotedWholeProviderTableIsDistinctLiteral(t *testing.T) {
+	env := []string{"OPENAI_BASE_URL=https://gateway.example/v1"}
+	for _, id := range []string{`"persona-launcher"`, `'persona-launcher'`} {
+		whole := providerConfigArgs(0, "model_providers."+id, `{base_url="https://literal.example/v1"}`)
+		caller := []string{"-c", "model_context_window=200000"}
+		before := slices.Clone(caller)
+		got := BuildManagedLaunchArgv("codex", caller, whole, proto.CodexProviderOptions{}, "", env, "", nil)
+		want := slices.Concat([]string{"codex"}, whole, ManagedProviderArgs(nil, env, "", proto.CodexProviderOptions{}), caller)
+		if !slices.Equal(got, want) || !slices.Equal(caller, before) {
+			t.Errorf("quoted whole table %s: got %q, want %q", id, got, want)
+		}
+		if flags := scanProviderOverrides(slices.Clone(whole), false); flags.chosen || flags.subkey {
+			t.Errorf("quoted whole table %s was classified as the managed provider: %+v", id, flags)
+		}
+	}
+
+	launcher := []string{"-c", `model_providers.'persona-launcher'.base_url="https://literal.example/v1"`}
+	got := ManagedProviderArgs(launcher, env, "", proto.CodexProviderOptions{})
+	if len(got) != 4 {
+		t.Errorf("a literal quoted provider table suppressed the managed table: %q", got)
+	}
+}

@@ -149,7 +149,9 @@ An explicit provider or profile skips the generated table. Codex replaces earlie
 a whole provider table, so Persona places the table before any launcher overrides under
 `model_providers.persona-launcher.*`, including `base_url` and `env_http_headers`. Caller options follow the
 launcher options and win on the same key. Persona accepts single or double quotes around the provider ID in
-these dotted keys and removes them for the CLI. Text after `--` stays untouched.
+these dotted keys and removes them for the CLI. A quoted whole table such as
+`model_providers."persona-launcher"` remains a distinct literal provider and is not rewritten. Text after `--` stays
+untouched.
 
 For example, `--config=model_providers.persona-launcher.supports_websockets=false` in `args` leaves the compaction
 choice intact. Use the same single-argument form for independent settings such as `--config=model_context_window=200000`,
