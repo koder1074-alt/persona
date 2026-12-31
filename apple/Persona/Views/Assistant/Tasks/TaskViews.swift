@@ -134,6 +134,8 @@ enum TaskPlace {
     var ultra: [Int: Bool] = [:]
     /// Pending edits applied before calling permission-start.
     var edits: [PlanTask]? = nil
+    /// Conflict rows whose previous edit-driven participation was invalidated by a fresh 409.
+    private var conflictClearedEditedIndices: Set<Int> = []
     /// Latest permission preview from `POST /api/v1/task-plans/{id}/permission-preview`.
     var preview: PlanPermissionReview? = nil
     var previewKey = ""
@@ -144,6 +146,68 @@ enum TaskPlace {
     /// Rows the owner confirmed on their own (owner_confirmable): index → the preview revision confirmed; a new preview
     /// of the row asks again.
     var ownerConfirmed: [Int: String] = [:]
+    /// Per-task Start anyway choices for suspected overlaps, keyed by original task index.
+    var overlapOverrides: [Int: Bool] = [:]
+
+    func resolution(for plan: TaskPlan, runtimeConflicts: [PlanTaskOverlap] = []) -> PlanOverlapResolution {
+        PlanOverlapResolution(plan: plan, runtimeConflicts: runtimeConflicts, overrides: overlapOverrides,
+                              editedIndices: editedIndices(for: plan))
+    }
+
+    func setOverlapStartAnyway(_ startAnyway: Bool, index: Int) {
+        overlapOverrides[index] = startAnyway
+        ownerConfirmed[index] = nil
+    }
+
+    /// A fresh 409 finding invalidates a previous explicit override for exactly the conflicting rows.
+    func clearOverrides(for conflicts: [PlanTaskOverlap]) {
+        for overlap in conflicts {
+            overlapOverrides.removeValue(forKey: overlap.taskIndex)
+            ownerConfirmed.removeValue(forKey: overlap.taskIndex)
+        }
+    }
+
+    /// Only fields editable in PlanEditSheet count as an edit; applying an unchanged draft keeps the old pre-skips.
+    private func editedIndices(for plan: TaskPlan) -> Set<Int> {
+        guard let edits else { return [] }
+        var result: Set<Int> = []
+        for (index, edited) in edits.enumerated() where plan.tasks.indices.contains(index) {
+            let original = plan.tasks[index]
+            if Self.taskWasEdited(original, edited) { result.insert(index) }
+        }
+        return result.subtracting(conflictClearedEditedIndices)
+    }
+
+    func applyDirectEdits(plan: TaskPlan, edits: [PlanTask]) {
+        self.edits = edits
+        for (index, edited) in edits.enumerated() where plan.tasks.indices.contains(index)
+            && Self.taskWasEdited(plan.tasks[index], edited) {
+            conflictClearedEditedIndices.remove(index)
+        }
+    }
+
+    func applyPreviewEdits(_ edits: [PlanTask]) {
+        self.edits = edits
+        permissionChanged = false
+        conflictClearedEditedIndices.subtract(edits.indices)
+    }
+
+    private static func taskWasEdited(_ original: PlanTask, _ edited: PlanTask) -> Bool {
+        edited.title != original.title || edited.prompt != original.prompt
+            || edited.machine != original.machine || edited.cwd != original.cwd
+            || edited.model != original.model || edited.permission != original.permission
+    }
+
+    func makePreviewKey(for plan: TaskPlan, edits: [PlanTask]?, resolution: PlanOverlapResolution) -> String {
+        let deferred = plan.tasks.map { $0.permissionDeferred == true ? "1" : "0" }.joined()
+        let editHash = String(edits?.hashValue ?? 0)
+        let attempt = String(previewAttempt)
+        let active = resolution.activeIndices.map(String.init).joined(separator: ",")
+        let skip = resolution.skipIndices.map(String.init).joined(separator: ",")
+        let allow = resolution.allowOverlapIndices.map(String.init).joined(separator: ",")
+        return [plan.id, plan.state.rawValue, deferred, editHash, attempt, active, skip, allow]
+            .joined(separator: "|")
+    }
 
     /// The rows of `preview` the owner confirmed, still on the revision they saw. A row whose revision is empty,
     /// whitespace-only or omitted on the wire fails closed and is never counted as confirmed.
@@ -162,28 +226,89 @@ enum TaskPlace {
     }
 
     /// Starts `plan` with its checked permissions, with the rows the owner confirmed and `also` (one confirmed just now).
-    func startChecked(_ plan: TaskPlan, also: [Int] = [], store: TasksStore = .shared) {
-        guard let preview else { return }
-        let alsoConfirmable = also.filter { confirmableRevision(preview, $0) != nil }
-        let confirm = Array(Set(confirmedRows(preview) + alsoConfirmable)).sorted()
-        guard preview.readyCount + confirm.count > 0 else { return }
+    @discardableResult
+    func startChecked(_ plan: TaskPlan, also: [Int] = [], store: TasksStore = .shared) -> Task<Void, Never>? {
+        let overlap = resolution(for: plan, runtimeConflicts: store.planOverlapConflicts[plan.id] ?? [])
+        let key = makePreviewKey(for: plan, edits: sentEdits(for: plan), resolution: overlap)
+        guard overlap.startCount > 0, let preview, previewKey == key else { return nil }
+        let active = Set(overlap.activeIndices)
+        let alsoConfirmable = also.filter { active.contains($0) && confirmableRevision(preview, $0) != nil }
+        let confirmed = confirmedRows(preview).filter { active.contains($0) }
+        let confirm = Array(Set(confirmed + alsoConfirmable)).sorted()
+        guard preview.readyCount + confirm.count > 0 else { return nil }
         let blocked = preview.blockedCount - confirm.count
         let displayed = edits ?? plan.tasks
         let startEdits = effectiveEdits(for: plan, blocked: Ultracode.blockedMachines(displayed))
-        Task {
+        return Task {
             let result = await store.start(plan, edits: startEdits, remember: plan.rememberStart(remember),
                                            scheduleGrant: grantsSchedule(plan), permissions: preview.permissions,
-                                           startReadyOnly: blocked > 0, confirmUnverified: confirm)
+                                           startReadyOnly: blocked > 0, confirmUnverified: confirm,
+                                           skipIndices: overlap.skipIndices,
+                                           allowOverlapIndices: overlap.allowOverlapIndices)
             if result == .permissionChanged {
                 previewFailedChanged()
-            } else if result == .started {
-                edits = nil
-                permissionChanged = false
-                remember = false
-                scheduleGrant = false
-                ownerConfirmed = [:]
+            } else if result == .overlap {
+                overlapRefused(store: store, plan: plan)
+            } else if result == .started || result == .autoCovered {
+                resetAfterStart()
             }
         }
+    }
+
+    /// Starts without the permission-preview capability. A full edit draft remains for the card, while the request is
+    /// reduced back to the sparse wire edits expected by the hub.
+    @discardableResult
+    func startDirect(_ plan: TaskPlan, requestEdits: [PlanTask]? = nil, forceSingleOverlap: Bool = false,
+                     store: TasksStore = .shared) -> Task<Void, Never>? {
+        let runtime = store.planOverlapConflicts[plan.id] ?? []
+        let overlap = resolution(for: plan, runtimeConflicts: runtime)
+        var skip = overlap.skipIndices
+        var allow = overlap.allowOverlapIndices
+        if forceSingleOverlap, overlap.singleSuspected, let index = overlap.rows.first?.index {
+            skip.removeAll { $0 == index }
+            allow = [index]
+        }
+        guard overlap.startCount > 0 || (forceSingleOverlap && !allow.isEmpty) else { return nil }
+        let displayed = edits ?? plan.tasks
+        let startEdits: [PlanTask]?
+        if let requestEdits {
+            startEdits = requestEdits
+        } else if edits != nil {
+            startEdits = Ultracode.editsToSend(plan, edits: displayed,
+                                               blocked: { Ultracode.blockedMachines(displayed).contains($0) })
+        } else {
+            startEdits = effectiveEdits(for: plan, blocked: Ultracode.blockedMachines(displayed))
+        }
+        return Task {
+            let result = await store.start(plan, edits: startEdits, remember: plan.rememberStart(remember),
+                                           scheduleGrant: grantsSchedule(plan), skipIndices: skip,
+                                           allowOverlapIndices: allow)
+            if result == .started || result == .autoCovered { resetAfterStart() }
+            if result == .overlap {
+                overlapRefused(store: store, plan: plan)
+            }
+        }
+    }
+
+    private func overlapRefused(store: TasksStore, plan: TaskPlan) {
+        let conflicts = store.planOverlapConflicts[plan.id] ?? []
+        clearOverrides(for: conflicts)
+        for index in conflicts { ownerConfirmed.removeValue(forKey: index.taskIndex) }
+        conflictClearedEditedIndices.formUnion(conflicts.map(\.taskIndex))
+        previewError = false
+        // The refusal may have changed task coverage or overlap certainty. Force the visible preview to be re-read
+        // even when the index selection itself is unchanged; with zero active rows the card does not issue a preview.
+        previewAttempt &+= 1
+    }
+
+    private func resetAfterStart() {
+        edits = nil
+        permissionChanged = false
+        remember = false
+        scheduleGrant = false
+        ownerConfirmed = [:]
+        overlapOverrides = [:]
+        conflictClearedEditedIndices = []
     }
 
     func effectiveEdits(for plan: TaskPlan, blocked: Set<String>) -> [PlanTask]? {
@@ -199,16 +324,25 @@ enum TaskPlace {
         }
     }
 
+    func sentEdits(for plan: TaskPlan) -> [PlanTask]? {
+        let displayed = edits ?? plan.tasks
+        return effectiveEdits(for: plan, blocked: Ultracode.blockedMachines(displayed))
+    }
+
     func activePreview(for key: String) -> PlanPermissionReview? {
         previewKey == key ? preview : nil
     }
 
-    func refreshPreview(for plan: TaskPlan, key: String, edits: [PlanTask]?, store: TasksStore = .shared) async {
+    func refreshPreview(for plan: TaskPlan, key: String, edits: [PlanTask]?, skipIndices: [Int] = [],
+                        allowOverlapIndices: [Int] = [], store: TasksStore = .shared) async {
         previewKey = key
+        preview = nil
         previewLoading = true
         previewError = false
         do {
-            let result = try await store.previewPlanPermissions(plan, edits: edits)
+            let result = try await store.previewPlanPermissions(plan, edits: edits,
+                                                                skipIndices: skipIndices,
+                                                                allowOverlapIndices: allowOverlapIndices)
             guard !Task.isCancelled, previewKey == key else { return }
             preview = result
             previewLoading = false
@@ -348,6 +482,10 @@ struct PlanCard: View {
     var body: some View {
         if plan.isPendingStart {
             open
+        } else if plan.isAutoCovered {
+            let summary = Self.settledSummary(plan: plan, todos: Array(store.todos.values), views: store.views)
+            settled(symbol: Theme.Icon.done, text: String(localized: "Already covered by existing work [Plan Card]"),
+                    failed: [], covered: summary.covered)
         } else {
             switch plan.state {
             case .open: open
@@ -380,14 +518,14 @@ struct PlanCard: View {
         let offered = Ultracode.planOffered
         let displayedTasks = picked.edits ?? plan.tasks
         let ultracode = Ultracode.choices(plan, card: picked.ultra)
-        let blockedMachines = Ultracode.blockedMachines(displayedTasks)
-        let sentEdits = picked.effectiveEdits(for: plan, blocked: blockedMachines)
-        let previewEnabled = verifyPermissions && plan.isPendingStart
+        let sentEdits = picked.sentEdits(for: plan)
+        let overlap = picked.resolution(for: plan, runtimeConflicts: store.planOverlapConflicts[plan.id] ?? [])
+        let previewEnabled = verifyPermissions && plan.isPendingStart && overlap.startCount > 0
         let previewKey = previewEnabled
-            ? "\(plan.id)|\(plan.state.rawValue)|\(plan.tasks.map { $0.permissionDeferred == true ? "1" : "0" }.joined())|\(sentEdits?.hashValue ?? 0)|\(picked.previewAttempt)"
+            ? picked.makePreviewKey(for: plan, edits: sentEdits, resolution: overlap)
             : ""
         let activePreview = previewEnabled ? picked.activePreview(for: previewKey) : nil
-        let pendingCount = plan.pendingTaskCount
+        let pendingCount = partial ? overlap.startCount : plan.pendingTaskCount
         let heading = partial
             ? (pendingCount == 1
                 ? String(localized: "1 task still needs attention [Agent Permissions]")
@@ -405,9 +543,8 @@ struct PlanCard: View {
             }
             ForEach(Array(displayedTasks.enumerated()), id: \.offset) { n, task in
                 if n > 0 { Divider() }
-                let alreadyStarted = partial && plan.tasks.indices.contains(n)
-                    && plan.tasks[n].permissionDeferred != true && !plan.tasks[n].isCoveredOrSkipped
-                if alreadyStarted {
+                let overlapState = overlap.row(n)
+                if overlapState?.alreadyStarted == true {
                     HStack(spacing: Theme.Space.s) {
                         ThemedIcon(Theme.Icon.done)
                             .font(Theme.Font.labelStrong)
@@ -424,23 +561,39 @@ struct PlanCard: View {
                             .foregroundStyle((task.error?.isEmpty == false) ? Theme.danger : .secondary)
                     }
                     .accessibilityIdentifier("plan.task.started.\(n)")
+                } else if overlapState?.confirmedCovered == true {
+                    PlanConfirmedOverlapRow(index: n, task: task, overlap: overlapState?.overlap,
+                                            coveredBy: plan.tasks.indices.contains(n) ? plan.tasks[n].coveredBy : nil,
+                                            open: { id, url in store.openCoveringTodo(id: id, url: url) })
                 } else {
                     let preview = activePreview.flatMap { $0.permissions.indices.contains(n) ? $0.permissions[n] : nil }
-                    PlanTaskRow(number: n + 1, task: task, numbered: displayedTasks.count > 1,
-                                permission: preview,
-                                ultra: offered ? .init(on: ultracode.indices.contains(n) ? ultracode[n] : (task.ultracode == true),
-                                                       blocked: Ultracode.blocked(machine: task.machine)) : nil,
-                                onUltra: { picked.ultra[n] = $0 },
-                                ownerConfirm: preview?.reason == "unverified" && preview?.ownerConfirmable == true
-                                    && preview?.confirmableRevision != nil ? .init(
-                                    confirmed: picked.confirmedRows(activePreview).contains(n),
-                                    // the plan's only task: the owner's confirmation starts it at once
-                                    confirm: {
-                                        guard let preview, preview.confirmableRevision != nil else { return }
-                                        if displayedTasks.count == 1 { picked.startChecked(plan, also: [n]) }
-                                        else { picked.ownerConfirmed[n] = preview.revision }
-                                    },
-                                    cancel: { picked.ownerConfirmed[n] = nil }) : nil)
+                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                        PlanTaskRow(number: n + 1, task: task, numbered: displayedTasks.count > 1,
+                                    permission: preview,
+                                    ultra: offered ? .init(on: ultracode.indices.contains(n) ? ultracode[n] : (task.ultracode == true),
+                                                           blocked: Ultracode.blocked(machine: task.machine)) : nil,
+                                    onUltra: { picked.ultra[n] = $0 },
+                                    ownerConfirm: preview?.reason == "unverified" && preview?.ownerConfirmable == true
+                                        && preview?.confirmableRevision != nil ? .init(
+                                        confirmed: picked.confirmedRows(activePreview).contains(n),
+                                        // the only task this start would take: confirmation starts it at once
+                                        confirm: {
+                                            guard let preview, preview.confirmableRevision != nil else { return }
+                                            if overlap.startCount == 1 { picked.startChecked(plan, also: [n], store: store) }
+                                            else { picked.ownerConfirmed[n] = preview.revision }
+                                        },
+                                        cancel: { picked.ownerConfirmed[n] = nil }) : nil)
+                        if let suspected = overlapState?.suspected {
+                            PlanSuspectedOverlapRow(
+                                index: n,
+                                overlap: suspected,
+                                preSkipped: overlapState?.preSkipped == true,
+                                busy: store.busyPlans.contains(plan.id),
+                                open: { id, url in store.openCoveringTodo(id: id, url: url) },
+                                toggle: { picked.setOverlapStartAnyway(overlapState?.preSkipped != true, index: n) }
+                            )
+                        }
+                    }
                 }
             }
             .disabled(store.busyPlans.contains(plan.id))
@@ -463,10 +616,10 @@ struct PlanCard: View {
                 }
             }
             if let title = grantTitle { PlanScheduleGrant(title: title, choices: picked) }
-            if let overlap = store.planOverlaps[plan.id] {
-                NoticeBanner(text: overlap.message, tone: .danger, lineLimit: nil) {
-                    if overlap.hasTarget {
-                        Button(String(localized: "Open Task")) { store.openPlanOverlap(overlap) }
+            if let legacy = legacyOverlapNotice(plan: plan) {
+                NoticeBanner(text: legacy.message, tone: .danger, lineLimit: nil) {
+                    if legacy.hasTarget {
+                        Button(String(localized: "View original task [Plan Card]")) { store.openPlanOverlap(legacy) }
                             .foregroundStyle(Theme.accent)
                             .accessibilityIdentifier("plan.overlap.open")
                     }
@@ -479,23 +632,34 @@ struct PlanCard: View {
         .card(padding: Theme.Space.l)
         .task(id: previewKey) {
             guard previewEnabled, !previewKey.isEmpty else { return }
-            await picked.refreshPreview(for: plan, key: previewKey, edits: sentEdits, store: store)
+            await picked.refreshPreview(for: plan, key: previewKey, edits: sentEdits,
+                                        skipIndices: overlap.skipIndices,
+                                        allowOverlapIndices: overlap.allowOverlapIndices, store: store)
         }
         .sheet(isPresented: $picked.editing) {
             PlanEditSheet(plan: plan, initialTasks: picked.edits, ultracode: Ultracode.choices(plan, card: picked.ultra),
                           applyOnly: previewEnabled) { edits in
                 picked.editing = false
                 if previewEnabled {
-                    picked.edits = edits
-                    picked.permissionChanged = false
+                    picked.applyPreviewEdits(edits)
                     picked.previewAttempt &+= 1
                 } else {
                     let blocked = Ultracode.blockedMachines(edits)
                     let sent = Ultracode.editsToSend(plan, edits: edits, blocked: { blocked.contains($0) })
-                    Task { await store.start(plan, edits: sent, remember: plan.rememberStart(picked.remember), scheduleGrant: picked.grantsSchedule(plan)) }
+                    picked.applyDirectEdits(plan: plan, edits: edits)
+                    picked.startDirect(plan, requestEdits: sent, store: store)
                 }
             }
         }
+    }
+
+    /// Current hubs render task-level rows. Keep the old single red/amber banner only when neither the 409 nor the
+    /// plan projection provides anything actionable per task.
+    private func legacyOverlapNotice(plan: TaskPlan) -> PlanOverlapNotice? {
+        guard let notice = store.planOverlaps[plan.id], notice.conflicts.isEmpty,
+              (notice.plan?.start?.overlaps?.isEmpty ?? true),
+              (plan.start?.overlaps?.isEmpty ?? true) else { return nil }
+        return notice
     }
 
     @ViewBuilder private func planPermissionNotice(preview: PlanPermissionReview?, error: Bool, changed: Bool,
@@ -657,49 +821,101 @@ struct PlanActions: View {
     private var store: TasksStore { .shared }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Theme.Space.s) { start.frame(maxWidth: .infinity); edit; dismiss }
-            VStack(spacing: Theme.Space.s) {
-                start.frame(maxWidth: .infinity)
-                HStack(spacing: Theme.Space.s) { edit.frame(maxWidth: .infinity); dismiss.frame(maxWidth: .infinity) }
+        let overlap = choices.resolution(for: plan, runtimeConflicts: store.planOverlapConflicts[plan.id] ?? [])
+        Group {
+            if overlap.startCount == 0 {
+                zeroStart(overlap: overlap)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Theme.Space.s) { start(overlap: overlap).frame(maxWidth: .infinity); edit; dismiss }
+                    VStack(spacing: Theme.Space.s) {
+                        start(overlap: overlap).frame(maxWidth: .infinity)
+                        HStack(spacing: Theme.Space.s) { edit.frame(maxWidth: .infinity); dismiss.frame(maxWidth: .infinity) }
+                    }
+                }
             }
         }
         .disabled(store.busyPlans.contains(plan.id))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("plan.actions")
     }
 
     private var verifyPermissions: Bool {
         AppModel.shared.hubFeatures.contains(TaskPlan.permissionPreviewFeature)
     }
 
-    private var start: some View {
-        let preview = verifyPermissions ? choices.preview : nil
-        let loading = verifyPermissions && choices.previewLoading
-        let confirmed = choices.confirmedRows(preview).count // rows the owner confirmed count as ready
+    private func zeroStart(overlap: PlanOverlapResolution) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Theme.Space.s) {
+                if overlap.singleSuspected { singleStartAnyway }
+                Spacer(minLength: 0)
+                if overlap.settledIndices.count < plan.tasks.count { edit }
+                dismiss
+            }
+            VStack(spacing: Theme.Space.s) {
+                if overlap.singleSuspected { singleStartAnyway.frame(maxWidth: .infinity) }
+                HStack(spacing: Theme.Space.s) {
+                    if overlap.settledIndices.count < plan.tasks.count { edit.frame(maxWidth: .infinity) }
+                    dismiss.frame(maxWidth: .infinity)
+                }
+            }
+        }
+    }
+
+    private var singleStartAnyway: some View {
+        Button {
+            if verifyPermissions, let index = choices.resolution(
+                for: plan, runtimeConflicts: store.planOverlapConflicts[plan.id] ?? []).rows.first?.index {
+                choices.setOverlapStartAnyway(true, index: index)
+                choices.permissionChanged = false
+            } else {
+                choices.startDirect(plan, forceSingleOverlap: true, store: store)
+            }
+        } label: {
+            Text("Start anyway [Plan Card]").lineLimit(1).fixedSize(horizontal: true, vertical: false)
+        }
+        .themedButton()
+        .accessibilityIdentifier("plan.overlap.start-anyway")
+    }
+
+    private func start(overlap: PlanOverlapResolution) -> some View {
+        let preview = verifyPermissions ? choices.activePreview(for: choices.makePreviewKey(
+            for: plan, edits: choices.sentEdits(for: plan), resolution: overlap)) : nil
+        let loading = verifyPermissions && preview == nil && choices.previewLoading
+        let active = Set(overlap.activeIndices)
+        let confirmed = choices.confirmedRows(preview).filter { active.contains($0) }.count
         let ready = (preview?.readyCount ?? 0) + confirmed
         let blocked = (preview?.blockedCount ?? 0) - confirmed
         let label: String = {
             if loading { return String(localized: "Checking permissions… [Agent Permissions]") }
+            if !verifyPermissions && overlap.hasAnySkipped {
+                return overlap.startCount == 1
+                    ? String(localized: "Start remaining 1 task [Plan Card]")
+                    : String(localized: "Start remaining \(overlap.startCount) tasks [Plan Card]")
+            }
+            if verifyPermissions && overlap.hasAnySkipped && ready > 0 && blocked <= 0 {
+                return overlap.startCount == 1
+                    ? String(localized: "Start remaining 1 task [Plan Card]")
+                    : String(localized: "Start remaining \(overlap.startCount) tasks [Plan Card]")
+            }
             if verifyPermissions, blocked > 0, ready > 0 {
                 return ready == 1
                     ? String(localized: "Start 1 ready task [Agent Permissions]")
                     : String(localized: "Start \(ready) ready tasks [Agent Permissions]")
             }
             if plan.hasDeferredTasks {
-                return plan.pendingTaskCount == 1
+                return overlap.startCount == 1
                     ? String(localized: "Start")
-                    : String(localized: "Start \(plan.pendingTaskCount) Tasks")
+                    : String(localized: "Start \(overlap.startCount) Tasks")
             }
-            return plan.tasks.count > 1 ? String(localized: "Start \(plan.tasks.count) Tasks") : String(localized: "Start")
+            return overlap.startCount > 1 ? String(localized: "Start \(overlap.startCount) Tasks") : String(localized: "Start")
         }()
         let startDisabled = verifyPermissions && (loading || preview == nil || ready == 0)
         return Button {
-            let displayed = choices.edits ?? plan.tasks
-            let blockedMachines = Ultracode.blockedMachines(displayed)
-            let edits = choices.effectiveEdits(for: plan, blocked: blockedMachines)
             if verifyPermissions {
-                choices.startChecked(plan)
+                choices.startChecked(plan, store: store)
             } else {
-                Task { await store.start(plan, edits: edits, remember: plan.rememberStart(choices.remember), scheduleGrant: choices.grantsSchedule(plan)) }
+                choices.startDirect(plan, store: store)
             }
         } label: {
             Text(label)
@@ -721,6 +937,112 @@ struct PlanActions: View {
             Task { await store.dismiss(plan) }
         } label: { Text("Don't Start").lineLimit(1).fixedSize(horizontal: true, vertical: false) }
             .themedButton()
+    }
+}
+
+/// A deterministic or already-skipped overlap: the original planned work is quiet and clearly linked to its cover.
+private struct PlanConfirmedOverlapRow: View {
+    var index: Int
+    var task: PlanTask
+    var overlap: PlanTaskOverlap?
+    var coveredBy: PlanTaskCoveredBy?
+    var open: (String?, URL?) -> Void
+
+    private var target: (id: String?, url: URL?) {
+        let coveredID = coveredBy?.todoId.rawValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let coveredURL = coveredBy?.todoUrl?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return PlanOverlapNotice.parseTarget(
+            todoID: coveredID.isEmpty ? overlap?.todoId?.rawValue : coveredID,
+            rawURL: coveredURL.isEmpty ? (overlap?.todoUrl ?? "") : coveredURL
+        )
+    }
+
+    private var status: String {
+        switch overlap?.todoState {
+        case .working?, .needsYou?: String(localized: "Already running [Plan Card]")
+        case .done?: String(localized: "Completed [Plan Card]")
+        case .waiting?: String(localized: "Already created [Plan Card]")
+        default: coveredBy == nil ? String(localized: "Skipped") : String(localized: "Already running [Plan Card]")
+        }
+    }
+
+    var body: some View {
+        let target = target
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+            Text(task.title)
+                .font(Theme.Font.secondary)
+                .foregroundStyle(.secondary)
+                .strikethrough()
+                .lineLimit(2)
+            Text(status)
+                .font(Theme.Font.label)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            if target.id != nil || target.url != nil {
+                Button(String(localized: "View original task [Plan Card]")) { open(target.id, target.url) }
+                    .font(Theme.Font.labelStrong)
+                    .foregroundStyle(Theme.accent)
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("plan.overlap.open.\(index)")
+            }
+        }
+        .accessibilityIdentifier("plan.task.covered.\(index)")
+    }
+}
+
+/// A heuristic overlap the owner can leave skipped or start as a separate task.
+private struct PlanSuspectedOverlapRow: View {
+    var index: Int
+    var overlap: PlanTaskOverlap
+    var preSkipped: Bool
+    var busy: Bool
+    var open: (String?, URL?) -> Void
+    var toggle: () -> Void
+
+    private var target: (id: String?, url: URL?) {
+        PlanOverlapNotice.parseTarget(todoID: overlap.todoId?.rawValue, rawURL: overlap.todoUrl ?? "")
+    }
+
+    private var message: String {
+        let title = overlap.todoTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return title.isEmpty
+            ? String(localized: "This work may already be covered by an existing task [Plan Card]")
+            : String(localized: "This work may already be covered by “\(title)” [Plan Card]")
+    }
+
+    var body: some View {
+        let target = target
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.xs) {
+                Text(preSkipped
+                     ? String(localized: "Will skip [Plan Card]")
+                     : String(localized: "Will start separately [Plan Card]"))
+                    .font(Theme.Font.labelStrong)
+                Text(message)
+                    .font(Theme.Font.label)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: Theme.Space.m) {
+                Spacer(minLength: 0)
+                if target.id != nil || target.url != nil {
+                    Button(String(localized: "View original task [Plan Card]")) { open(target.id, target.url) }
+                        .font(Theme.Font.labelStrong)
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("plan.overlap.suspected.open.\(index)")
+                }
+                Button(preSkipped
+                       ? String(localized: "Start anyway [Plan Card]")
+                       : String(localized: "Skip this task [Plan Card]"), action: toggle)
+                    .font(Theme.Font.labelStrong)
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                    .accessibilityIdentifier("plan.overlap.toggle.\(index)")
+            }
+        }
+        .foregroundStyle(Theme.caution)
+        .padding(Theme.Space.s)
+        .background(Theme.caution.opacity(0.10), in: .rect(cornerRadius: Theme.Radius.control, style: .continuous))
+        .accessibilityIdentifier("plan.task.suspected.\(index)")
     }
 }
 

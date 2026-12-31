@@ -101,6 +101,9 @@ final class TasksStore {
     private(set) var busyPlans: Set<String> = []
     /// Open plans whose last Start attempt was refused as overlapping an existing to-do (`code: "plan_overlap"`).
     private(set) var planOverlaps: [String: PlanOverlapNotice] = [:]
+    /// Runtime 409 findings by plan and original task index. These supplement the plan's own `start.overlaps` until a
+    /// refreshed plan or a later authoritative feed projection replaces them.
+    private(set) var planOverlapConflicts: [String: [PlanTaskOverlap]] = [:]
     /// Send, dismissal and Undo share admission for the exact feed card.
     private(set) var busyMessages: Set<String> = []
     /// A bounded read stopped before its frozen recovery cursor completed; the next refresh resumes it.
@@ -209,6 +212,7 @@ final class TasksStore {
         todayAsked = [:]
         busyPlans = []
         planOverlaps = [:]
+        planOverlapConflicts = [:]
         busyMessages = []
         laterMessages = []
         laterMessageOrder = []
@@ -789,6 +793,7 @@ final class TasksStore {
             && !pending.contains(id) && unchanged(id) {
             setPlan(nil, for: id)
             planOverlaps[id] = nil
+            planOverlapConflicts[id] = nil
             recordWrite(id)
         }
     }
@@ -796,7 +801,10 @@ final class TasksStore {
     func received(_ plan: TaskPlan) {
         planWrites[plan.id, default: 0] &+= 1
         setPlan(plan, for: plan.id)
-        if !plan.isPendingStart { planOverlaps[plan.id] = nil }
+        if !plan.isPendingStart {
+            planOverlaps[plan.id] = nil
+            planOverlapConflicts[plan.id] = nil
+        }
         // A plan can name a to-do whose `todos` notification is still in the delayed/backoff path: fetch it now.
         for task in plan.tasks {
             if let id = task.todoID, todoStore.byID[id] == nil {
@@ -1616,20 +1624,24 @@ final class TasksStore {
     }
 
     enum PlanStartResult: Equatable, Sendable {
-        case started, overlap, permissionChanged, failed
+        case started, autoCovered, overlap, permissionChanged, failed
     }
 
     func previewPlanPermissions(_ plan: TaskPlan, edits: [PlanTask]? = nil,
+                                skipIndices: [Int] = [], allowOverlapIndices: [Int] = [],
                                 api injected: APIClient? = nil) async throws -> PlanPermissionReview {
         guard let api = injected ?? client(for: plan) else {
             throw TodoStore.notConnectedError()
         }
-        return try await api.previewPlanPermissions(plan.id, edits: edits)
+        return try await api.previewPlanPermissions(plan.id, edits: edits,
+                                                    skipIndices: skipIndices,
+                                                    allowOverlapIndices: allowOverlapIndices)
     }
 
     @discardableResult
     func start(_ plan: TaskPlan, edits: [PlanTask]? = nil, remember: Bool = false, scheduleGrant: Bool = false,
                permissions: [TaskPermissionPreview]? = nil, startReadyOnly: Bool = false, confirmUnverified: [Int] = [],
+               skipIndices: [Int] = [], allowOverlapIndices: [Int] = [],
                api injected: APIClient? = nil) async -> PlanStartResult {
         guard let api = injected ?? client(for: plan), !busyPlans.contains(plan.id) else { return .failed }
         let ticket = generation
@@ -1640,11 +1652,17 @@ final class TasksStore {
         do {
             var started = try await api.startPlan(plan.id, edits: edits, remember: remember, scheduleGrant: scheduleGrant,
                                                   permissions: permissions, startReadyOnly: startReadyOnly,
-                                                  confirmUnverified: confirmUnverified)
+                                                  confirmUnverified: confirmUnverified,
+                                                  skipIndices: skipIndices,
+                                                  allowOverlapIndices: allowOverlapIndices)
             guard generation == ticket else { return .failed }
             if started.manager == nil { started.manager = plan.manager ?? Self.planOwner(for: api) }
             received(started)
             reloadTodos(api: injected)
+            if started.isAutoCovered {
+                showToast(Toast(String(localized: "Already covered by an active task [Plan Card]"), style: .success))
+                return .autoCovered
+            }
             Haptics.success()
             return .started
         } catch let apiError as APIError where apiError.code == "permission_preview_changed" {
@@ -1654,6 +1672,17 @@ final class TasksStore {
             guard generation == ticket else { return .failed }
             let notice = PlanOverlapNotice(error: apiError) ?? PlanOverlapNotice(message: apiError.message)
             planOverlaps[plan.id] = notice
+            // Each refusal is a fresh projection; an old runtime finding must not survive an older-hub response.
+            planOverlapConflicts[plan.id] = notice.conflicts
+            if let refreshed = notice.plan, refreshed.id == plan.id {
+                var updated = refreshed
+                if updated.manager == nil { updated.manager = plan.manager }
+                received(updated)
+                if updated.isAutoCovered {
+                    showToast(Toast(String(localized: "Already covered by an active task [Plan Card]"), style: .success))
+                    return .autoCovered
+                }
+            }
             self.error = notice.message
             let action = notice.hasTarget ? Toast.Action(title: String(localized: "Open Task")) { [weak self] in
                 self?.openPlanOverlap(notice)

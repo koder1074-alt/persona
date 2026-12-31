@@ -374,13 +374,17 @@ nonisolated struct TaskPlan: Codable, Hashable, Identifiable, Sendable {
     var space: String?
     /// Why an open plan waits and which tasks have a useful trust rule to remember (#17853); nil from an older hub.
     var start: PlanStartView?
+    /// Why a settled plan was dismissed; `covered` means existing work absorbed all of its tasks.
+    var resolution: String?
     /// The manager whose plan this is on a multi-manager hub; stamped from the feed owner or event envelope when absent.
     var manager: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case id, conversation, tasks, state, suggestion, space, start, manager
+        case id, conversation, tasks, state, suggestion, space, start, resolution, manager
         case createdAt = "created_at", updatedAt = "updated_at"
     }
+
+    var isAutoCovered: Bool { state == .dismissed && resolution == "covered" }
 
     /// Compatibility baseline: the existing card keeps offering the rule until it reads the server's start projection.
     /// A current hub offers it only for ordinary start authorization with at least one uncovered writable task.
@@ -427,7 +431,8 @@ nonisolated extension TaskPlan {
                   updatedAt: try c.decodeIfPresent(Date.self, forKey: .updatedAt),
                   suggestion: c.decodeLossyIfPresent(TodoDecisionRuleSuggestion.self, forKey: .suggestion),
                   space: try c.decodeIfPresent(String.self, forKey: .space),
-                  start: try c.decodeIfPresent(PlanStartView.self, forKey: .start))
+                  start: try c.decodeIfPresent(PlanStartView.self, forKey: .start),
+                  resolution: c.decodeLossyIfPresent(String.self, forKey: .resolution))
     }
 }
 
@@ -439,6 +444,11 @@ nonisolated struct PlanOverlapNotice: Equatable, Sendable {
     var todoID: String?
     var todoTitle: String?
     var todoURL: URL?
+    /// Per-task findings carried by a current hub's 409 body. An empty array means an older hub or a refusal without
+    /// task-level detail, for which the single legacy target below remains the fallback.
+    var conflicts: [PlanTaskOverlap] = []
+    /// The refreshed plan included by some overlap refusals.
+    var plan: TaskPlan?
 
     var hasTarget: Bool { todoID != nil || todoURL != nil }
 
@@ -456,15 +466,34 @@ nonisolated struct PlanOverlapNotice: Equatable, Sendable {
         let parsed = Self.parseTarget(todoID: explicitID, rawURL: rawURL)
         self.todoID = parsed.todoID
         self.todoURL = parsed.url
+        if let data = error.rawBody,
+           let body = try? JSON.decoder.decode(PlanOverlapConflictsBody.self, from: data) {
+            conflicts = body.conflicts ?? []
+        }
+        if let data = error.rawBody,
+           let body = try? JSON.decoder.decode(PlanOverlapPlanBody.self, from: data) {
+            plan = body.plan
+        }
     }
 
-    init(message: String, todoID: String? = nil, todoTitle: String? = nil, todoURL: URL? = nil) {
+    init(message: String, todoID: String? = nil, todoTitle: String? = nil, todoURL: URL? = nil,
+         conflicts: [PlanTaskOverlap] = [], plan: TaskPlan? = nil) {
         let trimmedID = todoID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedTitle = todoTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.message = message
         self.todoID = trimmedID?.isEmpty == false ? trimmedID : nil
         self.todoTitle = trimmedTitle?.isEmpty == false ? trimmedTitle : nil
         self.todoURL = todoURL
+        self.conflicts = conflicts
+        self.plan = plan
+    }
+
+    private nonisolated struct PlanOverlapConflictsBody: Decodable, Sendable {
+        var conflicts: [PlanTaskOverlap]?
+    }
+
+    private nonisolated struct PlanOverlapPlanBody: Decodable, Sendable {
+        var plan: TaskPlan?
     }
 
     /// Resolves a native to-do ID first (`todo_id`, then `/todos/<id>`, `/todos?id=…`, `persona://…` or
@@ -2403,13 +2432,16 @@ nonisolated extension APIClient {
     /// When `permissions` is provided, posts to `/permission-start` with the reviewed snapshot.
     func startPlan(_ id: String, edits: [PlanTask]? = nil, remember: Bool = false, scheduleGrant: Bool = false,
                    permissions: [TaskPermissionPreview]? = nil, startReadyOnly: Bool = false,
-                   confirmUnverified: [Int] = []) async throws -> TaskPlan {
+                   confirmUnverified: [Int] = [], skipIndices: [Int] = [],
+                   allowOverlapIndices: [Int] = []) async throws -> TaskPlan {
         struct Body: Encodable {
             var tasks: [PlanTask]?
             var remember: Bool
             var scheduleGrant: Bool?
             var permissions: [TaskPermissionPreview]?
             var startReadyOnly: Bool?
+            var skipIndices: [Int]?
+            var allowOverlapIndices: [Int]?
             /// Rows the owner starts on their own confirmation although their permission is unverified (owner_confirmable).
             var confirmUnverified: [Int]?
             enum CodingKeys: String, CodingKey {
@@ -2417,10 +2449,14 @@ nonisolated extension APIClient {
                 case scheduleGrant = "schedule_grant"
                 case startReadyOnly = "start_ready_only"
                 case confirmUnverified = "confirm_unverified"
+                case skipIndices = "skip_indices"
+                case allowOverlapIndices = "allow_overlap_indices"
             }
         }
         let body = Body(tasks: edits, remember: remember, scheduleGrant: scheduleGrant ? true : nil,
                         permissions: permissions, startReadyOnly: startReadyOnly ? true : nil,
+                        skipIndices: skipIndices.isEmpty ? nil : skipIndices,
+                        allowOverlapIndices: allowOverlapIndices.isEmpty ? nil : allowOverlapIndices,
                         confirmUnverified: confirmUnverified.isEmpty ? nil : confirmUnverified)
         let operation = permissions != nil ? "permission-start" : "start"
         return try await post("/api/v1/task-plans/\(id)/\(operation)", body: body, as: PlanResponse.self).plan

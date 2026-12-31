@@ -54,7 +54,9 @@ struct PlanOverlapAndSubtaskRollupTests {
         message: String,
         todoID: String? = nil,
         todoTitle: String? = nil,
-        todoURL: String? = nil
+        todoURL: String? = nil,
+        conflictsJSON: String? = nil,
+        planJSON: String? = nil
     ) -> APIError {
         var payload: [String: Any] = [
             "error": message,
@@ -64,12 +66,36 @@ struct PlanOverlapAndSubtaskRollupTests {
         if let todoID { payload["todo_id"] = todoID }
         if let todoTitle { payload["todo_title"] = todoTitle }
         if let todoURL { payload["todo_url"] = todoURL }
+        if let conflictsJSON,
+           let conflicts = try? JSONSerialization.jsonObject(with: Data(conflictsJSON.utf8)) {
+            payload["conflicts"] = conflicts
+        }
+        if let planJSON,
+           let plan = try? JSONSerialization.jsonObject(with: Data(planJSON.utf8)) {
+            payload["plan"] = plan
+        }
         let data = try! JSONSerialization.data(withJSONObject: payload)
         return APIError(
             status: 409,
             message: APIError.message(in: data) ?? message,
-            fields: APIError.fields(in: data)
+            fields: APIError.fields(in: data),
+            rawBody: data,
+            requestPath: "/api/v1/task-plans/plan_overlap_1/start"
         )
+    }
+
+    private func makeOverlap(index: Int, certainty: PlanOverlapCertainty = .suspected,
+                             todoID: String? = "todo_existing", title: String? = "Existing work",
+                             state: PlanOverlapTodoState? = .working) -> PlanTaskOverlap {
+        PlanTaskOverlap(taskIndex: index, certainty: certainty,
+                        todoId: todoID.map(TodoID.init(rawValue:)), todoTitle: title,
+                        todoUrl: todoID.map { "/todos/\($0)" }, todoState: state)
+    }
+
+    private func makeOverlapPlan(tasks: [PlanTask], overlaps: [PlanTaskOverlap]? = nil,
+                                 state: TaskPlan.State = .open) -> TaskPlan {
+        TaskPlan(id: "plan_overlap_1", conversation: "conv_1", tasks: tasks, state: state,
+                 start: PlanStartView(reason: .startAuthorization, overlaps: overlaps))
     }
 
     // MARK: - Plan overlap
@@ -107,6 +133,244 @@ struct PlanOverlapAndSubtaskRollupTests {
 
         let otherErr = APIError(status: 400, message: "bad request", fields: ["code": "invalid_request"])
         #expect(PlanOverlapNotice(error: otherErr) == nil)
+    }
+
+    @Test func planOverlapDecodesConflictsAndRefreshedPlan() throws {
+        let planJSON = #"{"id":"plan_overlap_1","conversation":"conv_1","state":"open","resolution":"covered","tasks":[{"title":"Fix login timeout","prompt":"Fix timeout","machine":"box","cwd":"/code/app","skipped":true,"covered_by":{"todo_id":"todo_cover","todo_title":"Existing fix","todo_url":"/todos/todo_cover"}}],"start":{"reason":"start_authorization","overlaps":[{"task_index":0,"certainty":"confirmed","todo_id":"todo_cover","todo_title":"Existing fix","todo_url":"/todos/todo_cover","todo_state":"working"}]}}"#
+        let error = makeOverlapAPIError(
+            message: "Already covered",
+            todoID: "todo_legacy",
+            conflictsJSON: #"[{"task_index":0,"certainty":"confirmed","todo_id":"todo_cover","todo_title":"Existing fix","todo_url":"/todos/todo_cover","todo_state":"working"}]"#,
+            planJSON: planJSON
+        )
+        let notice = try #require(PlanOverlapNotice(error: error))
+        #expect(notice.conflicts.count == 1)
+        #expect(notice.conflicts[0].taskIndex == 0)
+        #expect(notice.conflicts[0].certainty == .confirmed)
+        #expect(notice.conflicts[0].todoId == TodoID("todo_cover"))
+        #expect(notice.conflicts[0].todoState == .working)
+        #expect(notice.plan?.id == "plan_overlap_1")
+        #expect(notice.plan?.resolution == "covered")
+        #expect(notice.plan?.isAutoCovered == false, "dismissed/covered is the settled receipt; open/covered stays pending")
+        #expect(notice.plan?.tasks[0].coveredBy?.todoId == TodoID("todo_cover"))
+
+        let oldStyle = PlanOverlapNotice(message: "Legacy", todoID: "todo_legacy")
+        #expect(oldStyle.conflicts.isEmpty && oldStyle.plan == nil)
+    }
+
+    @Test func startPlanEncodesOverlapIndicesOnlyWhenNonEmpty() async throws {
+        let hub = FakeHub()
+        let path = "/api/v1/task-plans/plan_overlap_1/start"
+        hub.on("POST", path, json: #"{"plan":{"id":"plan_overlap_1","conversation":"conv_1","state":"started","tasks":[]}}"#)
+        _ = try await hub.client.startPlan("plan_overlap_1")
+        _ = try await hub.client.startPlan("plan_overlap_1", skipIndices: [0, 2], allowOverlapIndices: [1])
+        let requests = hub.sent("POST", path)
+        #expect(requests.count == 2)
+        let empty = try #require(try JSONSerialization.jsonObject(with: #require(requests[0].body)) as? [String: Any])
+        let populated = try #require(try JSONSerialization.jsonObject(with: #require(requests[1].body)) as? [String: Any])
+        #expect(empty["skip_indices"] == nil && empty["allow_overlap_indices"] == nil)
+        #expect(populated["skip_indices"] as? [Int] == [0, 2])
+        #expect(populated["allow_overlap_indices"] as? [Int] == [1])
+    }
+
+    @Test func previewAndStoreForwardOverlapIndices() async throws {
+        let hub = FakeHub()
+        let path = "/api/v1/task-plans/plan_overlap_1/permission-preview"
+        hub.on("POST", path, json: #"{"permissions":[],"ready_count":0,"blocked_count":0}"#)
+        let plan = makeOverlapPlan(tasks: [
+            PlanTask(title: "A", prompt: "A", machine: "box", cwd: "/a"),
+            PlanTask(title: "B", prompt: "B", machine: "box", cwd: "/b"),
+        ])
+        let store = TasksStore(todoStore: makeTodoStore(), toast: { _ in })
+        _ = try await store.previewPlanPermissions(plan, skipIndices: [0], allowOverlapIndices: [1], api: hub.client)
+        _ = try await store.previewPlanPermissions(plan, api: hub.client)
+        let requests = hub.sent("POST", path)
+        let body = try #require(try JSONSerialization.jsonObject(with: #require(requests.first?.body)) as? [String: Any])
+        let empty = try #require(try JSONSerialization.jsonObject(with: #require(requests.last?.body)) as? [String: Any])
+        #expect(body["skip_indices"] as? [Int] == [0])
+        #expect(body["allow_overlap_indices"] as? [Int] == [1])
+        #expect(empty["skip_indices"] == nil && empty["allow_overlap_indices"] == nil)
+    }
+
+    @Test func storeAbsorbsRuntimeConflictsRefreshedPlanAndClearsAfterSuccess() async throws {
+        let hub = FakeHub()
+        let plan = makeOverlapPlan(tasks: [PlanTask(title: "A", prompt: "A", machine: "box", cwd: "/a")])
+        let path = "/api/v1/task-plans/\(plan.id)/start"
+        let refreshed = #"{"id":"plan_overlap_1","conversation":"conv_1","state":"open","tasks":[{"title":"A","prompt":"A","machine":"box","cwd":"/a","skipped":true}],"start":{"reason":"start_authorization"}}"#
+        hub.on("POST", path) { _ in
+            self.makeOverlapAPIError(message: "Overlap", conflictsJSON: #"[{"task_index":0,"certainty":"suspected","todo_id":"todo_new","todo_title":"New cover","todo_url":"/todos/todo_new"}]"#, planJSON: refreshed)
+        }
+        let store = TasksStore(todoStore: makeTodoStore(), toast: { _ in })
+        let result = await store.start(plan, api: hub.client)
+        #expect(result == .overlap)
+        #expect(store.planOverlapConflicts[plan.id]?.count == 1)
+        #expect(store.planOverlapConflicts[plan.id]?.first?.todoId == TodoID("todo_new"))
+        #expect(store.plans[plan.id]?.tasks.first?.skipped == true)
+        #expect(store.planOverlaps[plan.id]?.conflicts.count == 1)
+
+        var toasts: [Toast] = []
+        let coveredStore = TasksStore(todoStore: makeTodoStore(), toast: { toasts.append($0) })
+        hub.on("POST", path) { _ in
+            self.makeOverlapAPIError(message: "Overlap", conflictsJSON: #"[{"task_index":0,"certainty":"suspected","todo_id":"todo_new"}]"#)
+        }
+        _ = await coveredStore.start(plan, api: hub.client)
+        #expect(coveredStore.planOverlapConflicts[plan.id] != nil)
+        hub.on("POST", path, json: #"{"plan":{"id":"plan_overlap_1","conversation":"conv_1","state":"dismissed","resolution":"covered","tasks":[]}}"#)
+        hub.on("GET", "/api/v1/todos", json: #"{"todos":[]}"#)
+        let covered = await coveredStore.start(plan, api: hub.client)
+        #expect(covered == .autoCovered)
+        #expect(coveredStore.planOverlapConflicts[plan.id] == nil)
+        #expect(coveredStore.planOverlaps[plan.id] == nil)
+        #expect(toasts.last?.style == .success)
+    }
+
+    @Test func overlapResolutionConfirmedSkipsOnlyUnskippedRows() {
+        let tasks = [
+            PlanTask(title: "Confirmed", prompt: "A", machine: "box", cwd: "/a"),
+            PlanTask(title: "Already skipped", prompt: "B", machine: "box", cwd: "/b", skipped: true),
+            PlanTask(title: "Covered", prompt: "C", machine: "box", cwd: "/c",
+                     coveredBy: PlanTaskCoveredBy(todoId: TodoID("todo_c"))),
+            PlanTask(title: "Start", prompt: "D", machine: "box", cwd: "/d"),
+        ]
+        let plan = makeOverlapPlan(tasks: tasks, overlaps: [makeOverlap(index: 0, certainty: .confirmed)])
+        let resolution = PlanOverlapResolution(plan: plan)
+        #expect(resolution.activeIndices == [3])
+        #expect(resolution.skipIndices == [0], "already settled skipped/covered rows must not be sent again")
+        #expect(resolution.allowOverlapIndices.isEmpty)
+        #expect(resolution.rows[0].confirmedCovered)
+        #expect(resolution.rows[1].confirmedCovered)
+        #expect(resolution.rows[2].confirmedCovered)
+        #expect(resolution.settledIndices == [0, 1, 2])
+        #expect(resolution.startCount == 1 && resolution.hasAnySkipped)
+    }
+
+    @Test func overlapResolutionSingleAndParallelSuspectedStartWithoutOverridesAtZero() {
+        let single = makeOverlapPlan(tasks: [PlanTask(title: "A", prompt: "A", machine: "box", cwd: "/a")],
+                                     overlaps: [makeOverlap(index: 0)])
+        let singleState = PlanOverlapResolution(plan: single)
+        #expect(singleState.startCount == 0)
+        #expect(singleState.activeIndices.isEmpty)
+        #expect(singleState.skipIndices == [0])
+        #expect(singleState.allowOverlapIndices.isEmpty)
+        #expect(singleState.singleSuspected)
+        #expect(singleState.rows[0].preSkipped)
+
+        let both = makeOverlapPlan(tasks: [
+            PlanTask(title: "A", prompt: "A", machine: "box", cwd: "/a"),
+            PlanTask(title: "B", prompt: "B", machine: "box", cwd: "/b"),
+        ], overlaps: [makeOverlap(index: 0), makeOverlap(index: 1, todoID: "todo_b")])
+        let double = PlanOverlapResolution(plan: both)
+        #expect(double.startCount == 0 && !double.singleSuspected)
+        #expect(double.skipIndices == [0, 1])
+        #expect(double.rows.map(\.suspected?.taskIndex) == [0, 1])
+
+        let overridden = PlanOverlapResolution(plan: both, overrides: [0: true])
+        #expect(overridden.activeIndices == [0])
+        #expect(overridden.skipIndices == [1])
+        #expect(overridden.allowOverlapIndices == [0])
+        let skippedAgain = PlanOverlapResolution(plan: both, overrides: [0: false, 1: true])
+        #expect(skippedAgain.activeIndices == [1])
+        #expect(skippedAgain.skipIndices == [0])
+        #expect(skippedAgain.allowOverlapIndices == [1])
+    }
+
+    @Test func overlapResolutionMergesRuntimeDeduplicatesAndClearsStaleOverrides() {
+        let plan = makeOverlapPlan(tasks: [
+            PlanTask(title: "A", prompt: "A", machine: "box", cwd: "/a"),
+            PlanTask(title: "B", prompt: "B", machine: "box", cwd: "/b"),
+            PlanTask(title: "C", prompt: "C", machine: "box", cwd: "/c"),
+        ], overlaps: [makeOverlap(index: 0, todoID: "plan_a")])
+        let runtime = [makeOverlap(index: 0, todoID: "runtime_a"), makeOverlap(index: 1, todoID: "runtime_b"),
+                       makeOverlap(index: 99, todoID: "out_of_range")]
+        let merged = PlanOverlapResolution(plan: plan, runtimeConflicts: runtime)
+        #expect(merged.rows.count == 3)
+        #expect(merged.rows[0].overlap?.todoId == TodoID("plan_a"), "plan projection wins duplicate index")
+        #expect(merged.rows[1].overlap?.todoId == TodoID("runtime_b"))
+        #expect(merged.rows[2].overlap == nil)
+
+        let choices = PlanChoices()
+        choices.overlapOverrides = [0: true, 1: false]
+        choices.ownerConfirmed = [0: "rev", 1: "rev"]
+        choices.clearOverrides(for: [makeOverlap(index: 1)])
+        #expect(choices.overlapOverrides == [0: true])
+        #expect(choices.ownerConfirmed == [0: "rev"], "both true and false overrides are invalidated")
+    }
+
+    @Test func overlapResolutionEditedIndexAndPartialDeferredAreMixedSafely() {
+        let tasks = [
+            PlanTask(title: "Started", prompt: "A", machine: "box", cwd: "/a", todoID: "todo_started"),
+            PlanTask(title: "Deferred suspected", prompt: "B", machine: "box", cwd: "/b", permissionDeferred: true),
+            PlanTask(title: "Deferred clean", prompt: "C", machine: "box", cwd: "/c", permissionDeferred: true),
+        ]
+        let plan = makeOverlapPlan(tasks: tasks, overlaps: [makeOverlap(index: 1)], state: .started)
+        let initial = PlanOverlapResolution(plan: plan)
+        #expect(initial.rows[0].alreadyStarted && !initial.rows[0].willStart)
+        #expect(initial.activeIndices == [2])
+        #expect(initial.skipIndices == [1])
+        #expect(initial.settledIndices == [0])
+
+        let edited = PlanOverlapResolution(plan: plan, editedIndices: [1])
+        #expect(edited.activeIndices == [1, 2])
+        #expect(edited.allowOverlapIndices.isEmpty, "an edit reopens review but is not an explicit allow_overlap override")
+        #expect(edited.skipIndices.isEmpty)
+        let explicitlyAllowed = PlanOverlapResolution(plan: plan, overrides: [1: true])
+        #expect(explicitlyAllowed.allowOverlapIndices == [1])
+        #expect(explicitlyAllowed.activeIndices == [1, 2])
+
+        let choices = PlanChoices()
+        let initial = choices.resolution(for: plan)
+        let keyBefore = choices.makePreviewKey(for: plan, edits: nil, resolution: initial)
+        choices.setOverlapStartAnyway(true, index: 1)
+        let changed = choices.resolution(for: plan)
+        let keyAfter = choices.makePreviewKey(for: plan, edits: nil, resolution: changed)
+        #expect(keyBefore != keyAfter, "overlap choices participate in the permission-preview key")
+    }
+
+    @Test func planChoicesSendOverlapIndicesThroughDirectAndPermissionStarts() async throws {
+        let task = PlanTask(title: "A", prompt: "A", machine: "box", cwd: "/a")
+        let plan = makeOverlapPlan(tasks: [task, task], overlaps: [makeOverlap(index: 0), makeOverlap(index: 1)])
+        let hub = FakeHub()
+        let startPath = "/api/v1/task-plans/\(plan.id)/start"
+        let permissionPath = "/api/v1/task-plans/\(plan.id)/permission-start"
+        let startedPlan = #"{"plan":{"id":"plan_overlap_1","conversation":"conv_1","state":"started","tasks":[]}}"#
+        hub.on("POST", startPath, json: startedPlan)
+        hub.on("POST", permissionPath, json: startedPlan)
+        hub.on("GET", "/api/v1/todos", json: #"{"todos":[]}"#)
+        let store = TasksStore(todoStore: makeTodoStore(), toast: { _ in })
+        let zero = PlanChoices()
+        #expect(zero.startDirect(plan, store: store) == nil, "zero active rows never sends an empty start")
+
+        let direct = PlanChoices()
+        direct.setOverlapStartAnyway(true, index: 0)
+        await direct.startDirect(plan, store: store)?.value
+
+        let permission = PlanChoices()
+        permission.setOverlapStartAnyway(true, index: 0)
+        let overlap = permission.resolution(for: plan)
+        let review = PlanPermissionReview(permissions: [
+            TaskPermissionPreview(effective: "auto", revision: "rev-0"),
+            TaskPermissionPreview(),
+        ], readyCount: 1, blockedCount: 0)
+        permission.preview = review
+        permission.previewKey = permission.makePreviewKey(for: plan, edits: nil, resolution: overlap)
+        await permission.startChecked(plan, store: store)?.value
+
+        let directBody = try #require(try JSONSerialization.jsonObject(with: #require(hub.sent("POST", startPath).first?.body)) as? [String: Any])
+        let permissionBody = try #require(try JSONSerialization.jsonObject(with: #require(hub.sent("POST", permissionPath).first?.body)) as? [String: Any])
+        for (name, body) in [("direct", directBody), ("permission", permissionBody)] {
+            #expect(body["skip_indices"] as? [Int] == [1], "\(name) skips the second suspected row")
+            #expect(body["allow_overlap_indices"] as? [Int] == [0], "\(name) allows the first explicit override")
+        }
+    }
+
+    @Test func autoCoveredPlanDecodesResolutionAndCalmSummary() throws {
+        let json = #"{"id":"plan_covered","conversation":"conv_1","state":"dismissed","resolution":"covered","tasks":[{"title":"A","prompt":"A","machine":"box","cwd":"/a","skipped":true,"covered_by":{"todo_id":"todo_a","todo_title":"Existing A","todo_url":"/todos/todo_a"}}]}"#
+        let plan = try JSON.decoder.decode(TaskPlan.self, from: Data(json.utf8))
+        #expect(plan.isAutoCovered)
+        #expect(plan.resolution == "covered")
+        let summary = PlanCard.settledSummary(plan: plan, todos: [])
+        #expect(summary.dispatchedCount == 0 && summary.failed.isEmpty)
+        #expect(summary.covered.first?.todoID == "todo_a")
     }
 
     @Test func startPlanOverlapShowsLocalizedMessageAndOpensExistingTodo() async throws {

@@ -1,6 +1,118 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Already covered by an active task [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Already covered by an active task" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "该工作已由进行中的任务覆盖" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "進行中のタスクで既に対応されています" } }
+      }
+    },
+    "Already covered by existing work [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Already covered by existing work" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已由现有任务覆盖" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "既存のタスクで対応済み" } }
+      }
+    },
+    "Already running [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Already running" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已在运行" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "実行中" } }
+      }
+    },
+    "Completed [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Completed" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已完成" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "完了" } }
+      }
+    },
+    "Already created [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Already created" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已创建" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "作成済み" } }
+      }
+    },
+    "View original task [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "View original task" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "查看原任务" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "元のタスクを開く" } }
+      }
+    },
+    "Will skip [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Will skip" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "将跳过" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "スキップ予定" } }
+      }
+    },
+    "Will start separately [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Will start separately" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "将单独启动" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "別タスクとして開始" } }
+      }
+    },
+    "Start anyway [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Start anyway" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仍要启动" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "このまま開始" } }
+      }
+    },
+    "Skip this task [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Skip this task" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "跳过此项" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "スキップする" } }
+      }
+    },
+    "This work may already be covered by an existing task [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This work may already be covered by an existing task" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这项工作可能已由现有任务处理" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "この作業は既存のタスクで既に対応されている可能性があります" } }
+      }
+    },
+    "This work may already be covered by “%@” [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This work may already be covered by “%@”" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "这项工作可能已由「%@」处理" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "この作業は「%@」で既に対応されている可能性があります" } }
+      }
+    },
+    "Start remaining 1 task [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Start remaining 1 task" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "启动剩余 1 个任务" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "残り1件を開始" } }
+      }
+    },
+    "Start remaining %lld tasks [Plan Card]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Start remaining %lld tasks" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "启动其余 %lld 个任务" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "残り%lld件を開始" } }
+      }
+    },
     "Uninstalling stops the extension, removes its connectors, revokes access and deletes login credentials. Sign in and grant access again after reinstalling. Appointments and scheduled tasks won’t be restored.": {
       "extractionState": "manual",
       "localizations": {
