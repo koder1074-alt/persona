@@ -8,9 +8,87 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/origins"
+	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestHandoverAnswerBypassesExhaustedFanoutCap(t *testing.T) {
+	oldWindow := keptwatch.Window
+	keptwatch.Window = 10 * time.Minute
+	t.Cleanup(func() { keptwatch.Window = oldWindow })
+
+	for _, tc := range []struct {
+		name  string
+		state string
+		tried bool
+	}{
+		{name: "delivered", state: relayfold.HandoverDelivered},
+		{name: "in doubt", state: relayfold.HandoverQueued, tried: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now().UTC()
+			st := newInstrumentedLaterStore()
+			sessions := []string{"main", "lead", "lead-2", "lead-3", "lead-4", "new-a", "new-b"}
+			specs := make([]proto.Session, 0, len(sessions))
+			for _, id := range sessions {
+				specs = append(specs, deadlineIdleSession(id))
+			}
+			svc, hub := newTestService(st, specs...)
+
+			h := relayfold.Handover{ID: "request", From: "main", To: "lead", State: tc.state, At: now}
+			if err := st.PutSetting(t.Context(), relayfold.HandoversKey, map[string]relayfold.Handover{h.ID: h}); err != nil {
+				t.Fatal(err)
+			}
+			type message = db.RelayMessage[struct{}, struct{}]
+			queue := map[string][]message{}
+			if tc.tried {
+				queue["lead"] = []message{{From: "main", At: now, Handover: h.ID, TriedAt: now}}
+			}
+			if err := st.PutSetting(t.Context(), testRelaySettingKey, map[string]any{"Queue": queue}); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, target := range []string{"lead-2", "lead-3", "lead-4"} {
+				deadlineToolSend(t, svc, "lead", `{"id":"`+target+`","text":"wake","wake":true}`)
+			}
+			before := len(deadlineFanoutWaits(t, st))
+			deadlineToolSend(t, svc, "lead", `{"id":"new-a","text":"cap check","wake":true}`)
+			if len(deadlineFanoutWaits(t, st)) != before+1 {
+				t.Fatalf("ordinary target did not hit the fanout cap")
+			}
+			capRows := st.itemsForConv("new-a")
+			if len(capRows) != 1 || !capRows[0].DeferredWake {
+				t.Fatalf("cap target was not persisted as DeferredWake: %+v", capRows)
+			}
+
+			answerWaits := len(deadlineFanoutWaits(t, st))
+			deadlineToolSend(t, svc, "lead", `{"id":"main","text":"the answer"}`)
+			if len(deadlineFanoutWaits(t, st)) != answerWaits {
+				t.Fatalf("hand-over answer added a fanout wait")
+			}
+			rows := st.itemsForConv("main")
+			if len(rows) != 0 || hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "the answer") {
+				t.Fatalf("answer was not delivered immediately: rows=%+v sent=%q", rows, hub.lastSent("main"))
+			}
+			var book map[string]relayfold.Handover
+			if _, err := st.Setting(t.Context(), relayfold.HandoversKey, &book); err != nil {
+				t.Fatal(err)
+			}
+			if got := book[h.ID]; tc.tried && (got.State != relayfold.HandoverQueued || got.AnswerAt.IsZero()) ||
+				!tc.tried && got.State != relayfold.HandoverAnswered {
+				t.Fatalf("handover not answered: %+v", got)
+			}
+
+			before = len(deadlineFanoutWaits(t, st))
+			deadlineToolSend(t, svc, "lead", `{"id":"new-b","text":"still capped","wake":true}`)
+			if len(deadlineFanoutWaits(t, st)) != before+1 {
+				t.Fatalf("fanout exemption leaked after handover closed")
+			}
+		})
+	}
+}
 
 func TestHandoverQuietReply(t *testing.T) {
 	now := time.Now().UTC()

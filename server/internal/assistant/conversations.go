@@ -1642,11 +1642,12 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if toSource {
 		self = side.session
 	}
+	openHandover := s.handovers.HasOpen(self, c.SessionID, s.relayHandoverMarks)
 	from, err := s.relayFrom(ctx, self)
 	if err != nil {
 		return "", err
 	}
-	if mode != keptwatch.WakeImmediate && s.handovers.HasOpen(self, c.SessionID, s.relayHandoverMarks) {
+	if mode != keptwatch.WakeImmediate && openHandover {
 		return "", keptwatch.ErrOpenHandover
 	}
 	ct := s.autonomyEngine().PropagateTaint(ctx, "", self, nil, a.Text, nil, "", false, time.Now())
@@ -1680,9 +1681,8 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if err != nil {
 		return "", err
 	}
-	fanoutAccepted := false
-	fanoutAt := time.Now()
-	if quote == nil && (!cfg.UrgentRelay || !effectiveUrgent) {
+	fanoutAccepted, fanoutAt := false, time.Now()
+	if quote == nil && !openHandover && (!cfg.UrgentRelay || !effectiveUrgent) {
 		admitted, prev, hadPrev := s.admitFanout(ctx, self, c.SessionID, fanoutAt)
 		if !admitted {
 			n, ok := s.keepRelayLater(c.SessionID, relayMsg{From: self, FromTitle: from, Tool: "conversation_send", Text: a.Text, At: fanoutAt.UTC(), DeferredWake: true, ContentTaint: ct})
