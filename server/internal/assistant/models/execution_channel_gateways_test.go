@@ -116,6 +116,27 @@ func TestChannelGatewayValidation(t *testing.T) {
 	}
 }
 
+func TestChannelEmptyGatewayEnvAllowedWithoutKey(t *testing.T) {
+	s, _ := tieredService(t)
+	const path = "/api/v1/execution/channels/demo"
+
+	for _, env := range []string{
+		"OPENAI_BASE_URL=",
+		"ANTHROPIC_BASE_URL= # cleared",
+		"OPENAI_BASE_URL=\nANTHROPIC_BASE_URL= # cleared",
+	} {
+		body := loopbackChannelPrefix + `,"env":"` + strings.ReplaceAll(env, "\n", `\n`) + `"}`
+		if w := request(s, "PUT", path, body); w.Code != 200 {
+			t.Fatalf("empty gateway env %q: %d %s", env, w.Code, w.Body)
+		}
+	}
+
+	body := loopbackChannelPrefix + `,"env":"OPENAI_BASE_URL=https://gateway.example.com"}`
+	if w := request(s, "PUT", path, body); w.Code != 400 || !strings.Contains(w.Body.String(), "api_key") {
+		t.Fatalf("external gateway env: %d %s", w.Code, w.Body)
+	}
+}
+
 func TestChannelFoldAndRestoreGateway(t *testing.T) {
 	s, _ := tieredService(t)
 	addProviderM7(t, s, `{"name":"original","base_url":"https://gateway.example.com","model":"m1","api_key":"test","remote_base_url":"https://remote.example.com","machine_base_urls":{"work":"http://127.0.0.1:8080"},"env":"SSL_CERT_FILE=sample.pem"}`)
