@@ -15,7 +15,7 @@ func TestLauncherQuotaRouteIsTheDispatchBinding(t *testing.T) {
 	ctx := context.Background()
 	d.gatewayURLs = map[string]string{"src-b": "https://gateway-b.example.com"}
 	if err := s.SaveChannel(ctx, proto.ChannelConfig{
-		Name: "gateway-a", BaseURL: "https://gateway-a.example.com",
+		Name: "gateway-a", BaseURL: "https://gateway-a.example.com", APIKey: fakeKey,
 		Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages}},
 		Quota:     &proto.ChannelQuota{Source: "src-a", Provider: "auto"},
 		Models: []proto.ChannelModel{
@@ -72,7 +72,7 @@ func TestLauncherQuotaRouteGivesNoPrivateNamesAway(t *testing.T) {
 	ctx := context.Background()
 	const direct = "extension:example-usage/team_pool"
 	if err := s.SaveChannel(ctx, proto.ChannelConfig{
-		Name: "gateway-a", BaseURL: "https://gateway-a.example.com",
+		Name: "gateway-a", BaseURL: "https://gateway-a.example.com", APIKey: fakeKey,
 		Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages}},
 		Quota:     &proto.ChannelQuota{Source: direct, Provider: "claude"},
 		Models: []proto.ChannelModel{

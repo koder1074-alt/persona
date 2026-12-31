@@ -91,7 +91,7 @@ func TestChatSaveMigratesTierAliasesWithProvider(t *testing.T) {
 		setModel(t, s, id, assistantwire.ModelBinding{Provider: "launcher.chat", Model: model})
 	}
 
-	clear := `{"kind":"api","api":"chat","base_url":"https://chat.example.com","model":"Sonnet[1m]","small_model":"","sonnet_model":""}`
+	clear := `{"kind":"api","api":"chat","base_url":"https://chat.example.com","model":"Sonnet[1m]","api_key":"synthetic-key","small_model":"","sonnet_model":""}`
 	if code, body := launcherCall(t, mux, "PUT", "/api/v1/launchers/chat", clear); code != 200 {
 		t.Fatalf("clear legacy tier fields: %d %s", code, body)
 	}

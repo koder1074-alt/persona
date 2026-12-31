@@ -160,6 +160,7 @@ func TestProbeTargetDoHonorsNoProxyAndViaOrder(t *testing.T) {
 		swapDefaultTransport(t, makeBaseTransport(nil))
 
 		target := probeTarget{base: "http://gateway.example", proxy: proxySrv.URL, noProxy: "gateway.example"}
+		target.Key = "synthetic-key"
 		res, err := target.do(context.Background(), http.MethodGet, "http://gateway.example/v1/models", nil)
 		if err != nil {
 			t.Fatalf("bypassed probe failed: %v", err)
@@ -190,6 +191,7 @@ func TestProbeTargetDoHonorsNoProxyAndViaOrder(t *testing.T) {
 		swapDefaultTransport(t, makeBaseTransport(http.ProxyURL(proxyURL)))
 
 		target := probeTarget{base: "http://gateway.example", noProxy: "gateway.example"}
+		target.Key = "synthetic-key"
 		for _, endpoint := range []string{"http://gateway.example/v1/models", "http://env-bypass.example/v1/models"} {
 			res, err := target.do(context.Background(), http.MethodGet, endpoint, nil)
 			if err != nil {
@@ -218,6 +220,7 @@ func TestProbeTargetDoHonorsNoProxyAndViaOrder(t *testing.T) {
 		swapDefaultTransport(t, makeBaseTransport(nil))
 
 		target := probeTarget{base: "http://gateway.example", proxy: "://bad-proxy"}
+		target.Key = "synthetic-key"
 		res, err := target.do(context.Background(), http.MethodGet, "http://gateway.example/v1/models", nil)
 		if err == nil {
 			res.Body.Close()
@@ -248,6 +251,7 @@ func TestProbeTargetDoHonorsNoProxyAndViaOrder(t *testing.T) {
 				}, nil
 			}),
 		}
+		target.Key = "synthetic-key"
 		res, err := target.do(context.Background(), http.MethodGet, "http://gateway.example/v1/models", nil)
 		if err != nil {
 			t.Fatalf("through probe failed: %v", err)

@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"net"
 	"net/url"
 	"strings"
@@ -72,6 +73,17 @@ func launchBase(l StoredLauncher, base string) string {
 	return m.LaunchBaseURL()
 }
 
+// Environment overrides are applied last on the node. Channel aliases share these
+// variables even when each runtime reads a different one.
+var channelBaseEnv = []string{"ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "GOOGLE_GEMINI_BASE_URL"}
+
+func baseEnvNames(channel string) []string {
+	if channel == "" {
+		return channelBaseEnv[:1] // Standalone launchers tier only ANTHROPIC_BASE_URL.
+	}
+	return channelBaseEnv
+}
+
 // deliveredBaseFor is the Base URL machine gets for provider l (the rules above). The device layer is asked only when
 // the provider has something to tier (a remote address, or a loopback one): any other provider goes as stored.
 func (c *Component) deliveredBaseFor(l StoredLauncher, machine string) deliveredBase {
@@ -90,24 +102,73 @@ func (c *Component) deliveredBaseFor(l StoredLauncher, machine string) delivered
 		return deliveredBase{URL: launchBase(l, l.RemoteBaseURL), Override: true}
 	}
 	stored := l.LaunchBaseURL()
-	env, fromEnv := "", false
-	if l.EnvSealed != "" {
-		if opened, err := c.OpenKey(l.EnvSealed); err == nil {
-			env, fromEnv = EnvValue(opened, "ANTHROPIC_BASE_URL")
-		}
-	}
 	effective := stored
-	if fromEnv {
-		effective = env
+	if l.EnvSealed != "" {
+		if env, err := c.OpenKey(l.EnvSealed); err == nil {
+			for _, name := range baseEnvNames(l.ChannelAlias) {
+				base, ok := EnvValue(env, name)
+				if ok && (l.ChannelAlias == "" || loopbackBase(base)) {
+					effective = base
+					break
+				}
+			}
+		}
 	}
 	if !loopbackBase(effective) || !c.machineRemote(machine) {
 		return deliveredBase{}
 	}
-	if fromEnv && stored != "" && !loopbackBase(stored) {
+	if stored != "" && !loopbackBase(stored) {
 		// The env's loopback address is the hub's way to the gateway; the stored one is everyone else's.
 		return deliveredBase{URL: stored, Override: true}
 	}
 	return deliveredBase{Loopback: effective}
+}
+
+// hubMachine identifies the local sender even if the assistant runs on another computer.
+func (c *Component) hubMachine(ctx context.Context) string {
+	devs := c.host.DeviceLayer()
+	hub := c.host.Settings(ctx).machineID
+	var legacy string
+	for _, d := range c.host.DeviceList(ctx) {
+		if d.Kind == "local" {
+			return d.ID
+		}
+		if devs != nil {
+			if info, ok := devs.Summary(d.ID); ok {
+				if info.HubOwn || info.Kind == "local" {
+					return d.ID
+				}
+				if d.Kind == "" {
+					d.Kind = info.Kind
+				}
+			}
+		}
+		// Older inventories omit the kind. Only then use the configured ID as a fallback.
+		if d.Kind == "" && hub != "" && (d.ID == hub || c.host.SameMachine(d.ID, hub)) {
+			legacy = d.ID
+		}
+	}
+	return legacy
+}
+
+// directBase chooses the gateway for a stored API call or probe. Only an explicit
+// via sends credentials to a node. HTTP clients never apply the CLI environment.
+func (c *Component) directBase(ctx context.Context, l StoredLauncher, via string) (string, error) {
+	l.EnvSealed = ""
+	machine := strings.TrimSpace(via)
+	if machine != "" {
+		if reason := c.ScopeReason(l, machine); reason != "" {
+			return "", c.scopeRefusal(ctx, c.host.Lang(ctx), reason, l, machine)
+		}
+	} else if len(l.MachineBaseURLs) != 0 {
+		machine = c.hubMachine(ctx)
+	}
+	if machine != "" {
+		if d := c.deliveredBaseFor(l, machine); d.Override {
+			return d.URL, nil
+		}
+	}
+	return l.LaunchBaseURL(), nil
 }
 
 // withEnvValue is env (one NAME=value a line) with every line that sets name setting value instead.
@@ -128,6 +189,8 @@ func (d deliveredBase) apply(m *proto.ManagedLauncher) {
 	}
 	m.BaseURL = d.URL
 	if m.Env != "" {
-		m.Env = withEnvValue(m.Env, "ANTHROPIC_BASE_URL", d.URL)
+		for _, name := range baseEnvNames(m.Channel) {
+			m.Env = withEnvValue(m.Env, name, d.URL)
+		}
 	}
 }

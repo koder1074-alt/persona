@@ -485,14 +485,14 @@ func TestGatewayQuotaPoolAllowsAntigravityAndAuto(t *testing.T) {
 	// Confirm PUT /api/v1/execution/channels/{name} accepts both antigravity and auto quota providers.
 	_, mux := launcherTestService(t)
 	for _, provider := range []string{"antigravity", "auto"} {
-		body := `{"base_url":"https://gw.example.com","endpoints":[{"protocol":"anthropic_messages"},{"protocol":"gemini_native"}],"quota":{"source":"example-gw","provider":"` + provider + `"}}`
+		body := `{"base_url":"https://gw.example.com","api_key":"test","endpoints":[{"protocol":"anthropic_messages"},{"protocol":"gemini_native"}],"quota":{"source":"example-gw","provider":"` + provider + `"}}`
 		if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw-"+provider, body); code != 200 {
 			t.Fatalf("PUT channel quota=%s failed: %d %s", provider, code, raw)
 		}
 	}
 	// A direct extension usage source binds by its own ID, and only in its exact form.
 	for source, want := range map[string]int{"extension:example-usage/team_pool": 200, "extension:example-usage": 400} {
-		body := `{"base_url":"https://gw.example.com","endpoints":[{"protocol":"anthropic_messages"}],"quota":{"source":"` + source + `","provider":"claude"}}`
+		body := `{"base_url":"https://gw.example.com","api_key":"test","endpoints":[{"protocol":"anthropic_messages"}],"quota":{"source":"` + source + `","provider":"claude"}}`
 		if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw-extension", body); code != want {
 			t.Fatalf("PUT channel quota source %s = %d, want %d: %s", source, code, want, raw)
 		}
@@ -520,6 +520,7 @@ func TestExtensionLiveChannelConcurrentSyncRace(t *testing.T) {
 		}, nil
 	}
 	if err := s.AdoptExtensionChannel(ctx, "race-gw", assistantwire.AdoptExtensionChannelRequest{
+		APIKey:         fakeKey,
 		ExtensionID:    "race-ext",
 		ContributionID: "gw",
 	}); err != nil {

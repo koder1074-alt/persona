@@ -108,6 +108,9 @@ func (m discoveredModel) Model() proto.ChannelModel {
 func fetchDiscoveredModels(ctx context.Context, client *http.Client, address, key, auth, headers string, protocol proto.WireProtocol, requireComplete bool) ([]proto.ChannelModel, error) {
 	ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
 	defer cancel()
+	if checkGatewayKey(address, key) != nil {
+		return nil, errModelDiscovery
+	}
 	clientCopy := *client
 	clientCopy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	u, err := url.Parse(address)
@@ -365,7 +368,7 @@ func (s *Component) discoverChannel(ctx context.Context, c *StoredChannel) error
 		return err
 	}
 	key, err := s.OpenKey(c.KeySealed)
-	if err != nil || looksLikeReference(key) {
+	if err != nil || looksLikeReference(key) || checkGatewayKey(address, key) != nil {
 		return errModelDiscovery
 	}
 	headers, err := s.OpenKey(c.HeadersSealed)

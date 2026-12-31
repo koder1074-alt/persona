@@ -214,14 +214,14 @@ func TestReviewProbeTargetAppliesGatewayHostChange(t *testing.T) {
 	putLaunchers(t, s, StoredLauncher{KeySealed: key, ManagedLauncher: proto.ManagedLauncher{
 		Name: "moved", Kind: "api", API: "messages", BaseURL: "http://old.example.com", Model: "m", NoProxy: "old.example.com",
 	}})
-	target, err := s.ProbeTarget(context.Background(), ProbeInput{Name: "moved", BaseURL: "http://new.example.com/v1"})
+	target, err := s.ProbeTarget(context.Background(), ProbeInput{Name: "moved", APIKey: fakeKey, BaseURL: "http://new.example.com/v1"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if target.noProxy != "new.example.com" {
 		t.Fatalf("probe no_proxy=%q, want new gateway host", target.noProxy)
 	}
-	target, err = s.ProbeTarget(context.Background(), ProbeInput{Name: "moved", BaseURL: "http://new.example.com/v1", NoProxy: ptr("")})
+	target, err = s.ProbeTarget(context.Background(), ProbeInput{Name: "moved", APIKey: fakeKey, BaseURL: "http://new.example.com/v1", NoProxy: ptr("")})
 	if err != nil {
 		t.Fatal(err)
 	}

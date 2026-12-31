@@ -88,7 +88,7 @@ func TestChannelQuotaHeadroom(t *testing.T) {
 	s, d := routingRig(t)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 27, 7, 0, 0, 0, time.UTC)
-	in := proto.ChannelConfig{Name: "gw", BaseURL: "https://gw.example.com", Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolOpenAIResponses}},
+	in := proto.ChannelConfig{Name: "gw", BaseURL: "https://gw.example.com", APIKey: fakeKey, Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolOpenAIResponses}},
 		Quota:          &proto.ChannelQuota{Source: "pool-a", Provider: "codex"},
 		Models:         []proto.ChannelModel{{Canonical: "gpt-x", QuotaPool: "gpt"}},
 		LegacyBindings: []proto.LegacyChannelBinding{{Runtime: "codex", Alias: "gw-codex"}}}

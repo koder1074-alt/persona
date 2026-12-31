@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -32,6 +33,50 @@ const (
 	// channelKeyFingerprintLen is how many hex digits of the HMAC a fingerprint keeps.
 	channelKeyFingerprintLen = 16
 )
+
+var errGatewayKeyRequired = i18n.Err("assistant-models_launchers.err_gateway_key_required")
+
+// checkGatewayKey checks the destination of the request, including for older saved providers.
+func checkGatewayKey(base, key string) error {
+	if strings.TrimSpace(key) == "" && !aiwire.KeylessLoopback(base) {
+		return errGatewayKeyRequired
+	}
+	return nil
+}
+
+// checkChannelCredentials runs after folding, applying edits and resolving references.
+// Every route must stay on loopback when the channel has no key.
+func (s *Component) checkChannelCredentials(c StoredChannel) error {
+	if c.KeySealed != "" {
+		return nil
+	}
+	missing := i18n.Err("assistant-execution.err_channel_field", i18n.Args{"channel": c.Name, "field": "api_key"})
+	if !aiwire.KeylessLoopback(c.BaseURL) || c.RemoteBaseURL != "" && !aiwire.KeylessLoopback(c.RemoteBaseURL) {
+		return missing
+	}
+	for _, base := range c.MachineBaseURLs {
+		if !aiwire.KeylessLoopback(base) {
+			return missing
+		}
+	}
+	for _, ep := range c.Endpoints {
+		if ep.BaseURL != "" && !aiwire.KeylessLoopback(ep.BaseURL) {
+			return missing
+		}
+	}
+	if c.EnvSealed != "" {
+		env, err := s.OpenKey(c.EnvSealed)
+		if err != nil {
+			return i18n.Err("assistant-models.err_key_decrypt")
+		}
+		for _, name := range channelBaseEnv {
+			if base, ok := EnvValue(env, name); ok && !aiwire.KeylessLoopback(base) {
+				return missing
+			}
+		}
+	}
+	return nil
+}
 
 // channelCredential says where a channel's key came from; never the key or the reference.
 type channelCredential struct {

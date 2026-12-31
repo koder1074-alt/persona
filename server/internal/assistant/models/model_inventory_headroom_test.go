@@ -192,6 +192,7 @@ func TestCandidateHeadroomFiltersInventoryByRequestedModel(t *testing.T) {
 	if err := s.SaveChannel(ctx, proto.ChannelConfig{
 		Name:    "gateway-a",
 		BaseURL: "https://gateway-a.example.com",
+		APIKey:  fakeKey,
 		Endpoints: []proto.ChannelEndpoint{
 			{Protocol: proto.ProtocolAnthropicMessages},
 		},

@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -31,7 +30,7 @@ import (
 // included. Like a launcher's save, a change only updates the records and their revision and tells the computers:
 // no running session is stopped (docs/assistant/execution-spec.md "Changes never stop a running session").
 
-// ExecChannelsKey is execution.channels: []storedChannel, key and headers sealed.
+// ExecChannelsKey is execution.channels: []storedChannel, key, headers and environment sealed.
 const ExecChannelsKey = "execution.channels"
 
 // execChannelLedgerKey is execution.channels.ledger: []ledgerChannel, the channels of every rollback point.
@@ -159,7 +158,7 @@ func (b *channelExtensionBinding) wire() *proto.ChannelExtensionSource {
 	}
 }
 
-// StoredChannel is a managed channel as kept: its key and headers sealed.
+// StoredChannel is a managed channel as kept: its key, headers and environment sealed.
 type StoredChannel struct {
 	// Extension binds this channel to an extension's model_channels contribution when live-managed or detached.
 	Extension *channelExtensionBinding `json:"extension,omitempty"`
@@ -176,6 +175,10 @@ type StoredChannel struct {
 	DisplayName string `json:"display_name,omitempty"`
 	// BaseURL is the gateway's address.
 	BaseURL string `json:"base_url"`
+	// RemoteBaseURL and MachineBaseURLs follow the same precedence as a stored launcher.
+	RemoteBaseURL   string            `json:"remote_base_url,omitempty"`
+	MachineBaseURLs map[string]string `json:"machine_base_urls,omitempty"`
+	EnvSealed       string            `json:"env_sealed,omitempty"`
 	// KeySealed is the key, sealed: the value itself, which every use opens (execution_channel_credentials.go).
 	KeySealed string `json:"key_sealed,omitempty"`
 	// KeyReferenceSealed is the secret reference KeySealed was read from (extension.SealedReference), sealed: read
@@ -374,13 +377,23 @@ func (c StoredChannel) supply() proto.ChannelSupply {
 	return sup
 }
 
-// View is the channel as Settings shows it: never the key or the headers.
+// View is the channel as Settings shows it: never the key, headers or environment.
 func (c StoredChannel) View(caps map[string]proto.RuntimeCapability) proto.ChannelConfig {
 	c = c.upgradeLegacy(caps)
 	v := proto.ChannelConfig{Name: c.Name, DisplayName: c.DisplayName, BaseURL: c.BaseURL, HasKey: c.KeySealed != "",
+		HasEnv:     c.EnvSealed != "",
 		HasHeaders: c.HeadersSealed != "", Auth: c.Auth, Proxy: safeProxyForView(c.Proxy), NoProxy: c.NoProxy, Share: c.Share,
 		ScopeMachines: slices.Clone(c.ScopeMachines), Delivery: c.Delivery, Endpoints: slices.Clone(c.Endpoints),
 		Models: slices.Clone(c.Models), ExtensionSource: c.Extension.wire(), Rev: c.Rev(), Updated: c.Updated, Aliases: []proto.LauncherAlias{}}
+	if c.RemoteBaseURL != "" {
+		v.RemoteBaseURL = new(c.RemoteBaseURL)
+	}
+	if len(c.MachineBaseURLs) != 0 {
+		v.MachineBaseURLs = make(map[string]*string, len(c.MachineBaseURLs))
+		for id, base := range c.MachineBaseURLs {
+			v.MachineBaseURLs[id] = new(base)
+		}
+	}
 	if v.Endpoints == nil {
 		v.Endpoints = []proto.ChannelEndpoint{}
 	}
@@ -455,7 +468,8 @@ func (c StoredChannel) Alias(r ChannelRun) StoredLauncher {
 	if agent == "claude" {
 		agent = "" // as a launcher made by hand names Claude Code
 	}
-	l := StoredLauncher{KeySealed: c.KeySealed, HeadersSealed: c.HeadersSealed, DisplayName: c.DisplayName, Share: c.Share,
+	l := StoredLauncher{RemoteBaseURL: c.RemoteBaseURL, MachineBaseURLs: maps.Clone(c.MachineBaseURLs), EnvSealed: c.EnvSealed,
+		KeySealed: c.KeySealed, HeadersSealed: c.HeadersSealed, DisplayName: c.DisplayName, Share: c.Share,
 		ScopeMachines: slices.Clone(c.ScopeMachines), Created: c.Created, Updated: c.Updated, ChannelAlias: c.Name}
 	l.ManagedLauncher = proto.ManagedLauncher{Agent: agent, API: r.API, Name: r.Name, BaseURL: r.BaseURL,
 		Model: r.Model, Effort: r.Effort, Auth: c.Auth, Proxy: c.Proxy, NoProxy: c.NoProxy, Delivery: c.Delivery,
@@ -825,11 +839,12 @@ func checkChannel(in proto.ChannelConfig) error {
 	if len(in.Name) > 64 || !managedLauncherName.MatchString(in.Name) {
 		return i18n.Err("assistant-execution.err_channel_name", i18n.Args{"name": in.Name})
 	}
-	httpURL := func(raw string) bool {
-		u, err := url.Parse(raw)
-		return err == nil && u.Host != "" && (u.Scheme == "http" || u.Scheme == "https")
+	if in.Env != nil {
+		if err := CheckEnv(*in.Env); err != nil {
+			return err
+		}
 	}
-	if !httpURL(in.BaseURL) {
+	if !strictChannelURL(in.BaseURL) {
 		return bad("base_url")
 	}
 	if err := checkProxyURL(in.Proxy); err != nil {
@@ -840,7 +855,7 @@ func checkChannel(in proto.ChannelConfig) error {
 	}
 	for i, e := range in.Endpoints {
 		if !e.Protocol.WellFormed() || slices.ContainsFunc(in.Endpoints[:i], func(o proto.ChannelEndpoint) bool { return o.Protocol == e.Protocol }) ||
-			e.BaseURL != "" && !httpURL(e.BaseURL) || e.API && apiWord(e.Protocol) == "" {
+			e.BaseURL != "" && !strictChannelURL(e.BaseURL) || e.API && apiWord(e.Protocol) == "" {
 			return bad("endpoints")
 		}
 	}
@@ -887,7 +902,7 @@ func checkChannel(in proto.ChannelConfig) error {
 // checkChannelRuns checks what c runs beside the others and the real launchers: something runs on it, every alias
 // name is a launcher name of its own, none taken by a real launcher (unless folded in by this save) or by another
 // channel's alias.
-func checkChannelRuns(c StoredChannel, r execChannelRecords, caps map[string]proto.RuntimeCapability, replaced []string) error {
+func (s *Component) checkChannelRuns(c StoredChannel, r execChannelRecords, caps map[string]proto.RuntimeCapability, replaced []string) error {
 	runs := c.Runs(caps)
 	if len(runs) == 0 {
 		return i18n.Err("assistant-execution.err_channel_runs_nothing", i18n.Args{"channel": cmp.Or(c.DisplayName, c.Name),
@@ -923,7 +938,7 @@ func checkChannelRuns(c StoredChannel, r execChannelRecords, caps map[string]pro
 			return i18n.Err("assistant-execution.err_alias_taken", i18n.Args{"launcher": x.Name, "channel": cmp.Or(o, x.Name)})
 		}
 	}
-	return nil
+	return s.checkChannelCredentials(c)
 }
 
 // foldLauncher folds the real launcher l into c: its name becomes the alias name of its runtime (or its direct API)
@@ -978,6 +993,14 @@ func (c *StoredChannel) foldLauncher(l StoredLauncher, slot proto.ChannelReplace
 	if p == "" || slices.ContainsFunc(folded, n.sameSlot) || !c.placeBaseURL(p, l.BaseURL) {
 		return i18n.Err("assistant-execution.err_replace", i18n.Args{"launcher": l.Name, "channel": c.Name})
 	}
+	// A channel shares one environment and one address per computer across all aliases.
+	c.RemoteBaseURL = cmp.Or(c.RemoteBaseURL, l.RemoteBaseURL)
+	c.EnvSealed = cmp.Or(c.EnvSealed, l.EnvSealed)
+	if len(l.MachineBaseURLs) > 0 {
+		bases := maps.Clone(l.MachineBaseURLs)
+		maps.Copy(bases, c.MachineBaseURLs)
+		c.MachineBaseURLs = bases
+	}
 	c.KeepAliasName(n)
 	return nil
 }
@@ -988,6 +1011,10 @@ func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, rev
 	in = trimChannelConfig(in)
 	now := time.Now().UTC()
 	if err := checkChannel(in); err != nil {
+		return err
+	}
+	addresses := scopeInput{RemoteBaseURL: in.RemoteBaseURL, MachineBaseURLs: in.MachineBaseURLs}
+	if err := s.checkScope(ctx, addresses); err != nil {
 		return err
 	}
 	// The key first, before models.mu: a reference is read from its provider, which may ask the owner.
@@ -1037,6 +1064,7 @@ func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, rev
 	if i >= 0 {
 		old := r.catalog[i].upgradeLegacy(caps)
 		c.Created, c.KeySealed, c.HeadersSealed = old.Created, old.KeySealed, old.HeadersSealed
+		c.RemoteBaseURL, c.MachineBaseURLs, c.EnvSealed = old.RemoteBaseURL, old.MachineBaseURLs, old.EnvSealed
 		c.KeyReferenceSealed, c.Credential = old.KeyReferenceSealed, old.Credential
 		c.Extension = cloneChannelExtensionBinding(old.Extension)
 		c.DiscoveredModels = old.DiscoveredModels
@@ -1111,20 +1139,38 @@ func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, rev
 	if err := c.applyRuntimeSettings(in.RuntimeSettings, caps); err != nil {
 		return err
 	}
-	if err := checkChannelRuns(c, r, caps, in.ReplaceLaunchers); err != nil {
-		return err
-	}
 	if err := checkStoredChannelProxy(c); err != nil {
 		return err
 	}
+	c.RemoteBaseURL, c.MachineBaseURLs = addresses.baseURLs(c.RemoteBaseURL, c.MachineBaseURLs)
 	if key != nil {
 		cred := key.credential
 		c.KeySealed, c.KeyReferenceSealed, c.Credential = key.keySealed, key.referenceSealed, &cred
 	}
-	if in.Headers != "" {
-		if c.HeadersSealed, err = s.SealKey(in.Headers); err != nil {
+	seal := func(dst *string, value string) error {
+		if value == "" {
+			*dst = ""
+			return nil
+		}
+		sealed, err := s.SealKey(value)
+		if err != nil {
 			return err
 		}
+		*dst = sealed
+		return nil
+	}
+	if in.Headers != "" {
+		if err := seal(&c.HeadersSealed, in.Headers); err != nil {
+			return err
+		}
+	}
+	if in.Env != nil {
+		if err := seal(&c.EnvSealed, strings.TrimSpace(*in.Env)); err != nil {
+			return err
+		}
+	}
+	if err := s.checkChannelRuns(c, r, caps, in.ReplaceLaunchers); err != nil {
+		return err
 	}
 	c.Share, c.Delivery = cmp.Or(c.Share, ShareAll), cmp.Or(c.Delivery, proto.DeliveryOnDemand)
 	if c.hourlyDiscovery() && c.Extension != nil && c.Extension.Mode == proto.ChannelExtensionLive {

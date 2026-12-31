@@ -75,7 +75,7 @@ func (c *Client) chatCompletionsWithBreakdown(ctx context.Context, hc *http.Clie
 		c.setCustomHeaders(req)
 		req.Header.Set("content-type", "application/json")
 		req.Header.Set("accept", "text/event-stream")
-		req.Header.Set("authorization", "Bearer "+key)
+		c.setAPIKey(req, key, "")
 		c.setGatewayHeaders(ctx, req, r)
 		r.reportEffort(effective)
 		resp, err := hc.Do(req)

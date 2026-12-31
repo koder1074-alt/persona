@@ -58,6 +58,7 @@ func TestCapacityGap1_AnthropicBaseURLMapsToGatewayPool(t *testing.T) {
 		if err := s.models().SaveChannel(ctx, proto.ChannelConfig{
 			Name:      "gateway-a",
 			BaseURL:   "https://gateway-a.example.com",
+			APIKey:    fakeKey,
 			Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages}},
 			Quota:     &proto.ChannelQuota{Source: "gateway-a", Provider: "auto"},
 		}, nil); err != nil {

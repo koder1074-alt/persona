@@ -637,7 +637,7 @@ func TestExecutionPoolResolveMixedHeadroom(t *testing.T) {
 		f.devices = append(f.devices, Device{ID: machine, Online: true})
 		f.sessions[machine] = nil
 		seen[machine] = []proto.Launcher{{Name: "codex", Agent: "codex"}}
-		channel := proto.ChannelConfig{Name: machine, BaseURL: "https://gateway.example.com", Share: "selected", ScopeMachines: []string{machine},
+		channel := proto.ChannelConfig{Name: machine, BaseURL: "https://gateway.example.com", APIKey: fakeKey, Share: "selected", ScopeMachines: []string{machine},
 			Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolOpenAIResponses}}, Models: []proto.ChannelModel{{Canonical: "m1"}},
 			Quota: &proto.ChannelQuota{Source: machine, Provider: "codex"}}
 		if err := s.models().SaveChannel(t.Context(), channel, nil); err != nil {

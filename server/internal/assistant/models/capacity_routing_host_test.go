@@ -56,6 +56,7 @@ func TestCapacityGap3_GatewayClaudeAndCodexDecoupled(t *testing.T) {
 		if err := s.SaveChannel(ctx, proto.ChannelConfig{
 			Name:    "gateway-a",
 			BaseURL: "https://gateway-a.example.com",
+			APIKey:  fakeKey,
 			Endpoints: []proto.ChannelEndpoint{
 				{Protocol: proto.ProtocolAnthropicMessages},
 				{Protocol: proto.ProtocolOpenAIResponses},
@@ -105,6 +106,7 @@ func TestCapacityGap3_GatewayClaudeAndCodexDecoupled(t *testing.T) {
 		if err := s.SaveChannel(ctx, proto.ChannelConfig{
 			Name:    "gateway-a",
 			BaseURL: "https://gateway-a.example.com",
+			APIKey:  fakeKey,
 			Endpoints: []proto.ChannelEndpoint{
 				{Protocol: proto.ProtocolAnthropicMessages},
 				{Protocol: proto.ProtocolOpenAIResponses},
@@ -144,6 +146,7 @@ func TestCapacityGap3_GatewayClaudeAndCodexDecoupled(t *testing.T) {
 		if err := s.SaveChannel(ctx, proto.ChannelConfig{
 			Name:    "gateway-a",
 			BaseURL: "https://gateway-a.example.com",
+			APIKey:  fakeKey,
 			Endpoints: []proto.ChannelEndpoint{
 				{Protocol: proto.ProtocolAnthropicMessages},
 				{Protocol: proto.ProtocolOpenAIResponses},

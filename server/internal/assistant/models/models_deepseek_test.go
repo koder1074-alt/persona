@@ -90,9 +90,10 @@ func TestProviderDeepSeekDiscoveryStoredCredentialsStayBoundToBase(t *testing.T)
 	}
 	// Even another base on the same host must not receive the stored key or custom headers.
 	for _, other := range []string{"https://api.deepseek.com", "https://gateway.example.com/anthropic"} {
+		gotURL = ""
 		probeResult(t, mux, "/api/v1/launchers/discover", `{"name":"deepseek","base_url":"`+other+`"}`)
-		if key != "" || auth != "" || team != "" {
-			t.Fatal("a changed base received saved credentials")
+		if gotURL != "" {
+			t.Fatal("a changed base received a request without its own credential")
 		}
 	}
 }

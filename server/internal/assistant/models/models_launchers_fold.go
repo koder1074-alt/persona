@@ -491,7 +491,7 @@ func (c *Component) effectiveBaseURL(l StoredLauncher) string {
 func EnvValue(env, name string) (string, bool) {
 	value, found := "", false
 	for _, line := range strings.Split(env, "\n") {
-		line = exportPrefix.ReplaceAllString(strings.TrimSpace(line), "")
+		line = exportPrefix.ReplaceAllString(trimEnvLine(line), "")
 		k, v, ok := strings.Cut(line, "=")
 		if !ok || strings.TrimSpace(k) != name {
 			continue

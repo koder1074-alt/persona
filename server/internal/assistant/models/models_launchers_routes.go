@@ -298,6 +298,9 @@ func (c *Component) LauncherRoutes() {
 		l, err := c.SaveLauncher(ctx, in, nil)
 		if err != nil {
 			status := http.StatusInternalServerError
+			if errors.Is(err, errGatewayKeyRequired) {
+				status = http.StatusBadRequest
+			}
 			if errors.Is(err, ErrProxy) || errors.Is(err, ErrProxyCredentials) || errors.Is(err, ErrViaProxy) || errors.Is(err, errChatLaunchSettings) || errors.Is(err, errRuntimeHeaders) || errors.Is(err, errScopeEmpty) || errors.Is(err, fallback.ErrValidation) {
 				status = http.StatusBadRequest
 			}
@@ -398,6 +401,9 @@ func (c *Component) LauncherRoutes() {
 				return
 			}
 			status := http.StatusInternalServerError
+			if errors.Is(err, errGatewayKeyRequired) {
+				status = http.StatusBadRequest
+			}
 			if errors.Is(err, errChatProtocolChange) || errors.Is(err, ErrProxy) || errors.Is(err, ErrProxyCredentials) || errors.Is(err, ErrViaProxy) || errors.Is(err, errChatLaunchSettings) || errors.Is(err, errRuntimeHeaders) || errors.Is(err, errScopeEmpty) || errors.Is(err, fallback.ErrValidation) {
 				status = http.StatusBadRequest
 			}

@@ -628,11 +628,20 @@ func (in scopeInput) applyScope(l *StoredLauncher, isNew, assigned bool) error {
 	if in.OwnService != nil {
 		l.OwnService = *in.OwnService
 	}
+	l.RemoteBaseURL, l.MachineBaseURLs = in.baseURLs(l.RemoteBaseURL, l.MachineBaseURLs)
+	if l.Share == ShareSelected && len(l.ScopeMachines) == 0 {
+		return errScopeEmpty
+	}
+	return nil
+}
+
+// baseURLs patches only the addresses named by a launcher or channel save.
+func (in scopeInput) baseURLs(remote string, machines map[string]string) (string, map[string]string) {
 	if in.RemoteBaseURL != nil {
-		l.RemoteBaseURL = strings.TrimRight(strings.TrimSpace(*in.RemoteBaseURL), "/")
+		remote = strings.TrimRight(strings.TrimSpace(*in.RemoteBaseURL), "/")
 	}
 	if len(in.MachineBaseURLs) > 0 {
-		l.MachineBaseURLs = maps.Clone(l.MachineBaseURLs) // l may share the stored record's map
+		machines = maps.Clone(machines) // the previous revision may still own the map
 	}
 	for m, base := range in.MachineBaseURLs {
 		m = strings.TrimSpace(m)
@@ -640,21 +649,18 @@ func (in scopeInput) applyScope(l *StoredLauncher, isNew, assigned bool) error {
 			continue
 		}
 		if base == nil || strings.TrimSpace(*base) == "" {
-			delete(l.MachineBaseURLs, m)
+			delete(machines, m)
 			continue
 		}
-		if l.MachineBaseURLs == nil {
-			l.MachineBaseURLs = map[string]string{}
+		if machines == nil {
+			machines = map[string]string{}
 		}
-		l.MachineBaseURLs[m] = strings.TrimRight(strings.TrimSpace(*base), "/")
+		machines[m] = strings.TrimRight(strings.TrimSpace(*base), "/")
 	}
-	if len(l.MachineBaseURLs) == 0 {
-		l.MachineBaseURLs = nil
+	if len(machines) == 0 {
+		machines = nil
 	}
-	if l.Share == ShareSelected && len(l.ScopeMachines) == 0 {
-		return errScopeEmpty
-	}
-	return nil
+	return remote, machines
 }
 
 // withMachineKeys is keys with provider name's changes from in sealed in (nil when there are none): keys, and

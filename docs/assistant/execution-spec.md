@@ -41,6 +41,14 @@ channel never borrows a computer's subscription and the other way round.
 
 A managed channel declares:
 
+- `machine_base_urls` gives each named computer its own gateway address, including a loopback proxy running there.
+  This takes precedence over `remote_base_url` for other computers and the endpoint or channel's `base_url`.
+  A remote computer without either override cannot inherit the hub's loopback address. For example, setting
+  `{"machine_base_urls":{"worker":"http://127.0.0.1:8080/v1"}}` routes that computer to its own daemon.
+- `env` supplies launcher environment variables, one `NAME=value` per line, such as `SSL_CERT_FILE` and
+  `NODE_EXTRA_CA_CERTS`. The hub seals the values in the catalog and rollback history. Settings shows only
+  `has_env`. The resolved address also replaces gateway address variables when a computer gets an override.
+  Omit these fields to keep them. Send an empty string to clear `env`, `remote_base_url` or a single machine entry.
 - `endpoints`: the protocols it serves (`anthropic_messages`, `openai_responses`, `openai_chat`, `gemini_native`,
   `acp_native`), each `{protocol, base_url?, api?}`: `base_url` when the gateway serves that protocol at an address of
   its own, `api` when the manager's direct API calls may use it too. A bare protocol name (how channels were saved
@@ -80,7 +88,8 @@ name or else its name; a direct API alias shows the channel's. Its `name` stays 
 A save may fold existing launchers into the channel (`replace_launchers`): each must be a launcher of its own whose
 runtime speaks one of the channel's protocols (or a direct API the channel serves), at most one per runtime or API.
 Its name becomes that runtime's alias name, its Base URL that protocol's endpoint address when it differs from the
-channel's, and its key, headers, scope and proxy seed the channel's when the save gives none. So several launchers of
+channel's, and its key, headers, environment, address overrides, scope and proxy seed the channel's when the save gives none.
+So several launchers of
 one gateway (say a Claude Code, a Codex, an Antigravity and a direct Messages launcher) fold into one channel of
 three protocols in one save, and every name they had keeps working. Each folded launcher's launch tuning (its
 `small_model`, `compact_window` and `args`, such as Codex's extra flags) stays on its alias name and goes out on the
@@ -122,6 +131,9 @@ the value under a key derived from `secret.key`, cut to 16 hex digits; it tells 
 `secret.key` is rotated) and when it was entered (`rotated_at`). Settings shows these as `key_source`,
 `key_provider`, `key_fp_short` and `key_rotated_at`, never the key or the reference.
 
+- A local proxy can handle authentication. A channel can omit its key when every address (including endpoints,
+  computer overrides and gateway environment variables) uses HTTP or HTTPS on `localhost`, `127.0.0.1` or `::1`.
+  Direct API calls to these addresses omit credential headers when no key or key file is configured.
 - `api_key` takes the key itself. A secret reference there (`op://…`, any scheme a provider could claim, or a value
   already marked as a stored reference) is refused with `err_channel_key_is_reference`: sealed as given, it would
   reach the computers as though it were the key.

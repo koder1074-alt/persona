@@ -80,8 +80,8 @@ var sealedSettings = []SealedSetting{
 	{Key: meetingwire.SettingBookings, List: true, Fields: meetingwire.SealedBookingFields},
 	// internal/assistant: the managed channels (storedChannel), the channel ledger's points (ledgerChannel) and the
 	// launchers a channel replaced, kept for a rollback (ledgerLauncher).
-	{Key: "execution.channels", List: true, Fields: []string{"key_sealed", "headers_sealed", "key_reference_sealed"}},
-	{Key: "execution.channels.ledger", List: true, Fields: []string{"key_sealed", "headers_sealed", "key_reference_sealed"}},
+	{Key: "execution.channels", List: true, Fields: []string{"key_sealed", "headers_sealed", "key_reference_sealed", "env_sealed"}},
+	{Key: "execution.channels.ledger", List: true, Fields: []string{"key_sealed", "headers_sealed", "key_reference_sealed", "env_sealed"}},
 	{Key: "execution.channels.ledger_launchers", List: true, Fields: []string{"key_sealed", "headers_sealed", "env_sealed"}},
 	// internal/extmgr storedKeptSecret: the launcher keys a provider extension gave, kept sealed (secret_kept.go).
 	{Key: "secrets.launcher_kept", List: true, Fields: []string{"value_sealed"}},

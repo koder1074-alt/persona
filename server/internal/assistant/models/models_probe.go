@@ -128,6 +128,10 @@ func (c *Component) ProbeTarget(ctx context.Context, in ProbeInput) (probeTarget
 		if in.ViaMachine != nil {
 			via = *in.ViaMachine // the form's destination wins, including an explicit empty manager-only probe
 		}
+		base, err := c.directBase(ctx, l, via)
+		if err != nil {
+			return t, err
+		}
 		key, sealed, via, err := c.openRoutedManagedKey(ctx, l, via)
 		if err != nil {
 			if _, ref := c.KeyReference(sealed); ref {
@@ -149,6 +153,7 @@ func (c *Component) ProbeTarget(ctx context.Context, in ProbeInput) (probeTarget
 			(in.Agent == nil || strings.TrimSpace(*in.Agent) == l.Agent)
 		t = probeTarget{base: l.BaseURL, storedBase: l.BaseURL, Key: key, Headers: headers, model: l.Model, effort: l.Effort, proxy: l.Proxy, noProxy: l.NoProxy, Api: l.API, Kind: l.Kind, Via: via,
 			models: l.Models, storedRefresh: storedRefresh, Agent: l.AgentType()}
+		t.base = base
 		if l.Kind == "api" && l.API == "chat" {
 			t.chatAlias = &l
 		}
@@ -166,10 +171,11 @@ func (c *Component) ProbeTarget(ctx context.Context, in ProbeInput) (probeTarget
 	}
 	if b := strings.TrimSpace(in.BaseURL); b != "" {
 		// The stored key and headers only go to the stored gateway: another address gets just what the request brings.
-		if stored != nil && !sameProbeGateway(*stored, b, in.API, in.Agent) {
+		// An editor echoing the stored address still uses the selected machine's route.
+		if stored == nil || !sameProbeGateway(*stored, b, in.API, in.Agent) {
 			t.Key, t.Headers = "", ""
+			t.base = b
 		}
-		t.base = b
 	}
 	if k := strings.TrimSpace(in.APIKey); k != "" {
 		t.Key = k
@@ -266,6 +272,9 @@ func (c *Component) ProbeTarget(ctx context.Context, in ProbeInput) (probeTarget
 	if stored != nil && strings.TrimSpace(in.BaseURL) != "" {
 		t.noProxy = followGatewayHostChange(t.noProxy, t.base, t.storedBase, true)
 	}
+	if err := checkGatewayKey(t.base, t.Key); err != nil {
+		return probeTarget{}, err
+	}
 	t.sessionID = modelhttp.OpenCodeSessionID("")
 	if t.Via != "" {
 		t.through = ViaNode{S: c, Machine: t.Via}
@@ -360,6 +369,9 @@ func (t probeTarget) sendsAnthropicVersion(method string) bool {
 // do sends one request with the custom headers first, then the Anthropic version (for Messages requests) and the
 // credential header(s) t.auth names (send resolves auto before calling it).
 func (t probeTarget) do(ctx context.Context, method, endpoint string, body []byte) (*http.Response, error) {
+	if err := checkGatewayKey(endpoint, t.Key); err != nil {
+		return nil, err
+	}
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)

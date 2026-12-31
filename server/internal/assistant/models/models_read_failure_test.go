@@ -206,7 +206,7 @@ func TestProviderReadFailureConcurrentCreatesPreserveProviders(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			body, err := json.Marshal(map[string]any{"name": name, "kind": "api", "api": "responses", "base_url": "https://parallel.example.com", "model": "synthetic"})
+			body, err := json.Marshal(map[string]any{"name": name, "kind": "api", "api": "responses", "base_url": "https://parallel.example.com", "model": "synthetic", "api_key": fakeKey})
 			if err != nil {
 				t.Error(err)
 				return

@@ -449,7 +449,7 @@ func TestDiscoveryAsksAboutTheNamedAgentsProtocol(t *testing.T) {
 	}
 	// a stored Codex launcher the form turns into a Claude Code one is asked about Messages
 	s, _ := launcherTestService(t)
-	putLaunchers(t, s, StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "cx", Agent: "codex", BaseURL: "https://gw.example.com/v1", Model: "m"}})
+	putLaunchers(t, s, StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "cx", Agent: "codex", BaseURL: "https://gw.example.com/v1", Model: "m"}, KeySealed: sealedKeyT5(t, s, fakeKey)})
 	for want, agent := range map[string]*string{"responses": nil, "messages": ptr("claude")} {
 		tg, err := s.ProbeTarget(context.Background(), ProbeInput{Name: "cx", Agent: agent})
 		if err != nil || tg.CapabilityProtocol() != want {

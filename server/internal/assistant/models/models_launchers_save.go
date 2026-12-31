@@ -1,6 +1,7 @@
 package models
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -184,13 +185,17 @@ func checkHeaders(raw string) error {
 // envLimit is how many NAME=value lines a provider's env takes (checkEnv).
 const envLimit = 50
 
+func trimEnvLine(line string) string {
+	return strings.TrimFunc(line, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
+}
+
 // CheckEnv: one NAME=value a line ("export " before it is fine), NAME a shell variable's name; a line starting with #
 // is a comment. The rules of the node's envLine (node/launcherenv.go) and the web's envProblem. The error never quotes
 // a line: a value may be a secret.
 func CheckEnv(raw string) error {
 	lines := 0
 	for i, line := range strings.Split(raw, "\n") {
-		line = strings.TrimFunc(line, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' })
+		line = trimEnvLine(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -753,6 +758,31 @@ func (c *Component) SaveLauncher(ctx context.Context, in LauncherInput, old *Sto
 	newKeys, _, err := c.withMachineKeys(keys, l.Name, in.MachineKeys, in.MachineKeyReferences, in.machineRefsSealed)
 	if err != nil {
 		return StoredLauncher{}, err
+	}
+	if l.Kind == "api" && l.KeySealed == "" {
+		// ViaMachine routes the manager's calls only. A shared default can also reach future computers.
+		if l.Share == ShareSelected {
+			for _, machine := range l.ScopeMachines {
+				d := c.deliveredBaseFor(l, machine)
+				if d.Loopback == "" && checkGatewayKey(cmp.Or(d.URL, l.BaseURL), c.keySealedFor(l, newKeys, machine)) != nil {
+					return StoredLauncher{}, errGatewayKeyRequired
+				}
+			}
+		} else if checkGatewayKey(l.BaseURL, "") != nil || l.RemoteBaseURL != "" && checkGatewayKey(l.RemoteBaseURL, "") != nil {
+			return StoredLauncher{}, errGatewayKeyRequired
+		}
+		// An empty route uses the global key even when the hub's node has its own.
+		if l.ViaMachine == "" {
+			base, err := c.directBase(ctx, l, "")
+			if err != nil || checkGatewayKey(base, "") != nil {
+				return StoredLauncher{}, errGatewayKeyRequired
+			}
+		}
+		for machine, base := range l.MachineBaseURLs {
+			if err := checkGatewayKey(base, c.keySealedFor(l, newKeys, machine)); err != nil {
+				return StoredLauncher{}, err
+			}
+		}
 	}
 	if old != nil && (in.Models != nil && !reflect.DeepEqual(old.Models, l.Models) ||
 		savedSlotChangedUnlisted(*old, l) ||

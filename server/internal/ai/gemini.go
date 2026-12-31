@@ -87,11 +87,7 @@ func (c *Client) geminiGenerateContentWithBreakdown(ctx context.Context, hc *htt
 	c.setCustomHeaders(req)
 	req.Header.Set("content-type", "application/json")
 	req.Header.Set("accept", "application/json")
-	if c.cfg.Bearer {
-		req.Header.Set("authorization", "Bearer "+key)
-	} else {
-		req.Header.Set("x-goog-api-key", key)
-	}
+	c.setAPIKey(req, key, "x-goog-api-key")
 	c.setGatewayHeaders(ctx, req, r)
 	resp, err := hc.Do(req)
 	if err != nil {
