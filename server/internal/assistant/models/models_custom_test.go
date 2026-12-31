@@ -674,11 +674,7 @@ func TestIssue11075DirectAPIRejectsProtocolManagedHeaders(t *testing.T) {
 					if err := json.Unmarshal([]byte(raw), &response); err != nil {
 						t.Fatal(err)
 					}
-					legacy := ErrAPITransport
-					if api == "chat" {
-						legacy = ErrChatTransport
-					}
-					if response.Error == i18n.Localize(legacy, s.host.Lang(context.Background())) {
+					if response.Error == i18n.Localize(ErrProxy, s.host.Lang(context.Background())) {
 						t.Fatalf("reserved header was rejected only by the blanket transport ban, not by name validation: %s", raw)
 					}
 					if strings.Contains(raw, issue11075HeaderSecret) {

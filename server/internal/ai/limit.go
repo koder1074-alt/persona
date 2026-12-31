@@ -21,6 +21,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/breakerreg"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/netproxy"
 )
 
 // Upstream limits (docs/assistant/model-config.md "Upstream rate limits"). A relay answering "the account's quota is used up" (HTTP 429
@@ -852,6 +853,7 @@ func redactValues(text string, secrets []string) string {
 
 func (c *Client) secretValues(key string) []string {
 	secrets := []string{key}
+	secrets = append(secrets, netproxy.ProxySecrets(c.cfg.Proxy)...)
 	for _, value := range c.cfg.Headers {
 		secrets = append(secrets, value)
 	}

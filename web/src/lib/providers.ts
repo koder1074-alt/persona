@@ -697,7 +697,7 @@ export function formProblems(
 
   const advanced =
     (!chat && f.env_touched && envProblem(f.env)) ||
-    (!chat && proxyProblem(f.proxy)) ||
+    proxyProblem(f.proxy) ||
     (!chat && !nonNegInt(f.timeout_ms) && t("lib-providers.timeout_int")) ||
     (!chat && !nonNegInt(f.compact_window) && t("lib-providers.compact_int")) ||
     (!chat && !nonNegInt(f.max_context) && t("lib-providers.max_context_int")) ||
@@ -784,12 +784,12 @@ function extraFields(f: ProviderForm, previousReportedIds?: ReadonlySet<string>)
   };
 }
 
-/** Explicit clears for settings an older Chat provider may have stored but cannot use. */
+/** Explicit clears for settings a Chat provider cannot use for model launches. HTTP routing stays supported. */
 export function legacyChatClears(v: ProviderView | null): Record<string, string | number | boolean> {
   if (!v || v.kind !== "api" || v.api !== "chat") return {};
   const clears: Record<string, string | number | boolean> = {};
   if (v.has_env) clears.env = "";
-  for (const key of ["proxy", "no_proxy", "opus_model", "sonnet_model", "haiku_model", "fable_model"] as const) {
+  for (const key of ["opus_model", "sonnet_model", "haiku_model", "fable_model"] as const) {
     if (v[key]) clears[key] = "";
   }
   for (const key of ["timeout_ms", "compact_window", "max_context"] as const) {
@@ -839,7 +839,7 @@ export function providerBody(
   const extra = extraFields(f, previousReportedIds);
   const before = old && extraFields(formFromView(old));
   for (const [k, v] of Object.entries(extra)) {
-    if (chat && ["proxy", "no_proxy", "timeout_ms", "compact_window", "max_context", "opus_model", "sonnet_model", "haiku_model", "fable_model", "subagent_force"].includes(k)) continue;
+    if (chat && ["timeout_ms", "compact_window", "max_context", "opus_model", "sonnet_model", "haiku_model", "fable_model", "subagent_force"].includes(k)) continue;
     if (before ? !sameJSON(before[k], v) : v !== "" && v !== 0 && v !== false && !(Array.isArray(v) && v.length === 0)) body[k] = v;
   }
   if (f.headers_touched) body.headers = f.headers.trim();
@@ -888,6 +888,11 @@ export function probeBody(f: ProviderForm, stored: string | null, model?: string
   b.agent = f.kind === "api" ? "" : f.agent;
   if (f.api_key.trim() && !f.key_by_reference) b.api_key = f.api_key.trim();
   if (f.headers_touched) b.headers = f.headers.trim();
+  if (f.kind === "api" && (stored || f.proxy.trim() || f.no_proxy.trim())) {
+    // Draft routing must match what Save stores; for an existing provider these explicit values also clear old ones.
+    b.proxy = f.proxy.trim();
+    b.no_proxy = f.no_proxy.trim();
+  }
   if (model !== undefined) b.model = model;
   if (model !== undefined) b.effort = f.effort.trim();
   if (f.kind === "api") b.via_machine = f.via_machine; // tested from where it will be sent

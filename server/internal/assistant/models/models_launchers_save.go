@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/netproxy"
 	"github.com/nwverse/persona/server/internal/proto"
 	"golang.org/x/net/http/httpguts"
 )
@@ -272,14 +273,9 @@ func (in LauncherInput) CheckProvider() error {
 			return i18n.Err("assistant-models_launchers." + v.key)
 		}
 	}
-	if in.Proxy != nil && strings.TrimSpace(*in.Proxy) != "" {
-		u, err := url.Parse(strings.TrimSpace(*in.Proxy))
-		if err != nil || u.Host == "" || !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, u.Scheme) {
-			return i18n.Err("assistant-models_launchers.err_proxy")
-		}
-		// The proxy is stored and shown as is (not sealed): a password in it would go back to every client.
-		if u.User != nil {
-			return i18n.Err("assistant-models_launchers.err_proxy_credentials")
+	if in.Proxy != nil {
+		if err := checkProxyURL(*in.Proxy); err != nil {
+			return err
 		}
 	}
 	if in.Headers != nil {
@@ -370,6 +366,15 @@ func gatewayHost(baseURL string) string {
 func onlyHost(list, host string) bool {
 	hosts := strings.FieldsFunc(strings.ToLower(list), func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 	return host != "" && len(hosts) == 1 && hosts[0] == host
+}
+
+// followGatewayHostChange keeps a bypass list that named only the old gateway's host attached to the new address.
+// An explicit empty or broader list is left alone. The same calculation is used by SaveLauncher and draft probes.
+func followGatewayHostChange(noProxy, nextBase, previousBase string, changed bool) string {
+	if changed && nextBase != previousBase && onlyHost(noProxy, gatewayHost(previousBase)) {
+		return gatewayHost(nextBase)
+	}
+	return noProxy
 }
 
 func (in LauncherInput) Check() error {
@@ -466,24 +471,90 @@ func (in LauncherInput) Check() error {
 
 var (
 	errChatProtocolChange = i18n.Err("assistant-models_launchers.err_chat_protocol_change")
-	ErrAPITransport       = i18n.Err("assistant-models_launchers.err_api_transport")
-	ErrChatTransport      = i18n.Err("assistant-models_launchers.err_chat_transport")
+	ErrProxy              = i18n.Err("assistant-models_launchers.err_proxy")
+	ErrProxyCredentials   = i18n.Err("assistant-models_launchers.err_proxy_credentials")
+	ErrViaProxy           = i18n.Err("assistant-models_launchers.err_via_proxy")
 	errChatLaunchSettings = i18n.Err("assistant-models_launchers.err_chat_launch_settings")
 	errRuntimeHeaders     = i18n.Err("assistant-models_launchers.err_runtime_headers")
 	errLocalChange        = i18n.Err("assistant-models_launchers.err_local_change")
 )
 
-// checkAPITransport rejects proxy settings the manager's direct calls cannot honor. Custom headers are carried by the
-// same direct client on test, discovery and inference. Launcher transport settings remain available to the node.
-func checkAPITransport(kind, api, proxy, noProxy string, _ bool) error {
-	if strings.TrimSpace(proxy) == "" && strings.TrimSpace(noProxy) == "" {
+// checkProxyURL applies the saved proxy rules without echoing any part of the URL. Proxy values are returned by the
+// provider API and therefore cannot carry user information; credentials use the provider's sealed secret storage.
+func checkProxyURL(raw string) error {
+	u, err := parseRuntimeProxyURL(raw)
+	if err != nil {
+		return ErrProxy
+	}
+	if u == nil {
 		return nil
 	}
-	if api == "chat" {
-		return ErrChatTransport
+	if u.User != nil {
+		return ErrProxyCredentials
 	}
-	if kind == "api" {
-		return ErrAPITransport
+	return nil
+}
+
+// parseRuntimeProxyURL validates the proxy authority and port without imposing the persisted-provider credential
+// rule. It accepts userinfo only for legacy in-memory/runtime configuration; callers that save or project provider
+// settings use checkProxyURL and never return it to a client.
+func parseRuntimeProxyURL(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, u.Scheme) {
+		return nil, ErrProxy
+	}
+	if _, err := netproxy.DialAddress(u); err != nil {
+		return nil, ErrProxy
+	}
+	return u, nil
+}
+
+// safeProxyForView hides legacy userinfo while preserving the rest of a historical value. Saving an edit always
+// validates the effective record, so an omitted proxy cannot persist the old credentials again; an explicit empty
+// value clears them and a replacement must satisfy checkProxyURL.
+func safeProxyForView(raw string) string {
+	return stripProxyUserinfo(raw)
+}
+
+// stripProxyUserinfo removes everything before the final '@' in the authority. It also handles historical values
+// without a URL scheme, for which net/url does not populate Userinfo.
+func stripProxyUserinfo(raw string) string {
+	raw = strings.TrimSpace(raw)
+	start := 0
+	if i := strings.Index(raw, "://"); i >= 0 {
+		start = i + 3
+	}
+	end := len(raw)
+	if i := strings.IndexAny(raw[start:], "/?#"); i >= 0 {
+		end = start + i
+	}
+	authority := raw[start:end]
+	if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+		return raw[:start] + authority[at+1:] + raw[end:]
+	}
+	return raw
+}
+
+// checkAPITransport validates routing settings for the manager's direct HTTP calls. Custom headers are carried by the
+// same client on test, discovery and inference; launcher transport settings remain available to the node.
+func checkAPITransport(_, _, proxy, noProxy string, _ bool) error {
+	if strings.TrimSpace(proxy) != "" || strings.TrimSpace(noProxy) != "" {
+		if _, err := launcherProxyTransport(proxy, noProxy); err != nil {
+			return ErrProxy
+		}
+	}
+	return nil
+}
+
+// checkViaProxy refuses routing options that the node's model.http transport cannot apply on the manager's behalf.
+// The node still follows its own process environment; these fields must not be silently dropped at this boundary.
+func checkViaProxy(via, proxy, noProxy string) error {
+	if strings.TrimSpace(via) != "" && (strings.TrimSpace(proxy) != "" || strings.TrimSpace(noProxy) != "") {
+		return ErrViaProxy
 	}
 	return nil
 }
@@ -634,10 +705,16 @@ func (c *Component) SaveLauncher(ctx context.Context, in LauncherInput, old *Sto
 	if l.Kind != "api" {
 		l.ViaMachine = "" // only a direct API connection's requests are the manager's to send
 	}
+	if err := checkViaProxy(l.ViaMachine, l.Proxy, l.NoProxy); err != nil {
+		return StoredLauncher{}, err
+	}
 	// A bypass list that is the gateway's host alone (iOS's Proxy › No Proxy) follows the gateway to a new address: the
 	// web form and an import send it back as it was, and the old host would leave the new gateway on the proxy (#6238).
-	if old != nil && l.BaseURL != old.BaseURL && onlyHost(l.NoProxy, gatewayHost(old.BaseURL)) {
-		l.NoProxy = gatewayHost(l.BaseURL)
+	if old != nil {
+		l.NoProxy = followGatewayHostChange(l.NoProxy, l.BaseURL, old.BaseURL, true)
+	}
+	if err := checkProxyURL(l.Proxy); err != nil {
+		return StoredLauncher{}, err
 	}
 	if in.Headers != nil { // left out keeps them, "" clears them
 		l.HeadersSealed = ""

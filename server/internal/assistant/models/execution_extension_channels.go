@@ -418,6 +418,9 @@ func (s *Component) AdoptExtensionChannel(ctx context.Context, name string, req 
 	if err := checkChannel(c.View(caps)); err != nil {
 		return err
 	}
+	if err := checkStoredChannelProxy(c); err != nil {
+		return err
+	}
 	if err := checkChannelRuns(c, r, caps, req.ReplaceLaunchers); err != nil {
 		return err
 	}
@@ -687,6 +690,9 @@ func (s *Component) applyExtensionSyncResult(
 	candidate.AliasNames = slices.Clone(candidate.AliasNames)
 	mergeExtensionChannelSpec(&candidate, *desc, spec, false)
 	if verr := checkChannel(candidate.View(caps)); verr != nil {
+		return degrade(proto.ChannelDegradedInvalidSpec, verr.Error())
+	}
+	if verr := checkStoredChannelProxy(candidate); verr != nil {
 		return degrade(proto.ChannelDegradedInvalidSpec, verr.Error())
 	}
 	if verr := checkChannelRuns(candidate, r, caps, nil); verr != nil {

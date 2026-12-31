@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models/probeutil"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/netproxy"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
@@ -51,6 +52,10 @@ type ProbeInput struct {
 	Preset string `json:"preset"`
 	// ViaMachine: the computer the requests go through (models_via.go); nil keeps the stored one, "" this manager.
 	ViaMachine *string `json:"via_machine"`
+	// Proxy and NoProxy override the stored routing for an unsaved draft; nil keeps the saved value, while an explicit
+	// empty string clears it for this probe. They are never echoed in a probe result.
+	Proxy   *string `json:"proxy"`
+	NoProxy *string `json:"no_proxy"`
 	// Agent: the agent the provider runs as the form has it (claude, codex, …; "" for a direct API connection), so
 	// discovery asks a gateway's capability report about the protocol it goes on (capabilityProtocol); nil (an app
 	// that doesn't send it) keeps a stored provider's own.
@@ -175,6 +180,12 @@ func (c *Component) ProbeTarget(ctx context.Context, in ProbeInput) (probeTarget
 	if in.ViaMachine != nil {
 		t.Via = strings.TrimSpace(*in.ViaMachine)
 	}
+	if in.Proxy != nil {
+		t.proxy = strings.TrimSpace(*in.Proxy)
+	}
+	if in.NoProxy != nil {
+		t.noProxy = strings.TrimSpace(*in.NoProxy)
+	}
 	if m := strings.TrimSpace(in.Model); m != "" {
 		t.model = m
 	}
@@ -222,6 +233,9 @@ func (c *Component) ProbeTarget(ctx context.Context, in ProbeInput) (probeTarget
 	if err := checkAPITransport(t.Kind, t.Api, t.proxy, t.noProxy, strings.TrimSpace(t.Headers) != ""); err != nil {
 		return t, err
 	}
+	if err := checkViaProxy(t.Via, t.proxy, t.noProxy); err != nil {
+		return t, err
+	}
 	// Responses and Chat Completions calls send Bearer alone (ai.respond, ai.chatCompletions), whatever auth says. A
 	// client naming no method, no stored provider and no preset gets both headers, as before auth was read.
 	t.auth = auth
@@ -248,6 +262,9 @@ func (c *Component) ProbeTarget(ctx context.Context, in ProbeInput) (probeTarget
 		t.base = proto.APIBaseURL(t.base, t.Api)
 	} else {
 		t.base = strings.TrimRight(strings.TrimSpace(t.base), "/")
+	}
+	if stored != nil && strings.TrimSpace(in.BaseURL) != "" {
+		t.noProxy = followGatewayHostChange(t.noProxy, t.base, t.storedBase, true)
 	}
 	t.sessionID = modelhttp.OpenCodeSessionID("")
 	if t.Via != "" {
@@ -401,6 +418,7 @@ func parseHeaders(raw string) [][2]string {
 // redact takes the key and every header value out of a message about the gateway.
 func (t probeTarget) redact(s string) string {
 	secrets := []string{t.Key}
+	secrets = append(secrets, netproxy.ProxySecrets(t.proxy)...)
 	for _, hd := range parseHeaders(t.Headers) {
 		secrets = append(secrets, hd[1])
 	}
@@ -436,6 +454,9 @@ func (t probeTarget) failure(ctx context.Context, res *http.Response, err error)
 		return textfmt.Clip(textfmt.OneLine(t.redact(pt(l, "unreachable", i18n.Args{"error": err.Error()}))), 300), ""
 	}
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+	// Redact before gatewayMessage clips the body: truncating a credential can leave a plaintext prefix that an
+	// exact full-secret replacement would no longer recognize.
+	raw = []byte(t.redact(string(raw)))
 	if res.StatusCode == http.StatusForbidden && regionBlocked(raw, t.atAnthropic()) {
 		// The gateway's own words ("Request not allowed") only mislead here, so they are left out.
 		return pt(l, "region_blocked", i18n.Args{"vendors": regionOpenVendors(l)}), ProbeCodeRegionBlocked

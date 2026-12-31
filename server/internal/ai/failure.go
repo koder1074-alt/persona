@@ -135,6 +135,7 @@ var (
 	gatewayKeySecret    = lazyre.New(`(?i)\b(x-api-key|x-goog-api-key|api[_-]?key|authorization)\s*([:=])\s*\S+`)
 	gatewaySKSecret     = lazyre.New(`\bsk-[A-Za-z0-9._-]{6,}`)
 	gatewayURLSecret    = lazyre.New(`://[^/\s:@]+:[^/\s@]+@`)
+	gatewayBasicSecret  = lazyre.New(`(?i)\bbasic\s+[A-Za-z0-9+/=_-]+`)
 )
 
 // GatewayErrorMessage returns a sanitized, single-line summary (at most 120 runes) of the structured JSON
@@ -212,6 +213,7 @@ func sanitizeGatewayMessage(raw string) string {
 		return ""
 	}
 	s = gatewayBearerSecret.ReplaceAllString(s, "Bearer ***")
+	s = gatewayBasicSecret.ReplaceAllString(s, "Basic ***")
 	s = gatewayKeySecret.ReplaceAllString(s, "$1$2***")
 	s = gatewaySKSecret.ReplaceAllString(s, "***")
 	s = gatewayURLSecret.ReplaceAllString(s, "://***@")

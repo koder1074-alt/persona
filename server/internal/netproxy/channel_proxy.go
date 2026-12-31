@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/http/httpproxy"
@@ -29,8 +30,14 @@ func ChannelProxyFunc(channelProxy, noProxy string) (func(*http.Request) (*url.U
 		return func(r *http.Request) (*url.URL, error) { return use(r.URL) }, nil
 	}
 	u, err := url.Parse(channelProxy)
-	if err != nil || u.Host == "" {
+	if err != nil {
 		return nil, fmt.Errorf("invalid channel proxy %q", redact(channelProxy))
+	}
+	if _, err := DialAddress(u); err != nil || !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, u.Scheme) {
+		return nil, fmt.Errorf("invalid channel proxy %q", redact(channelProxy))
+	}
+	if noProxy == "" {
+		return http.ProxyURL(u), nil
 	}
 	use := (&httpproxy.Config{HTTPProxy: u.String(), HTTPSProxy: u.String(), NoProxy: noProxy}).ProxyFunc()
 	return func(r *http.Request) (*url.URL, error) { return use(r.URL) }, nil

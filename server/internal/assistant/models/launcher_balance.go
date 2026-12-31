@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -259,15 +258,15 @@ func launcherProxyTransport(proxy, noProxy string) (*http.Transport, error) {
 	}
 	var proxyURL *url.URL
 	if proxy != "" {
-		u, err := url.Parse(proxy)
-		if err != nil || u.Host == "" || !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, u.Scheme) {
+		u, err := parseRuntimeProxyURL(proxy)
+		if err != nil {
 			return nil, errors.New("invalid launcher proxy")
 		}
 		proxyURL = u
 	}
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
-		if proxyURL != nil {
+		if proxyURL != nil || noProxy != "" {
 			return nil, errors.New("cannot configure launcher proxy on non-default transport")
 		}
 		return nil, nil

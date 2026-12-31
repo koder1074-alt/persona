@@ -366,13 +366,17 @@ func (s *Component) apiConfig(ctx context.Context, b assistantwire.ModelBinding,
 				if err := checkAPITransport(l.Kind, l.API, l.Proxy, l.NoProxy, l.HeadersSealed != ""); err != nil {
 					return c, err
 				}
-				c = ai.Config{API: l.API, BaseURL: l.LaunchBaseURL(), Model: l.Model, ReasoningEffort: l.Effort, Bearer: l.BearerAuth(), ViaMachine: strings.TrimSpace(l.ViaMachine)}
+				c = ai.Config{API: l.API, BaseURL: l.LaunchBaseURL(), Model: l.Model, ReasoningEffort: l.Effort, Bearer: l.BearerAuth(),
+					ViaMachine: strings.TrimSpace(l.ViaMachine), Proxy: strings.TrimSpace(l.Proxy), NoProxy: strings.TrimSpace(l.NoProxy)}
 				providerModels = resolvedProviderModels(l)
 				model, err := resolveAPITierAlias(l, cmp.Or(b.Model, l.Model))
 				if err != nil {
 					return c, err
 				}
 				c.Model, b.Model = model, ""
+				if err := checkViaProxy(c.ViaMachine, c.Proxy, c.NoProxy); err != nil {
+					return c, err
+				}
 				if connect {
 					if err := s.openAPIConfig(ctx, l, &c); err != nil {
 						return c, err

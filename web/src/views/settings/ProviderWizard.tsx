@@ -373,7 +373,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
     setForm((x) => (x.auth_found ? { ...x, auth_found: "" } : x));
     lastTest.current = null;
     return () => { ++connectionGeneration.current; };
-  }, [existing, choice, f.kind, f.agent, f.api, f.base_url, f.auth, f.api_key, f.headers, f.headers_touched, channelMode ? endpointsKey : ""]);
+  }, [existing, choice, f.kind, f.agent, f.api, f.base_url, f.auth, f.api_key, f.headers, f.headers_touched, f.proxy, f.no_proxy, f.via_machine, channelMode ? endpointsKey : ""]);
 
   // Changing the probe model retires only its test; model edits must still merge with pending discovery.
   useLayoutEffect(() => {
@@ -617,7 +617,7 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
     if (!autoCheck) return;
     const timer = setTimeout(() => void runDiscover(true), AUTO_TEST_MS);
     return () => clearTimeout(timer);
-  }, [autoCheck, existing, f.kind, f.agent, f.api, f.base_url, f.auth, f.api_key, f.headers, f.headers_touched, channelMode ? endpointsKey : ""]);
+  }, [autoCheck, existing, f.kind, f.agent, f.api, f.base_url, f.auth, f.api_key, f.headers, f.headers_touched, f.proxy, f.no_proxy, f.via_machine, channelMode ? endpointsKey : ""]);
 
   // The check's test, after the render that put the fetched models in the form (and retired any test of the model
   // before them): the default model, else the first found, else the one typed to test with, whatever the list said (a
@@ -1705,9 +1705,9 @@ function Advanced({ f, setF, set, hadEnv, channelMode = false, channelAnthropic 
   const launcher = !channelMode && f.kind !== "api";
   const chat = !channelMode && !launcher && f.api === "chat";
   const showClaudeAdvanced = channelMode ? channelAnthropic : launcher && hasTiers(f);
-  if (chat) return <p className="text-submeta leading-relaxed text-ink-3">{t("settings-providerwizard.chat_advanced_hint")}</p>;
   return (
     <>
+      {chat && <p className="text-submeta leading-relaxed text-ink-3">{t("settings-providerwizard.chat_advanced_hint")}</p>}
       {showClaudeAdvanced && (
         // the tiers people change most are in "Claude Code tiers" above (#4975); Fable and forcing stay here
         <div className="grid items-start gap-3 sm:grid-cols-2">
@@ -1721,7 +1721,7 @@ function Advanced({ f, setF, set, hadEnv, channelMode = false, channelAnthropic 
           </div>
         </div>
       )}
-      {!channelMode && (
+      {!channelMode && !chat && (
         <SecretField
           label={t("settings-providerwizard.env")}
           multiline
@@ -1744,8 +1744,8 @@ function Advanced({ f, setF, set, hadEnv, channelMode = false, channelAnthropic 
       <div className="grid gap-3 sm:grid-cols-2">
         <TextField label={t("settings-providerwizard.proxy")} value={f.proxy} onChange={set("proxy")} mono placeholder="http://127.0.0.1:7890" hint="HTTP_PROXY / HTTPS_PROXY" />
         <TextField label="NO_PROXY" value={f.no_proxy} onChange={set("no_proxy")} mono placeholder="localhost,127.0.0.1" />
-        {!channelMode && <TextField label={t("settings-providerwizard.timeout")} value={f.timeout_ms} onChange={set("timeout_ms")} mono inputMode="numeric" placeholder="3000000" />}
-        {(!channelMode || channelAnthropic) && (
+        {!channelMode && !chat && <TextField label={t("settings-providerwizard.timeout")} value={f.timeout_ms} onChange={set("timeout_ms")} mono inputMode="numeric" placeholder="3000000" />}
+        {(!channelMode || channelAnthropic) && !chat && (
           <>
             <TextField label={t("settings-providerwizard.compact_window")} value={f.compact_window} onChange={set("compact_window")} mono inputMode="numeric" placeholder={t("settings-providerwizard.same_as_model_context")} hint={t("settings-providerwizard.compact_window_hint")} />
             <TextField label={t("settings-providerwizard.max_context")} value={f.max_context} onChange={set("max_context")} mono inputMode="numeric" placeholder={t("settings-providerwizard.same_as_model_context")} />

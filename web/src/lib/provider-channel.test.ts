@@ -39,6 +39,8 @@ describe("provider-channel helpers", () => {
       auth: "auto" as const,
       headers: "X-Team: blue",
       headers_touched: true,
+      proxy: "http://proxy.example.com:8080",
+      no_proxy: "gateway.example.com",
     };
 
     expect(primaryProbeConfig(defaultGatewayEndpoints(), f.base_url)).toMatchObject({
@@ -55,6 +57,8 @@ describe("provider-channel helpers", () => {
       auth: "auto",
       api_key: "sk-test-123456",
       headers: "X-Team: blue",
+      proxy: "http://proxy.example.com:8080",
+      no_proxy: "gateway.example.com",
       model: "m1",
       effort: "",
     });
@@ -66,6 +70,8 @@ describe("provider-channel helpers", () => {
       agent: "codex",
       api_key: "sk-test-123456",
       headers: "X-Team: blue",
+      proxy: "http://proxy.example.com:8080",
+      no_proxy: "gateway.example.com",
     });
 
     // OpenAI Chat only: direct chat probe, no auth field.
@@ -75,6 +81,8 @@ describe("provider-channel helpers", () => {
       agent: "",
       api_key: "sk-test-123456",
       headers: "X-Team: blue",
+      proxy: "http://proxy.example.com:8080",
+      no_proxy: "gateway.example.com",
     });
 
     // Gemini Native only: agy probe, no auth field.

@@ -111,6 +111,10 @@ export function gatewayProbeBody(
   if (primary.asksAuth) b.auth = chosenAuth(f) || "auto";
   if (f.api_key.trim() && !f.key_by_reference) b.api_key = f.api_key.trim();
   if (f.headers_touched) b.headers = f.headers.trim();
+  if (f.proxy.trim() || f.no_proxy.trim()) {
+    b.proxy = f.proxy.trim();
+    b.no_proxy = f.no_proxy.trim();
+  }
   if (model !== undefined) {
     b.model = model;
     b.effort = f.effort.trim();

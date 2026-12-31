@@ -14,6 +14,10 @@ type Config struct {
 	// Headers contains provider-specific HTTP fields in memory. Values are credentials too: never serialize them, and
 	// drop them on any redirect chain that leaves the original origin.
 	Headers map[string]string `json:"-"`
+	// Proxy and NoProxy are the provider's outbound routing settings in memory. A proxy URL may contain credentials,
+	// and a bypass list can describe network topology, so neither is serialized with the model configuration.
+	Proxy   string `json:"-"`
+	NoProxy string `json:"-"`
 	// UserAgent overrides the HTTP default when non-nil, including when it points to an empty string.
 	UserAgent *string `json:"-"`
 	Model     string  `json:"model"`
@@ -51,6 +55,7 @@ func (c Config) Over(base Config) Config {
 	}
 	if c.BaseURL == "" { // the gateway, and how it takes the key
 		c.BaseURL, c.Bearer = base.BaseURL, base.Bearer
+		c.Proxy, c.NoProxy = base.Proxy, base.NoProxy
 	}
 	if c.APIKeyFile == "" {
 		c.APIKeyFile = base.APIKeyFile

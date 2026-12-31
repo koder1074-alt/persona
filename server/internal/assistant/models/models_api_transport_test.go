@@ -3,11 +3,9 @@ package models
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -99,70 +97,55 @@ func TestLauncherUserAgentUnreadableHeaders(t *testing.T) {
 }
 
 func TestDirectAPITransportSave(t *testing.T) {
-	for _, api := range []string{"", "messages", "responses"} {
+	for _, api := range []string{"", "messages", "responses", "chat"} {
 		for _, field := range []string{"proxy", "no_proxy"} {
 			t.Run(api+"/"+field, func(t *testing.T) {
-				s, _, st := modelService(t)
-				value := map[string]string{"headers": "X-Example: synthetic-header", "proxy": "http://proxy.example.com", "no_proxy": "example.com"}[field]
+				s, _, _ := modelService(t)
+				value := map[string]string{"proxy": "http://proxy.example.com", "no_proxy": "example.com"}[field]
 				body := map[string]any{"name": "direct", "kind": "api", "api": api, "base_url": "https://api.example.com", "model": "m", "api_key": "synthetic-key", field: value}
 				raw, _ := json.Marshal(body)
-				before, writes := providerSettings(st)
-				if code, response := launcherCall(t, s.host.(*serviceHost), "POST", "/api/v1/launchers", string(raw)); code != 400 {
-					t.Fatalf("create: %d %s", code, response)
-				}
-				if after, n := providerSettings(st); !reflect.DeepEqual(before, after) || n != writes {
-					t.Fatal("rejected create changed storage")
-				}
-				delete(body, field)
-				raw, _ = json.Marshal(body)
 				if code, response := launcherCall(t, s.host.(*serviceHost), "POST", "/api/v1/launchers", string(raw)); code != 200 {
-					t.Fatalf("plain create: %d %s", code, response)
+					t.Fatalf("create with %s: %d %s", field, code, response)
 				}
 				if cfg, err := s.ApiConfig(context.Background(), assistantwire.ModelBinding{Provider: "launcher.direct"}); err != nil || !cfg.Configured() {
-					t.Fatalf("plain provider unusable: %v", err)
+					t.Fatalf("provider unusable: %v", err)
 				}
-				body[field] = value
 				body["model"] = "changed"
 				raw, _ = json.Marshal(body)
-				before, writes = providerSettings(st)
-				if code, response := launcherCall(t, s.host.(*serviceHost), "PUT", "/api/v1/launchers/direct", string(raw)); code != 400 {
+				if code, response := launcherCall(t, s.host.(*serviceHost), "PUT", "/api/v1/launchers/direct", string(raw)); code != 200 {
 					t.Fatalf("update: %d %s", code, response)
 				}
-				if after, n := providerSettings(st); !reflect.DeepEqual(before, after) || n != writes {
-					t.Fatal("rejected update changed storage")
+				got := s.StoredLaunchers(context.Background())[0]
+				if got.Model != "changed" || (field == "proxy" && got.Proxy != value) || (field == "no_proxy" && got.NoProxy != value) {
+					t.Fatalf("saved transport was not retained: %+v", got.ManagedLauncher)
 				}
 			})
 		}
 	}
 }
 
-func TestDirectAPITransportStoredRepair(t *testing.T) {
-	for _, api := range []string{"", "messages", "responses"} {
+func TestDirectAPITransportStoredClear(t *testing.T) {
+	for _, api := range []string{"", "messages", "responses", "chat"} {
 		t.Run(api, func(t *testing.T) {
-			s, _, st := modelService(t)
-			sealed, err := s.SealKey("X-Example: synthetic-header")
-			if err != nil {
-				t.Fatal(err)
-			}
+			s, _, _ := modelService(t)
 			key, err := s.SealKey("synthetic-key")
 			if err != nil {
 				t.Fatal(err)
 			}
-			putLaunchers(t, s, StoredLauncher{KeySealed: key, ManagedLauncher: proto.ManagedLauncher{Name: "old", Kind: "api", API: api, BaseURL: "https://api.example.com", Model: "m", Proxy: "http://proxy.example.com", NoProxy: "example.com"}, HeadersSealed: sealed})
+			putLaunchers(t, s, StoredLauncher{KeySealed: key, ManagedLauncher: proto.ManagedLauncher{Name: "old", Kind: "api", API: api, BaseURL: "https://api.example.com", Model: "m", Proxy: "http://proxy.example.com", NoProxy: "example.com"}})
 			body := fmt.Sprintf(`{"kind":"api","api":%q,"base_url":"https://api.example.com","model":"changed"}`, api)
-			before, writes := providerSettings(st)
-			if code, response := launcherCall(t, s.host.(*serviceHost), "PUT", "/api/v1/launchers/old", body); code != 400 {
+			if code, response := launcherCall(t, s.host.(*serviceHost), "PUT", "/api/v1/launchers/old", body); code != 200 {
 				t.Fatalf("retained transport: %d %s", code, response)
 			}
-			if after, n := providerSettings(st); !reflect.DeepEqual(before, after) || n != writes {
-				t.Fatal("rejected repair changed storage")
+			if got := s.StoredLaunchers(context.Background())[0]; got.Proxy != "http://proxy.example.com" || got.NoProxy != "example.com" {
+				t.Fatalf("omitted fields cleared transport: %+v", got.ManagedLauncher)
 			}
-			clear := strings.TrimSuffix(body, "}") + `,"headers":" \n ","proxy":" ","no_proxy":"\t"}`
+			clear := strings.TrimSuffix(body, "}") + `,"proxy":" ","no_proxy":"\t"}`
 			if code, response := launcherCall(t, s.host.(*serviceHost), "PUT", "/api/v1/launchers/old", clear); code != 200 {
 				t.Fatalf("clear: %d %s", code, response)
 			}
 			got := s.StoredLaunchers(context.Background())[0]
-			if got.HeadersSealed != "" || got.Proxy != "" || got.NoProxy != "" || got.Model != "changed" {
+			if got.Proxy != "" || got.NoProxy != "" || got.Model != "changed" {
 				t.Fatalf("clear not applied: %+v", got.ManagedLauncher)
 			}
 			if cfg, err := s.ApiConfig(context.Background(), assistantwire.ModelBinding{Provider: "launcher.old"}); err != nil || !cfg.Configured() {
@@ -172,12 +155,12 @@ func TestDirectAPITransportStoredRepair(t *testing.T) {
 	}
 }
 
-func TestDirectAPITransportPresetAndLocalization(t *testing.T) {
-	for _, api := range []string{"", "messages", "responses"} {
+func TestDirectAPIInvalidProxyLocalization(t *testing.T) {
+	for _, api := range []string{"", "messages", "responses", "chat"} {
 		s, hub, _ := modelService(t)
 		hub.presets = []LauncherPreset{{ID: "team/direct", Kind: "api", API: api, BaseURL: "https://api.example.com", Model: "m"}}
 		for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-			result, err := serveHTTP(context.Background(), s.host.(*serviceHost), assistantwire.HTTPRequest{Method: "POST", Path: "/api/v1/launchers", Body: []byte(`{"name":"preset","preset":"team/direct","proxy":"http://proxy.example.com"}`), Header: map[string][]string{"Accept-Language": {string(lang)}}}, nil)
+			result, err := serveHTTP(context.Background(), s.host.(*serviceHost), assistantwire.HTTPRequest{Method: "POST", Path: "/api/v1/launchers", Body: []byte(`{"name":"preset","preset":"team/direct","proxy":"ftp://proxy.example.com"}`), Header: map[string][]string{"Accept-Language": {string(lang)}}}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -187,7 +170,7 @@ func TestDirectAPITransportPresetAndLocalization(t *testing.T) {
 			if err := json.Unmarshal(result.Body, &response); err != nil {
 				t.Fatal(err)
 			}
-			if result.Status != 400 || response.Error != i18n.T(lang, "assistant-models_launchers.err_api_transport") {
+			if result.Status != 400 || response.Error != i18n.T(lang, "assistant-models_launchers.err_proxy") {
 				t.Fatalf("api=%q lang=%s: %d %s", api, lang, result.Status, result.Body)
 			}
 		}
@@ -200,8 +183,8 @@ func TestDirectAPITransportProbe(t *testing.T) {
 			name, kind, api, field, override  string
 			preset, anonymous, allowed, clear bool
 		}{
-			{name: "stored default messages proxy", kind: "api", field: "proxy"},
-			{name: "stored responses no_proxy", kind: "api", api: "responses", field: "no_proxy"},
+			{name: "stored default messages proxy", kind: "api", field: "proxy", allowed: true},
+			{name: "stored responses no_proxy", kind: "api", api: "responses", field: "no_proxy", allowed: true},
 			{name: "anonymous messages headers", api: "messages", field: "headers", anonymous: true, allowed: true},
 			{name: "stored legacy launcher headers", api: "messages", field: "headers", allowed: true},
 			{name: "stored launcher proxy", kind: "launcher", api: "messages", field: "proxy", allowed: true},
@@ -214,6 +197,10 @@ func TestDirectAPITransportProbe(t *testing.T) {
 					calls.Add(1)
 					if r.Method == "GET" {
 						_, _ = w.Write([]byte(`{"data":[{"id":"m"}]}`))
+					} else if tc.api == "responses" {
+						_, _ = w.Write([]byte("data: {\"type\":\"response.output_text.delta\",\"delta\":\"pong\"}\n\ndata: {\"type\":\"response.completed\"}\n\n"))
+					} else if tc.api == "chat" {
+						_, _ = w.Write([]byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pong\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
 					} else {
 						_, _ = w.Write([]byte(`{"content":[{"type":"text","text":"pong"}]}`))
 					}
@@ -264,7 +251,7 @@ func TestDirectAPITransportProbe(t *testing.T) {
 					if calls.Load() != want || out["error"] != nil {
 						t.Fatalf("allowed calls=%d result=%v", calls.Load(), out)
 					}
-				} else if calls.Load() != 0 || out["error"] != i18n.T(i18n.En, "assistant-models_launchers.err_api_transport") {
+				} else if calls.Load() != 0 || out["error"] == nil {
 					t.Fatalf("blocked calls=%d result=%v", calls.Load(), out)
 				}
 			})
@@ -272,43 +259,34 @@ func TestDirectAPITransportProbe(t *testing.T) {
 	}
 }
 
-func TestDirectAPITransportRuntime(t *testing.T) {
-	for _, api := range []string{"", "messages", "responses"} {
-		for _, field := range []string{"proxy", "no_proxy"} {
-			t.Run(api+"/"+field, func(t *testing.T) {
-				var calls atomic.Int32
-				gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(http.StatusBadRequest) }))
-				defer gw.Close()
-				s, _, _ := modelService(t)
-				key, err := s.SealKey("synthetic-key")
-				if err != nil {
-					t.Fatal(err)
-				}
-				l := StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "stored", Kind: "api", API: api, BaseURL: gw.URL, Model: "m"}, KeySealed: key}
-				switch field {
-				case "headers":
-					l.HeadersSealed = "unreadable-sealed-header"
-				case "proxy":
-					l.Proxy = gw.URL
-				case "no_proxy":
-					l.NoProxy = "example.com"
-				}
-				putLaunchers(t, s, l)
-				ctx := i18n.With(context.Background(), i18n.En)
-				if _, err := s.ApiConfig(ctx, assistantwire.ModelBinding{Provider: "launcher.stored"}); err == nil {
-					t.Error("runtime config silently discarded transport")
-				}
-				if s.ModelUsable(ctx, assistantwire.ModelBinding{Provider: "launcher.stored"}) {
-					t.Error("invalid direct provider reported usable")
-				}
-				_, err = s.PurposeModel("kb").Complete(ctx, "synthetic system", "synthetic input", 8)
-				if !errors.Is(err, ErrAPITransport) {
-					t.Errorf("runtime error=%v", err)
-				}
-				if calls.Load() != 0 {
-					t.Errorf("invalid provider made %d requests", calls.Load())
-				}
-			})
-		}
+func TestDirectAPITransportRuntimeRejectsInvalidProxy(t *testing.T) {
+	for _, api := range []string{"", "messages", "responses", "chat"} {
+		t.Run(api, func(t *testing.T) {
+			var calls atomic.Int32
+			gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(http.StatusBadRequest) }))
+			defer gw.Close()
+			s, _, _ := modelService(t)
+			key, err := s.SealKey("synthetic-key")
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "stored", Kind: "api", API: api, BaseURL: gw.URL, Model: "m"}, KeySealed: key}
+			l.Proxy = "ftp://proxy.example.com"
+			putLaunchers(t, s, l)
+			ctx := i18n.With(context.Background(), i18n.En)
+			if _, err := s.ApiConfig(ctx, assistantwire.ModelBinding{Provider: "launcher.stored"}); err == nil {
+				t.Error("runtime config silently discarded transport")
+			}
+			if s.ModelUsable(ctx, assistantwire.ModelBinding{Provider: "launcher.stored"}) {
+				t.Error("invalid direct provider reported usable")
+			}
+			_, err = s.PurposeModel("kb").Complete(ctx, "synthetic system", "synthetic input", 8)
+			if err == nil || err.Error() != ErrProxy.Error() {
+				t.Errorf("runtime error=%v", err)
+			}
+			if calls.Load() != 0 {
+				t.Errorf("invalid provider made %d requests", calls.Load())
+			}
+		})
 	}
 }

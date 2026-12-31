@@ -449,7 +449,7 @@ describe("ProviderWizard from presets", () => {
     });
   });
 
-  it("keeps supported chat headers while hiding other unsupported options", async () => {
+  it("keeps supported chat headers and proxy while hiding other unsupported options", async () => {
     await open();
     act(() => button("自定义兼容网关")!.click());
     act(() => button("直接 API")!.click());
@@ -475,8 +475,8 @@ describe("ProviderWizard from presets", () => {
     expect(text()).toContain("上下文限制、分档模型");
     expect(text()).toContain("你仍可在模型列表中为各模型记录上下文窗口");
     expect(document.body.querySelector('textarea[placeholder^="X-Name"]')).toBeNull();
-    expect(document.body.querySelector('input[placeholder="http://127.0.0.1:7890"]')).toBeNull();
-    expect(document.body.querySelector('input[placeholder="localhost,127.0.0.1"]')).toBeNull();
+    expect(document.body.querySelector('input[placeholder="http://127.0.0.1:7890"]')).not.toBeNull();
+    expect(document.body.querySelector('input[placeholder="localhost,127.0.0.1"]')).not.toBeNull();
     expect(document.body.querySelector('input[placeholder="3000000"]')).toBeNull();
     expect(document.body.querySelector('textarea[placeholder^="NAME=value"]')).toBeNull();
     act(() => button("上一步")!.click());
@@ -489,8 +489,8 @@ describe("ProviderWizard from presets", () => {
     act(() => button("下一步")!.click());
     await act(async () => button("保存")!.click());
     const body = calls.find((c) => c.method === "POST" && c.path.endsWith("/launchers"))?.body;
-    expect(body).toMatchObject({ api: "chat", headers: "X-Example: value" });
-    for (const key of ["proxy", "no_proxy", "env", "timeout_ms", "compact_window", "max_context", "effort"]) expect(body).not.toHaveProperty(key);
+    expect(body).toMatchObject({ api: "chat", headers: "X-Example: value", proxy: "http://proxy.example.com", no_proxy: "example.com" });
+    for (const key of ["env", "timeout_ms", "compact_window", "max_context", "effort"]) expect(body).not.toHaveProperty(key);
   });
 
   it("keeps Chat effort metadata while hiding the wizard's thinking controls", async () => {
@@ -542,11 +542,13 @@ describe("ProviderWizard from presets", () => {
     act(() => checkbox.click());
     await act(async () => button("保存")!.click());
     expect(calls.find((c) => c.method === "PUT" && c.path.endsWith("/launchers/chat"))?.body).toMatchObject({
-      env: "", proxy: "", no_proxy: "", timeout_ms: 0, compact_window: 0, max_context: 0,
+      env: "", timeout_ms: 0, compact_window: 0, max_context: 0,
       model: "sonnet", opus_model: "", sonnet_model: "", haiku_model: "", fable_model: "", subagent_force: false,
     });
     expect(calls.find((c) => c.method === "PUT" && c.path.endsWith("/launchers/chat"))?.body).not.toHaveProperty("headers");
     expect(calls.find((c) => c.method === "PUT" && c.path.endsWith("/launchers/chat"))?.body).not.toHaveProperty("effort");
+    expect(calls.find((c) => c.method === "PUT" && c.path.endsWith("/launchers/chat"))?.body).not.toHaveProperty("proxy");
+    expect(calls.find((c) => c.method === "PUT" && c.path.endsWith("/launchers/chat"))?.body).not.toHaveProperty("no_proxy");
   });
 
   it("keeps the Chat Completions protocol when editing", async () => {
@@ -556,6 +558,46 @@ describe("ProviderWizard from presets", () => {
     expect(text()).not.toContain("鉴权方式");
     await act(async () => button("保存")!.click());
     expect(calls.find((c) => c.method === "PUT" && c.path.endsWith("/launchers/chat"))?.body).toMatchObject({ api: "chat", auth: "api_key" });
+  });
+
+  it("retires a passing test and ignores its late response when proxy routing changes", async () => {
+    let resolveFirst: ((response: Response) => void) | null = null;
+    let testRequests = 0;
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input).split("?")[0]!;
+      if (path.endsWith("/launchers/test") && ++testRequests === 1) {
+        return new Promise<Response>((resolve) => { resolveFirst = resolve; });
+      }
+      return hub(input, init);
+    }));
+    const existing: ProviderView = {
+      name: "routed", kind: "api", api: "messages", base_url: "https://api.example.com", model: "m1", has_key: true,
+      proxy: "http://proxy.example.com:8080", no_proxy: "old.example.com", models: [{ id: "m1" }],
+    };
+    act(() => root.render(<ProviderWizard existing={existing} onClose={() => {}} onSaved={() => {}} />));
+    await flush();
+    act(() => button("下一步")!.click());
+    act(() => button("高级")!.click());
+    type(document.body.querySelector<HTMLInputElement>('input[placeholder="localhost,127.0.0.1"]')!, "*");
+    act(() => button("上一步")!.click());
+    await flush();
+    act(() => button("测试连接")!.click());
+    await flush();
+    expect(resolveFirst).not.toBeNull();
+    act(() => button("下一步")!.click());
+    act(() => button("高级")!.click());
+    type(document.body.querySelector<HTMLInputElement>('input[placeholder="localhost,127.0.0.1"]')!, "original.example");
+    expect(text()).not.toContain("连接成功");
+    await act(async () => resolveFirst!(json({ ok: true, ms: 321, model: "m1" })));
+    expect(text()).not.toContain("连接成功");
+    act(() => button("上一步")!.click());
+    await flush();
+    act(() => button("测试连接")!.click());
+    await flush();
+    expect(keyTests().at(-1)?.body).toMatchObject({ proxy: "http://proxy.example.com:8080", no_proxy: "original.example" });
+    expect(text()).toContain("连接成功");
+    vi.stubGlobal("fetch", originalFetch);
   });
 
   it("leaves a Claude Code that already answers in place unless told otherwise", async () => {

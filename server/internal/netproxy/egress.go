@@ -3,6 +3,8 @@ package netproxy
 
 import (
 	"cmp"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -17,6 +19,38 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"golang.org/x/net/http/httpproxy"
 )
+
+// ProxySecrets returns credential variants that may be echoed by a proxy in an error response. Callers use them only
+// for redaction; the returned values must never be logged or serialized.
+func ProxySecrets(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	values := []string{raw}
+	if raw == "" {
+		cfg := envProxyConfig()
+		values = []string{cfg.HTTPProxy, cfg.HTTPSProxy}
+	}
+	var secrets []string
+	for _, value := range values {
+		u, err := url.Parse(strings.TrimSpace(value))
+		if err != nil || u.User == nil {
+			continue
+		}
+		username := u.User.Username()
+		password, _ := u.User.Password()
+		userinfo := username + ":" + password
+		basic := base64.StdEncoding.EncodeToString([]byte(userinfo))
+		for _, secret := range []string{u.String(), u.User.String(), userinfo, password, "Basic " + basic, basic} {
+			if secret == "" {
+				continue
+			}
+			secrets = append(secrets, secret)
+			if encoded, err := json.Marshal(secret); err == nil && len(encoded) >= 2 {
+				secrets = append(secrets, string(encoded[1:len(encoded)-1]))
+			}
+		}
+	}
+	return secrets
+}
 
 // Parse accepts an optional HTTP proxy and normalizes its port without exposing credentials.
 func Parse(raw string) (*url.URL, error) { return parseProxy(raw, false) }
@@ -111,6 +145,9 @@ func redact(raw string) string {
 	}
 	return raw
 }
+
+// RedactProxy masks userinfo even when a historical value is not a parseable URL.
+func RedactProxy(raw string) string { return redact(raw) }
 
 // EnvHTTPClient snapshots the proxy environment when the client is created.
 func EnvHTTPClient(timeout time.Duration) *http.Client {
