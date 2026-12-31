@@ -14,7 +14,7 @@ import (
 )
 
 func queuedNow(p *nodeassistant.Process) []string {
-	return nodeassistant.QueueTexts(p.Queued())
+	return nodeassistant.AllQueueTexts(p.Queued())
 }
 
 func waitForPushedQueue(t *testing.T, fh *fakeHub, want []string) {

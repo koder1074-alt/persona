@@ -403,7 +403,7 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 		if !ok || latest.Status == proto.StatusWorking || !sameTurn(latest, e.TurnAt) {
 			return // activity during the transcript read invalidated this turn
 		}
-		if latest.Status != proto.StatusDone || latest.PendingInteractions > 0 || len(latest.Queued) > 0 {
+		if latest.Status != proto.StatusDone || latest.PendingInteractions > 0 || proto.HasQueuedInput(latest) {
 			agentdelivery.ClearWakeOrRuntimeWait(&e)
 		}
 		if !s.putTriageWork(e, generation) {

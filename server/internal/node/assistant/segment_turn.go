@@ -189,7 +189,7 @@ func W122SegmentTurn(d W122InterruptDeps, id string) (*CodexConn, W122InterruptT
 				state = NewW122InterruptTurnState(proto.StatusBlocked, "", nil, W122InterruptInteraction())
 			case row.Status == proto.StatusWorking || recovering || rt.turn:
 				state = NewW122InterruptTurnState(proto.StatusWorking, "", nil, W122InterruptTurnUnverified())
-			case row.Starting || len(row.Queued) > 0 || d.W122ActiveCompaction(id) || !d.W122InputIdle(id):
+			case row.Starting || proto.HasQueuedInput(row) || d.W122ActiveCompaction(id) || !d.W122InputIdle(id):
 				state = NewW122InterruptTurnState(cmp.Or(row.Status, proto.StatusUnknown), "", nil, W122InterruptBusy())
 			case len(row.Background) > 0 || W122InterruptRowSubagentRunning(row) || rt.works:
 				state = NewW122InterruptTurnState(cmp.Or(row.Status, proto.StatusIdle), "", nil, W122InterruptBackground())

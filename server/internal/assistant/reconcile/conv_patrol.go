@@ -255,6 +255,7 @@ func ClassifyRecoverySafetyAt(snap ConversationPatrolSnapshot, now time.Time) Re
 		}
 		hasSupervision = hasSupervision || supervision
 	}
+	hasSupervision = hasSupervision || row.QueuedInternal() > 0
 	if (hasSupervision || (len(waiting) == 0 && snap.managerSupervisionOnly)) && supervisequeue.HoldForSessionAt(&row, true, false, now) {
 		return RecoverySafety{reason: "supervision_hold"}
 	}
@@ -354,7 +355,7 @@ func (p *ConversationPatrol) logLimited(key string, now time.Time, format string
 
 func (p *ConversationPatrol) observeSnap(snap ConversationPatrolSnapshot, now time.Time) (rtQ, mgrQ int, curRec bool, curBlocked string, rtSince, mgrSince time.Time) {
 	conv := snap.conv
-	rtQ = len(proto.WaitingQueued(snap.row))
+	rtQ = proto.WaitingQueuedCount(snap.row)
 	mgrQ = snap.managerQueued
 	if !snap.managerQueueKnown {
 		mgrQ = max(snap.managerQueued, int(snap.row.QueuedRelayed))

@@ -1,15 +1,38 @@
 package transcript
 
 import (
+	"bufio"
 	"cmp"
 	"crypto/sha256"
 	"encoding/json"
+	"os"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// QueuedMessageAbsorbed reports whether Claude recorded that a queued message was absorbed mid-turn after offset.
+func QueuedMessageAbsorbed(path string, offset int64, text string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if _, err := f.Seek(offset, 0); err != nil {
+		return false
+	}
+	s := bufio.NewScanner(f)
+	s.Buffer(make([]byte, 4096), 1<<20)
+	for s.Scan() {
+		var event struct{ Type, Operation, Reason, Content string }
+		if json.Unmarshal(s.Bytes(), &event) == nil && event.Type == "queue-operation" && event.Operation == "remove" && event.Reason == "absorbed_mid_turn" && event.Content == text {
+			return true
+		}
+	}
+	return false
+}
 
 // queuedNoticePrefix starts a system notice Claude Code queues like input (a cross-session message it held and then
 // released): something it wrote, not the user.
@@ -20,12 +43,19 @@ const queuedNoticePrefix = "[Cross-session delivery notice]"
 type queuedInput struct {
 	text   string
 	notice bool
+	// internal is structured Persona delivery provenance. It keeps the entry in the real queue for
+	// dequeue order but out of Session.Queued; no visible wording is matched here.
+	internal bool
 }
 
 func (m *Meta) applyQueue(op, content string) {
 	// Queued text keeps the <pasted_content> wrapper of long / voice input; show what the user wrote.
 	content = strings.TrimSpace(dropTagged(pastedRe, "pasted_content", content))
 	notice := strings.HasPrefix(content, queuedNoticePrefix)
+	internal := false
+	if source := prompts.StructuredItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: content}); source != nil && source.Kind == proto.SourceSupervision {
+		internal = true
+	}
 	if words, shown, ok := m.orcaQueued(content); ok {
 		content, notice = words, !shown
 	} else if from, body, ok := CrossSession(content); ok {
@@ -49,7 +79,7 @@ func (m *Meta) applyQueue(op, content string) {
 	switch op {
 	case "enqueue":
 		if content != "" {
-			m.queued = append(m.queued[:len(m.queued):len(m.queued)], queuedInput{content, notice})
+			m.queued = append(m.queued[:len(m.queued):len(m.queued)], queuedInput{text: content, notice: notice, internal: internal})
 		}
 	case "dequeue":
 		if len(m.queued) > 0 {
@@ -66,13 +96,24 @@ func (m *Meta) applyQueue(op, content string) {
 	}
 	m.Queue = nil
 	for _, q := range m.queued {
-		if q.notice {
+		if q.notice || q.internal {
 			continue
 		}
 		if text := StripAutomaticPromptContext(q.text); text != "" {
 			m.Queue = append(m.Queue, text)
 		}
 	}
+}
+
+// QueuedInternal counts real queued Persona inputs omitted from Queue.
+func (m *Meta) QueuedInternal() int {
+	n := 0
+	for _, q := range m.queued {
+		if q.internal {
+			n++
+		}
+	}
+	return n
 }
 
 // queuedFrom is a queued message of another session's as the queue shows it; the hub words the head in the reader's

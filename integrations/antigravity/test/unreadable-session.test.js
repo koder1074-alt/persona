@@ -584,6 +584,7 @@ test('session marked unreadable while conversation_summaries.db was corrupt back
   const bumped = new Date(Date.now() + 2_000)
   utimesSync(dbPath, bumped, bumped)
   await refresh(SESSION)
+  await until('updated summary row self-heals', () => rowOf(SESSION)?.capabilities?.send !== false && rowOf(SESSION)?.read_only_reason === undefined)
   assert.notEqual(rowOf(SESSION)?.capabilities?.send, false, 'genuinely updated summary row must self-heal')
   assert.equal(rowOf(SESSION)?.read_only_reason, undefined)
 })

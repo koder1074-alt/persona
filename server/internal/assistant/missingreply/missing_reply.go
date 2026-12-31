@@ -28,7 +28,7 @@ import (
 func (c *Component) Recover(ctx context.Context, machine string, sess proto.Session) {
 	sid := sess.SessionID
 	if sid == "" || Stopped(sess) ||
-		len(sess.Queued) > 0 || todoruntime.BackgroundRunning(sess) || c.host.QueuedFor(sid) > 0 {
+		proto.HasQueuedInput(sess) || todoruntime.BackgroundRunning(sess) || c.host.QueuedFor(sid) > 0 {
 		return
 	}
 	switch sess.Status {

@@ -4175,7 +4175,7 @@ func (h scheduledRunTurnHost) Session(ctx context.Context, machine, sid string) 
 }
 
 func scheduledTurnWorking(row proto.Session) bool {
-	return !row.Starting && len(row.Queued) == 0 && (row.Status == proto.StatusWorking || row.State == proto.StateWorking && !row.BackgroundWorking)
+	return !row.Starting && !proto.HasQueuedInput(row) && (row.Status == proto.StatusWorking || row.State == proto.StateWorking && !row.BackgroundWorking)
 }
 
 func (h scheduledRunTurnHost) MidTurnTail(ctx context.Context, machine, sid string) ([]proto.Item, bool) {

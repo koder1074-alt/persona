@@ -547,7 +547,7 @@ func EvaluateLookingSweep(wake, hasReadyPending bool, sess proto.Session, found,
 	}
 	if sess.Status == proto.StatusWorking || sess.Status == proto.StatusBlocked || sess.Status == proto.StatusUnknown ||
 		sess.Starting || sess.State == proto.StateWorking || sess.State == proto.StateNeedsYou ||
-		sess.State == proto.StateUnknown || sess.PendingInteractions > 0 || sess.BackgroundWorking || len(sess.Queued) > 0 {
+		sess.State == proto.StateUnknown || sess.PendingInteractions > 0 || sess.BackgroundWorking || proto.HasQueuedInput(sess) {
 		return SweepWait()
 	}
 	return ClassifyLookingTurnError(sess)
@@ -694,7 +694,7 @@ func AgentStopState(sess proto.Session, turnError string, queuedRelay int, bgRun
 		return false, false, ""
 	}
 	failed = strings.TrimSpace(turnError) != ""
-	if !failed && (queuedRelay > 0 || len(sess.Queued) > 0 || bgRunning) {
+	if !failed && (queuedRelay > 0 || proto.HasQueuedInput(sess) || bgRunning) {
 		return false, false, ""
 	}
 	detail = sess.LastText

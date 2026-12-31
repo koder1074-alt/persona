@@ -377,7 +377,7 @@ func (s *Service) deleteConversationWithOptions(ctx context.Context, machine, id
 		return false, i18n.Err("assistant-conversation_delete.queue_unavailable")
 	}
 	if c.Starting || c.Status == proto.StatusWorking || c.Status == proto.StatusBlocked || c.PendingInteractions > 0 || todoruntime.BackgroundRunning(c) ||
-		(c.Compaction != nil && c.Compaction.State == proto.CompactionRunning) || len(c.Queued) > 0 || waiting {
+		(c.Compaction != nil && c.Compaction.State == proto.CompactionRunning) || proto.HasQueuedInput(c) || waiting {
 		return false, &rpc.Error{Code: "conversation_busy", Message: i18n.T(s.lang(ctx), "assistant-conversation_delete.busy")}
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {

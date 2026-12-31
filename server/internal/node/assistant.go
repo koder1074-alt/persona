@@ -2508,15 +2508,15 @@ func (n *Node) assistantSessionsIn(pass *listRound) []proto.Session {
 			status = proto.StatusWorking
 		}
 		turnError, turnErrorKind := row.TurnError.Text, string(row.TurnError.Kind)
-		queued, interactive, withdrawable := row.Queued, row.Interactive, row.Withdrawable
+		queued, queuedInternal, interactive, withdrawable := row.Queued, row.QueuedInternal, row.Interactive, row.Withdrawable
 		liveTasks, procModel, checksQueue := row.Tasks, row.Model, row.ChecksQueue
 		if !busy {
 			if st, ok := n.state.Get(p.ID()); ok && st.AwaitingFirstMessage() {
 				status = proto.StatusIdle
 			}
 		}
-		s := proto.Session{SessionID: p.ID(), Cwd: p.StartedWith().Cwd, Status: status, Launcher: p.StartedWith().Launcher, UpdatedAt: updated.UTC(),
-			Queued: queued}
+		s := proto.Session{SessionID: p.ID(), Cwd: p.StartedWith().Cwd, Status: status, Launcher: p.StartedWith().Launcher, UpdatedAt: updated.UTC()}
+		s.SetQueue(queued, queuedInternal)
 		// The proc's agent kind is authoritative for both stream-json Claude processes (cx is nil) and Codex
 		// app-server ones (cx set). Gating this on cx used to leave every warm Claude assistant conversation with
 		// an empty Agent on sessions.list (scheduled and direction supervisor chats whose spare Claude process stays
@@ -2562,25 +2562,23 @@ func (n *Node) assistantSessionsIn(pass *listRound) []proto.Session {
 			}
 			record.set(&s)
 		}
-		var queueRevision string
-		var queueUnverified bool
 		liveCodex := p.NativeCodex() != nil
+		queueRevision, queueUnverified, queueInternal := "", false, 0
 		if liveCodex {
 			checklist, threadID := p.Codex().Plan()
 			checklist.Apply(&s, m.codexPlanAt)
 			n.assistantSpeedRow(p.Codex(), &s)
-			// The persistent Codex queue waits while a turn runs and also while an interrupted
-			// thread is paused, so project it whenever the cache has it (never only while busy).
+			// Project the persistent queue even while paused or idle; the cache also carries hidden counts.
 			if threadID != "" {
-				s.Queued, queueRevision, queueUnverified = p.Codex().ProjectCodexQueue(s.SessionID, threadID, codexQueueCacheTTL, func() { n.notifySessionsSoon() })
+				s.Queued, queueRevision, queueInternal, queueUnverified = p.Codex().ProjectCodexQueue(s.SessionID, threadID, codexQueueCacheTTL, func() { n.notifySessionsSoon() })
+				s.SetQueuedInternal(queueInternal)
 			}
 		}
 		// A queue-only capability set would suppress the headless defaults in assistantRewindCaps.
 		n.decorateIn(&s, pass)
 		if s.Capabilities != nil {
 			s.Capabilities.QueueExpected = checksQueue || liveCodex
-			s.Capabilities.QueueRevision = queueRevision
-			s.Capabilities.QueueUnverified = queueUnverified
+			s.Capabilities.QueueRevision, s.Capabilities.QueueUnverified = queueRevision, queueUnverified
 		}
 		if liveCodex && s.Capabilities != nil {
 			s.Capabilities.QueueEdit = proto.Bool(true)
@@ -2661,6 +2659,7 @@ func (n *Node) notifyList(list []proto.Session, incomplete bool) {
 	}
 	list = n.visibleSessions(list)
 	n.inventory.Record(list, incomplete, time.Now(), false, nil, 0)
+	list = n.inventory.ForManager(list)
 	n.sent.Send(n.peer, list, incomplete, n.managerListPatch.Load(), false, &n.outsideListGen, 0)
 }
 

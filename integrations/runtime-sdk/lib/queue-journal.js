@@ -13,6 +13,7 @@ export function createQueueJournal({ owner, read, write, validMarker, validEcho 
       input.images.every(image => typeof image?.data === 'string' && typeof image.mime === 'string') &&
       (input.clientMsgId === undefined || typeof input.clientMsgId === 'string') &&
       (input.onceId === undefined || typeof input.onceId === 'string') &&
+      (input.internal === undefined || typeof input.internal === 'boolean') &&
       (input.resumeKey === undefined || typeof input.resumeKey === 'string') &&
       (input.dispatch === undefined || validMarker(input.dispatch))
   }
@@ -69,8 +70,8 @@ export function createQueueJournal({ owner, read, write, validMarker, validEcho 
     }
     const state = { inputs, receipts: receipts.slice(-MAX_RECEIPTS) }
     // Never serialize the whole RPC, environment or authorization.
-    const safe = inputs.map(({ text, images, clientMsgId, onceId, resumeKey, waitingOnly, dispatch }) => ({
-      text, images: images.map(({ mime, data }) => ({ mime, data })), clientMsgId, onceId, resumeKey, waitingOnly, dispatch,
+    const safe = inputs.map(({ text, images, clientMsgId, onceId, resumeKey, waitingOnly, dispatch, internal }) => ({
+      text, images: images.map(({ mime, data }) => ({ mime, data })), clientMsgId, onceId, resumeKey, waitingOnly, dispatch, internal,
     }))
     // Older v1 readers reject the entire queue if any receipt lacks a string clientMsgId.
     const disk = { version: 1, owner, id, inputs: safe, receipts: [] }

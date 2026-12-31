@@ -474,6 +474,7 @@ func (s *SentList) SendExit(peer *rpc.Peer, snapshot func() []proto.Session, id,
 		row.Status, row.State, row.Starting = proto.StatusUnknown, proto.StateUnknown, false
 		row.TurnError, row.TurnErrorKind = failure, kind
 		row.Queued = nil
+		row.SetQueuedInternal(0)
 		rows := slices.Clone(list)
 		rows[i] = row
 		b, err := AppendSessionsParams(nil, rows)

@@ -127,6 +127,7 @@ func (s *Session) CutLegacyList() {
 	}
 	s.Queued = nil
 	s.QueuedRelayed = 0
+	s.SetQueuedInternal(0)
 	s.Hierarchy = cutQueuedHierarchy(s.Hierarchy)
 	s.Background = nil
 	s.SetBackgroundEnded(nil)

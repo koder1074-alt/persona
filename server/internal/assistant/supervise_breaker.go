@@ -109,7 +109,7 @@ func (s *Service) recheckBackgroundRound(ctx context.Context, end supervisionEnd
 	owner := end.caller
 	c, ok := s.session(ctx, owner.MachineID, owner.SessionID)
 	if !ok || c.Starting || s.isPlaceholderBackground(owner.MachineID, c) || c.Status != proto.StatusIdle && c.Status != proto.StatusDone ||
-		len(proto.WaitingQueued(c)) != 0 || todoruntime.BackgroundRunning(c) {
+		proto.WaitingQueuedCount(c) != 0 || todoruntime.BackgroundRunning(c) {
 		return
 	}
 	id, kind := s.supervisionInput(ctx, owner.MachineID, owner.SessionID, &c, now)

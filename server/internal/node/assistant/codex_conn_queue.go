@@ -39,12 +39,16 @@ func (c *CodexConn) BeginQueue(session string, resumed bool) {
 
 // AppendQueuedText projects a locally acknowledged add until the next list.
 func (c *CodexConn) AppendQueuedText(text string, ttl time.Duration) {
+	if InternalQueueInput(text, false) {
+		c.queueCache.AppendInternal(string(c.p.Identity().ID), time.Now(), ttl)
+		return
+	}
 	c.queueCache.Append(string(c.p.Identity().ID), text, time.Now(), ttl)
 }
 
 // RememberQueueSnapshot publishes only to this process's conversation.
-func (c *CodexConn) RememberQueueSnapshot(texts []string, revision string, at time.Time) {
-	c.queueCache.RememberRevision(string(c.p.Identity().ID), texts, revision, at)
+func (c *CodexConn) RememberQueueSnapshot(texts []string, revision string, at time.Time, internal ...int) {
+	c.queueCache.RememberRevision(string(c.p.Identity().ID), texts, revision, at, internal...)
 }
 
 // QueueRefreshDone signals completion of the current list and any coalesced read.
@@ -143,8 +147,8 @@ func (d queueAction) DisplayedQueue() (string, *QueueRecovery) {
 	return d.revision, &d.queueRecovery
 }
 
-func (d queueAction) RememberTexts(_ string, texts []string, revision string) {
-	d.RememberQueueSnapshot(texts, revision, time.Now())
+func (d queueAction) RememberTexts(_ string, texts []string, revision string, internal int) {
+	d.RememberQueueSnapshot(texts, revision, time.Now(), internal)
 }
 
 func (d queueAction) EditState(thread string) (string, *QueueRecovery) {

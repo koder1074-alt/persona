@@ -460,7 +460,7 @@ func RuntimeCloseRowEligible(row proto.Session, reversibleOnly bool) bool {
 	if row.Status != proto.StatusIdle && row.Status != proto.StatusDone {
 		return false
 	}
-	return !row.Starting && !row.AwaitsReply && row.PendingInteractions == 0 && len(row.Queued) == 0 &&
+	return !row.Starting && !row.AwaitsReply && row.PendingInteractions == 0 && !proto.HasQueuedInput(row) &&
 		row.State != proto.StateWorking && row.State != proto.StateNeedsYou
 }
 

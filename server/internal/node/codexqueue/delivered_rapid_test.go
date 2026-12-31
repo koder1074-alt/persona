@@ -131,7 +131,7 @@ func TestRapidSendNowDeliversEachEntryOnce(t *testing.T) {
 			}
 		}
 		refresh := func(s *deliveryServer) {
-			_, ids, _, err := book.Snapshot(t.Context(), s.session, NewThread(s.call, "thread-1"))
+			_, ids, _, _, err := book.Snapshot(t.Context(), s.session, NewThread(s.call, "thread-1"))
 			if err != nil {
 				rt.Fatal(err)
 			}

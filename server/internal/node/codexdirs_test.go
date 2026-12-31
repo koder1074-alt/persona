@@ -428,7 +428,7 @@ func TestPruneStaleCodexHomesClosesRemoteAndClearsState(t *testing.T) {
 	r.appThreadsGen = map[string]appdb.Cursor{missing: {}}
 	r.rolloutSnaps = map[string]*rolloutSnapshot{missing: {}}
 	r.index = codexhome.NewHomeIndex(0, 0, 0)
-	_, _, _, _ = codexNativeQueueCache.ReadDB(missing, filepath.Join(missing, "queue_1.sqlite"), time.Minute,
+	_, _, _, _, _ = codexNativeQueueCache.ReadDB(missing, filepath.Join(missing, "queue_1.sqlite"), time.Minute,
 		func(string) string { return "stamp" }, func(context.Context, string, string, any) error { return nil })
 	t.Cleanup(func() { codexNativeQueueCache.Delete(missing) })
 	testhome.RequireTrue(t, n.pruneStaleCodexHomes(time.Now(), true), "missing home was not pruned")

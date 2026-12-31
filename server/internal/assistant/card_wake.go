@@ -221,7 +221,7 @@ func (s *Service) cardWakeFollowupCopy(ctx context.Context, lang i18n.Lang, mach
 func (s *Service) recoverCardWakes(ctx context.Context, machine string, sess proto.Session) {
 	failed := sess.TurnError != "" && sess.TurnErrorKind != proto.TurnErrorNoOutput
 	if missingreply.Stopped(sess) || sess.Status == proto.StatusWorking || sess.Starting || todoruntime.BackgroundRunning(sess) ||
-		len(sess.Queued) > 0 || failed && (sess.TurnErrorResumes || sess.Status == proto.StatusBlocked) {
+		proto.HasQueuedInput(sess) || failed && (sess.TurnErrorResumes || sess.Status == proto.StatusBlocked) {
 		return
 	}
 	to := sess.SessionID

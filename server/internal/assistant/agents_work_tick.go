@@ -233,7 +233,7 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 			if todo, open := s.todos.activeTodo([2]string{k[0], k[1]}); open && s.tasks.starts.TaskStartOnWay(todo.ID) {
 				return
 			}
-			if e.Retries == 0 && !e.Turn1FailoverDone && len(c.Queued) == 0 && c.QueuedRelayed == 0 {
+			if e.Retries == 0 && !e.Turn1FailoverDone && !proto.HasQueuedInput(c) && c.QueuedRelayed == 0 {
 				if handled, retryLater := s.tryWorkTurn1Failover(ctx, k[0], c, e); handled || retryLater {
 					return
 				}

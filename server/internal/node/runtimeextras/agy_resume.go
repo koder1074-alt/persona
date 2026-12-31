@@ -47,7 +47,7 @@ func defaultResumeOptions() resumeOptions {
 // that may be driven through the same validation as an explicit Send Now.
 // stopCause is the node-state provenance (proto.StopCause empty when unknown).
 func Evaluate(s proto.Session, stopCause proto.StopCause) bool {
-	if len(s.Queued) == 0 {
+	if !proto.HasQueuedInput(s) {
 		return false
 	}
 	caps := s.Capabilities

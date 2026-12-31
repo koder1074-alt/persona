@@ -140,7 +140,6 @@ func TestTaskTerminalClosePreservesTranscriptAndWorkspace(t *testing.T) {
 		t.Fatalf("task artifact changed: %v", err)
 	}
 }
-
 func TestTaskTerminalCloseRespectsReclaimOff(t *testing.T) {
 	t.Setenv(agentTerminalGraceEnv, "off")
 	n, f, target, _, _ := taskTerminalFixture(t)
@@ -153,8 +152,7 @@ func TestTaskTerminalCloseRespectsReclaimOff(t *testing.T) {
 func TestTaskTerminalCloseRefusesUnsafeState(t *testing.T) {
 	for _, scenario := range []string{
 		"replacement", "different session", "split", "last tab", "focused", "unknown focus", "working", "blocked",
-		"process replaced", "live child", "draft", "viewer", "rebound", "split during check", "focus during check", "disconnect during check",
-		"input in flight", "resume under way", "launcher switch under way",
+		"process replaced", "live child", "draft", "viewer", "rebound", "split during check", "focus during check", "disconnect during check", "input in flight", "resume under way", "launcher switch under way", "hidden supervision",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			n, f, target, cwd, _ := taskTerminalFixture(t)
@@ -180,6 +178,8 @@ func TestTaskTerminalCloseRefusesUnsafeState(t *testing.T) {
 				defer n.execution().Recovery().Take(sidA)()
 			case "launcher switch under way":
 				defer n.books().Switches().Mark(sidA)()
+			case "hidden supervision":
+				n.transcriptMetaCache.Metas().Put(n.transcriptPath(sidA), quickMeta{queueInternal: 1, readAt: time.Now().Add(time.Hour)})
 			case "split during check", "focus during check", "disconnect during check":
 				f.after(func(c herdrCall) {
 					if c.Method != "pane.process_info" {

@@ -346,7 +346,7 @@ func (n *Node) mergeRuntimeTranscript(s *proto.Session) string {
 	}
 	m.putActivity(s)
 	s.WokeByTask = m.wake
-	runtimeextras.TranscriptQueue(s, m.queue)
+	runtimeextras.TranscriptQueue(s, m.queue, m.queueInternal)
 	own := s.Background
 	n.setBackground(s, m)                                         // as for a pane's session: its workflows, and the background tasks not shown as them
 	if held, ok := n.runtimes.backgroundHeldOf(s.SessionID); ok { // …less those the runtime ended (#31310)

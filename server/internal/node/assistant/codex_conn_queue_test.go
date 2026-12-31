@@ -57,7 +57,7 @@ func TestQueueRenewalChecksConnection(t *testing.T) {
 				c := NewCodexConn(p, agentexec.CodexLink{Thread: "thread"}, nil)
 				cache := &c.queueCache
 				cache.Remember("s", []string{"old"}, time.Now().Add(-ttl))
-				got, _, _ := c.ProjectCodexQueue("s", "thread", ttl, func() {})
+				got, _, _, _ := c.ProjectCodexQueue("s", "thread", ttl, func() {})
 				if !slices.Equal(got, []string{"old"}) {
 					t.Fatal(got)
 				}
@@ -103,7 +103,7 @@ func TestQueueRestartRetiresOldProcess(t *testing.T) {
 		t.Fatal("detach")
 	}
 	current := start()
-	if got, _, _ := current.ProjectCodexQueue("s", "thread", time.Minute, func() {}); len(got) > 0 {
+	if got, _, _, _ := current.ProjectCodexQueue("s", "thread", time.Minute, func() {}); len(got) > 0 {
 		t.Fatal(got)
 	}
 	current.queueCache.Remember("s", []string{"new"}, time.Now())
@@ -113,7 +113,7 @@ func TestQueueRestartRetiresOldProcess(t *testing.T) {
 	if got, ok := old.queueCache.Cached("s", time.Now(), time.Minute); ok {
 		t.Fatal(got)
 	}
-	if got, _, _ := current.ProjectCodexQueue("s", "thread", time.Minute, func() {}); !slices.Equal(got, []string{"new"}) {
+	if got, _, _, _ := current.ProjectCodexQueue("s", "thread", time.Minute, func() {}); !slices.Equal(got, []string{"new"}) {
 		t.Fatal(got)
 	}
 }

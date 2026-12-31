@@ -99,7 +99,7 @@ func (v ExecutionView) ReadHeaderSuffix(projectedState string) string {
 func DeriveConversationState(in ConversationSignals) ExecutionView {
 	row := in.row
 	relayed := int(row.QueuedRelayed)
-	runtimeQueued, runtimeWaiting := max(0, len(row.Queued)-relayed), len(proto.WaitingQueued(row))
+	runtimeQueued, runtimeWaiting := max(0, len(row.Queued)-relayed)+row.QueuedInternal(), proto.WaitingQueuedCount(row)
 	managerQueued := in.managerQueued
 	if !in.managerQueueKnown {
 		managerQueued = max(in.managerQueued, relayed)
@@ -110,7 +110,7 @@ func DeriveConversationState(in ConversationSignals) ExecutionView {
 	needsYou, sessionBlocked := row.State == proto.StateNeedsYou || row.PendingInteractions > 0 || in.hasPendingInteract, row.Status == proto.StatusBlocked
 	// Pure StatusWorking keeps switchBlocked=false, busyForSwitch=true so convswitch FreshSegment still queues it.
 	switchBlocked := needsYou || sessionBlocked || patrolBlocker != "" || row.Starting || bgRunning || compacting ||
-		len(row.Queued) > 0 || runtimeQueued > 0 || managerQueued > 0 && !in.managerHeld || in.userPaused
+		proto.HasQueuedInput(row) || runtimeQueued > 0 || managerQueued > 0 && !in.managerHeld || in.userPaused
 	// SuppressDirectSend only guards paused/isolated runtime queues, explicit user pause, or in-flight patrol recovery;
 	// it never freezes manager queue delivery/reconciliation on pending_interaction or StatusBlocked.
 	suppressDirect := runtimeWaiting > 0 || in.userPaused || in.patrolRecovering || patrolBlocker != ""

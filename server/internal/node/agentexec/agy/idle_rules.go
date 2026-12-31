@@ -161,7 +161,7 @@ func RowSafeIdle(row proto.Session) bool {
 	if row.State == proto.StateWorking || row.State == proto.StateNeedsYou {
 		return false
 	}
-	if row.PendingInteractions > 0 || len(row.Queued) > 0 {
+	if row.PendingInteractions > 0 || proto.HasQueuedInput(row) {
 		return false
 	}
 	if row.BackgroundWorking || row.BackgroundWaiting || len(row.Background) > 0 || row.WokeByTask || row.Loop != nil {

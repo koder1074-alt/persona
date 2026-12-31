@@ -75,7 +75,7 @@ func TestCodexRunnerHandoverCarriesSendNowDoubt(t *testing.T) {
 	})
 	a.codexNotified(c, "turn/started", json.RawMessage(`{"threadId":"`+codexHandoverTestThread+`","turn":{"id":"turn-1"}}`))
 	c.RememberQueue(ctx, codexHandoverTestThread)
-	_, revision, _ := c.ProjectCodexQueue(codexHandoverTestThread, codexHandoverTestThread, codexQueueCacheTTL, func() {})
+	_, revision, _, _ := c.ProjectCodexQueue(codexHandoverTestThread, codexHandoverTestThread, codexQueueCacheTTL, func() {})
 	ctx = context.WithValue(ctx, queueRevisionKey{}, revision)
 
 	// First Send now steers qa; the scripted first delete fails, so delivery is uncertain.

@@ -11,7 +11,7 @@ func AllStoppedSince(c proto.Session, now time.Time) (time.Time, bool) {
 	background := c.BackgroundWorking || c.BackgroundWaiting || BackgroundRunning(c)
 	if c.State != proto.StateIdle && c.State != proto.StateUnread && !(c.State == proto.StateWorking && background) ||
 		c.Status != proto.StatusIdle && c.Status != proto.StatusDone || c.Starting ||
-		c.PendingInteractions > 0 || c.AwaitsReply || len(c.Queued) > 0 || c.Loop != nil ||
+		c.PendingInteractions > 0 || c.AwaitsReply || proto.HasQueuedInput(c) || c.Loop != nil ||
 		c.TurnErrorResumes {
 		return time.Time{}, false
 	}

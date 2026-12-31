@@ -789,6 +789,7 @@ func (n *Node) publishChecked(list []proto.Session, incomplete, checkGen bool, g
 		return revs
 	}
 	if changed {
+		list = n.inventory.ForManager(list)
 		n.sent.Send(n.peer, list, incomplete, n.managerListPatch.Load(), checkGen, &n.outsideListGen, gen)
 	} else if len(revs) > 0 {
 		n.sent.SendRevs(n.peer, revs)

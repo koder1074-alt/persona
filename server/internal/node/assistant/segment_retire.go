@@ -102,7 +102,7 @@ func W122SegmentRetire(d W122SegmentRetireDeps, rows SegmentRecords, ctx context
 	if runtime := d.W122RuntimeState(id); runtime.present {
 		row := runtime.row
 		if row.Status == proto.StatusWorking || row.Status == proto.StatusBlocked || row.Starting ||
-			len(row.Queued) > 0 || len(row.Background) > 0 || W122InterruptRowSubagentRunning(row) ||
+			len(row.Queued) > 0 || row.QueuedInternal() > 0 || len(row.Background) > 0 || W122InterruptRowSubagentRunning(row) ||
 			runtime.turn || runtime.works {
 			return nil, w122SegmentBusy(ctx, "rpc-errors.assistant_supervision_busy")
 		}

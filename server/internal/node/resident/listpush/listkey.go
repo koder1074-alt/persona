@@ -46,6 +46,12 @@ func ListKeyWithCompleteness(list []proto.Session, size int, incomplete bool) st
 		}
 		w.int(s.UpdatedAt.Unix()/10, '|')
 		w.quotes(s.Queued)
+		if n := s.QueuedInternal(); n > 0 {
+			fmt.Fprintf(&w.b, "queued-internal:%d|", n)
+		}
+		if n := s.QueuedInternalUnconfirmed(); n > 0 {
+			fmt.Fprintf(&w.b, "queued-internal-unconfirmed:%d|", n)
+		}
 		if h := s.Hierarchy; h != nil && len(h.QueuedUnconfirmed) > 0 {
 			fmt.Fprintf(&w.b, "unconfirmed:%v", h.QueuedUnconfirmed)
 		}

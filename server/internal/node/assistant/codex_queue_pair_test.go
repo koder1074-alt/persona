@@ -24,7 +24,7 @@ func (w *codexWire) editPair(t *testing.T, call CodexQueueCallFunc, keep ...int)
 
 func (w *codexWire) refreshPair(t *testing.T, call CodexQueueCallFunc) {
 	t.Helper()
-	if _, _, _, err := w.recovery.snapshot(t.Context(), call, "thread"); err != nil {
+	if _, _, _, _, err := w.recovery.snapshot(t.Context(), call, "thread"); err != nil {
 		t.Fatal(err)
 	}
 }

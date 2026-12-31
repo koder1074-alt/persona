@@ -19,8 +19,21 @@ type Inventory struct {
 	probeAt time.Time
 	revs    map[string]int64
 
-	rows       atomic.Int32
-	incomplete atomic.Bool
+	rows           atomic.Int32
+	incomplete     atomic.Bool
+	queuedInternal atomic.Bool
+}
+
+// SetQueuedInternal records whether the manager understands sparse hidden queue counts.
+// It reports whether the wire representation changed and the previous send base must reset.
+func (i *Inventory) SetQueuedInternal(capable bool) bool {
+	return i.queuedInternal.Swap(capable) != capable
+}
+
+// ForManager expands hidden entries only for managers that do not understand the sparse count.
+// The authoritative inventory keeps the unexpanded rows; callers pass the returned copy to the encoder.
+func (i *Inventory) ForManager(list []proto.Session) []proto.Session {
+	return proto.LegacyQueuedRows(list, i.queuedInternal.Load())
 }
 
 // Record installs the latest visible list and returns its changed revision map and whether its semantic key changed.

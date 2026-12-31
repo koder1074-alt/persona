@@ -157,7 +157,7 @@ func A2AStopped(sess proto.Session) bool {
 
 // A2AIdle reports whether sess is live, not starting, not compacting, has no input waiting in a queue, and is idle/done.
 func A2AIdle(sess proto.Session) bool {
-	return !sess.Starting && !sess.Compaction.Running() && sess.QueuedRelayed == 0 && len(proto.WaitingQueued(sess)) == 0 &&
+	return !sess.Starting && !sess.Compaction.Running() && sess.QueuedRelayed == 0 && proto.WaitingQueuedCount(sess) == 0 &&
 		(sess.Status == proto.StatusIdle || sess.Status == proto.StatusDone)
 }
 
@@ -485,7 +485,7 @@ func A2AResumeAllowed(sess proto.Session, allowSubagent bool) bool {
 
 // A2AAssistantWakeAllowed reports whether an offline assistant conversation may be woken on send.
 func A2AAssistantWakeAllowed(sess proto.Session, sendable bool) bool {
-	return sess.Assistant && sess.Status == proto.StatusOffline && !sess.Starting && sess.QueuedRelayed == 0 && len(proto.WaitingQueued(sess)) == 0 &&
+	return sess.Assistant && sess.Status == proto.StatusOffline && !sess.Starting && sess.QueuedRelayed == 0 && proto.WaitingQueuedCount(sess) == 0 &&
 		sendable && !A2AStopped(sess)
 }
 

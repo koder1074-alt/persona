@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -325,4 +326,21 @@ func TestSupervisionQueueOmittedFromSnapshotAndDeliveredWhenIdle(t *testing.T) {
 			t.Fatalf("cancel_supervision calls = %v, want [server/side-conv]", got)
 		}
 	})
+}
+
+func TestMixedNodeInternalAndManagerRelayQueueProjection(t *testing.T) {
+	row := proto.Session{SessionID: "side-conv", Queued: []string{"user A"}}
+	row.SetQueuedInternal(1)
+	// The manager appends only visible relay labels and sets the tail count. The hidden Node count
+	// is independent of that tail and must survive decoration.
+	fleetinventory.ApplyQueuedAndUndelivered(&row, []string{"来自「Lead」：visible relay"}, nil)
+	if got := row.Queued; !slices.Equal(got, []string{"user A", "来自「Lead」：visible relay"}) {
+		t.Fatalf("queued=%q", got)
+	}
+	if row.QueuedRelayed != 1 || row.QueuedInternal() != 1 || proto.OwnQueuedLen(row) != 1 {
+		t.Fatalf("relayed=%d internal=%d own=%d", row.QueuedRelayed, row.QueuedInternal(), proto.OwnQueuedLen(row))
+	}
+	if !proto.HasQueuedInput(row) || proto.WaitingQueuedCount(row) != 2 {
+		t.Fatalf("hidden node work lost: %+v", row.Hierarchy)
+	}
 }

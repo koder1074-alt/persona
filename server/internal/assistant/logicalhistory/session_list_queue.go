@@ -150,6 +150,8 @@ func sameTurn(a, b *sessionListEvent) bool {
 			x.TurnErrorResumes != y.TurnErrorResumes || x.TurnErrorAfterWork != y.TurnErrorAfterWork ||
 			x.GoalTurn() != y.GoalTurn() || (x.Loop == nil) != (y.Loop == nil) ||
 			len(x.Queued) != len(y.Queued) || x.QueuedRelayed != y.QueuedRelayed ||
+			x.QueuedInternal() != y.QueuedInternal() ||
+			x.QueuedInternalUnconfirmed() != y.QueuedInternalUnconfirmed() ||
 			x.PendingInteractions != y.PendingInteractions || !x.StateSince.Equal(y.StateSince) ||
 			roundbind.IsStandaloneCompactionRow(x.Compaction, x.Status, x.UpdatedAt) != roundbind.IsStandaloneCompactionRow(y.Compaction, y.Status, y.UpdatedAt) ||
 			taskapp.ProvenStoppedRow(*x) != taskapp.ProvenStoppedRow(*y) {

@@ -154,6 +154,11 @@
       "out": "lib/provider.js",
       "outSha256": "8c3cfc8a64cbe146595dd432535146754853526b80925e918ba82aaecec32390"
     },
+    "src/queue-visibility.js": {
+      "srcSha256": "beac2eb7df3362c1b49dee3daec28999cca67bae62203956aa4e228b8815201e",
+      "out": "lib/queue-visibility.js",
+      "outSha256": "aa3f378ac1e588642e8e649b2265e2aaad089733ee7c17e5fdcadd138347db9a"
+    },
     "src/queued-inputs.ts": {
       "srcSha256": "b8dd185ddc671483a307dc2d60e6c190e29c1f2f99929b18bd533aa788e8f287",
       "out": "lib/queued-inputs.js",
@@ -170,9 +175,9 @@
       "outSha256": "425d579fd99f28f81fe40513d1a3ffa6302688b224ba6cf25783519a07d47717"
     },
     "src/runtime.js": {
-      "srcSha256": "baf3acfdf6e0225fdfd0aaae79d463a43e865953762b3986ac5041dd960a804b",
+      "srcSha256": "4051df57aaba7845a78b8bd977220ccbda3250283f274e041d758ec54bdb51d8",
       "out": "lib/runtime.js",
-      "outSha256": "8f5049fd4d42c8509674ac2935d9ea2ebcb953b7a1ad35980239957cc00689ff"
+      "outSha256": "abcd464b3cd4454b5d8ceb51bbd43d2a45daa5e719db671bfb38b50241d2d51e"
     },
     "src/session-state.ts": {
       "srcSha256": "53ffcfec6da210eb2450d47540fac6b049fdb825d6675c21020f27636790ba32",

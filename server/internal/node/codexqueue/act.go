@@ -80,7 +80,7 @@ func (t Thread) Snapshot(ctx context.Context) ([]string, []string, string, error
 // Revision covers the ordered persistent IDs. A hidden first item, missing
 // ID or repeated ID cannot grant a Send now target.
 func Revision(thread string, entries []Entry) string {
-	if len(entries) == 0 || !Listed(entries[0].Text()) {
+	if len(entries) == 0 {
 		return ""
 	}
 	ids := []string{thread}
@@ -185,7 +185,14 @@ func (t Thread) pick(ctx context.Context, revision string, plan func(string, []E
 	if revision == "" || revision != Revision(t.id, entries) {
 		return Entry{}, nil, refusal("send_now_unrecognized", "The displayed Codex queue changed. Refresh it and try again.")
 	}
-	entry, no := plan(entries[0].Text(), entries)
+	want := ""
+	for _, entry := range entries {
+		if !Internal(entry.Text()) {
+			want = entry.Text()
+			break
+		}
+	}
+	entry, no := plan(want, entries)
 	if no != nil {
 		return Entry{}, nil, refusal(no.Code, no.Message)
 	}
@@ -196,6 +203,8 @@ func (t Thread) pick(ctx context.Context, revision string, plan func(string, []E
 type Edit struct {
 	shown, left []string
 	target      int
+	remaining   []Entry
+	matched     bool
 }
 
 // PlanEdit reads which entry goes: keep lists the places of shown that stay, in order. An edit removes exactly one and
@@ -214,20 +223,40 @@ func PlanEdit(keep []int, shown []string) (Edit, error) {
 		}
 		e.left = append(e.left, shown[index])
 	}
+	// The omitted position is the first index not carried through unchanged.
+	e.target = len(shown) - 1
+	for i, index := range keep {
+		if index != i {
+			e.target = i
+			break
+		}
+	}
 	return e, nil
 }
 
 // Left is the texts that stay queued.
 func (e Edit) Left() []string { return e.left }
 
+// Remaining returns the verified complete queue after the selected entry is deleted.
+// Find must have succeeded first. The hidden count comes from this same snapshot.
+func (e Edit) Remaining() []Entry { return e.remaining }
+
 // Find is the entry e takes off t, while the queue still is what the client showed and the entry is plain text that no
 // other one repeats.
-func (e Edit) Find(ctx context.Context, t Thread) (Entry, error) {
-	entries, err := t.List(ctx)
+func (e *Edit) Find(ctx context.Context, t Thread) (Entry, error) {
+	all, err := t.List(ctx)
 	if err != nil {
 		return Entry{}, err
 	}
-	if len(entries) != len(e.shown) {
+	entries := make([]Entry, 0, len(all))
+	indexes := make([]int, 0, len(all))
+	for i, queued := range all {
+		if !Internal(queued.Text()) {
+			entries = append(entries, queued)
+			indexes = append(indexes, i)
+		}
+	}
+	if len(entries) != len(e.shown) || e.target < 0 || e.target >= len(entries) {
 		return Entry{}, queueChanged()
 	}
 	entry := entries[e.target]
@@ -239,6 +268,12 @@ func (e Edit) Find(ctx context.Context, t Thread) (Entry, error) {
 	if !entry.HasID() || entry.Text() == "" || !entry.TextOnly() {
 		return Entry{}, refusal("queue_edit_unsupported", "This Codex queue entry cannot be safely withdrawn as text.")
 	}
+	// Keep the complete list, including hidden entries, for the synchronous post-delete projection.
+	remove := indexes[e.target]
+	e.remaining = make([]Entry, 0, len(all)-1)
+	e.remaining = append(e.remaining, all[:remove]...)
+	e.remaining = append(e.remaining, all[remove+1:]...)
+	e.matched = true
 	return entry, nil
 }
 

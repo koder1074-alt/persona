@@ -24,7 +24,7 @@ func WorkTurn1UpstreamEligible(upstreamClass string) bool {
 // WorkTurn1HasPendingInput reports whether session c has any queued runtime input or hub-held
 // pending undelivered owner input (matching idleclose.HasPendingUndelivered / logicalrow.HasPendingInput).
 func WorkTurn1HasPendingInput(c proto.Session) bool {
-	if len(c.Queued) > 0 || c.QueuedRelayed > 0 {
+	if proto.HasQueuedInput(c) || c.QueuedRelayed > 0 {
 		return true
 	}
 	if c.Undelivered == nil {

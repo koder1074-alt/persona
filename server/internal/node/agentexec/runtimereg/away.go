@@ -29,6 +29,7 @@ type Away = awayOf
 // only read/send controls.
 func awayRow(s proto.Session) proto.Session {
 	s.Status, s.Queued, s.Background = proto.StatusOffline, nil, nil
+	s.SetQueuedInternal(0)
 	if s.Hierarchy != nil && len(s.Hierarchy.QueuedUnconfirmed) > 0 {
 		h := *s.Hierarchy
 		h.QueuedUnconfirmed = nil

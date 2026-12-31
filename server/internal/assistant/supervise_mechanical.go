@@ -278,7 +278,7 @@ func (s *Service) mechanicalPR(ctx context.Context, t Todo, agents []proto.Sessi
 	if !exists || cur.DoneAt != nil || cur.PRURL != t.PRURL || !sameAgents ||
 		cur.Supervision == nil || !cur.Supervision.UpdatedAt.Equal(t.Supervision.UpdatedAt) ||
 		!present || latest.Status != proto.StatusDone || !sameTurn(latest, c.UpdatedAt) ||
-		latest.PendingInteractions > 0 || len(latest.Queued) > 0 || latest.TurnError != "" {
+		latest.PendingInteractions > 0 || proto.HasQueuedInput(latest) || latest.TurnError != "" {
 		return false, time.Time{}
 	}
 	switch p.State {

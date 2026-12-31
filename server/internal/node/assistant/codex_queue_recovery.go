@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // QueueRecovery belongs to one live Codex connection. Refreshes can race
@@ -142,14 +143,14 @@ func (m *QueueMove) reconcile(ctx context.Context, call CodexQueueCallFunc, entr
 	return err == nil
 }
 
-func (r *QueueRecovery) snapshot(ctx context.Context, call CodexQueueCallFunc, thread string) ([]string, []string, string, error) {
+func (r *QueueRecovery) snapshot(ctx context.Context, call CodexQueueCallFunc, thread string) ([]string, []string, string, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, codexqueue.ListTimeout)
 	defer cancel()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	entries, err := ListCodexQueue(ctx, call, thread)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", 0, err
 	}
 	for i := 0; i < len(r.moves); {
 		m := r.moves[i]
@@ -165,10 +166,10 @@ func (r *QueueRecovery) snapshot(ctx context.Context, call CodexQueueCallFunc, t
 		// Even a failed write may have changed the next pair's snapshot.
 		entries, err = ListCodexQueue(ctx, call, thread)
 		if err != nil {
-			return nil, nil, "", err
+			return nil, nil, "", 0, err
 		}
 	}
-	return ListedCodexQueueTexts(entries), nil, CodexQueueRevision(thread, entries), nil
+	return ListedCodexQueueTexts(entries), nil, CodexQueueRevision(thread, entries), CodexInternalCount(entries), nil
 }
 
 // QueueCall keeps the original JSON (including attachments) intact.
@@ -187,9 +188,9 @@ func (p *Process) retireQueue() {
 }
 
 func (c *CodexConn) RememberQueue(ctx context.Context, thread string) {
-	texts, _, revision, err := c.queueRecovery.snapshot(ctx, QueueCall(c.Call), thread)
+	texts, _, revision, internal, err := c.queueRecovery.snapshot(ctx, QueueCall(c.Call), thread)
 	if err == nil {
-		c.RememberQueueSnapshot(texts, revision, time.Now())
+		c.RememberQueueSnapshot(texts, revision, time.Now(), internal)
 	}
 }
 
@@ -198,10 +199,10 @@ func (c *CodexConn) RefreshQueue(thread string, notify func()) {
 	if c == nil || thread == "" {
 		return
 	}
-	c.queueCache.RefreshRevision(string(c.p.Identity().ID), c, func(c *CodexConn, _ string) ([]string, []string, string, error) {
+	c.queueCache.RefreshRevisionInternal(string(c.p.Identity().ID), c, func(c *CodexConn, _ string) ([]string, []string, string, int, error) {
 		defer c.queueRecovery.Begin()()
 		if current, _, open := c.Usable(); !open || current != thread || !c.p.Attributable() || c.p.Stopped() {
-			return nil, nil, "", context.Canceled
+			return nil, nil, "", 0, context.Canceled
 		}
 		return c.queueRecovery.snapshot(context.Background(), QueueCall(c.Call), thread)
 	}, func(*CodexConn, []string, bool) { notify() })
@@ -209,38 +210,46 @@ func (c *CodexConn) RefreshQueue(thread string, notify func()) {
 
 // ProjectCodexQueue keeps the full text and submission revision together until
 // display. A list pass can verify a quiet queue, but must never repair an edit.
-func (c *CodexConn) ProjectCodexQueue(session, thread string, ttl time.Duration, notify func()) ([]string, string, bool) {
+func (c *CodexConn) ProjectCodexQueue(session, thread string, ttl time.Duration, notify func()) ([]string, string, int, bool) {
 	p := c.Process()
 	live := func() bool {
 		current, _, open := c.Usable()
 		return open && current == thread && p.Attributable() && !p.Stopped() && string(p.Identity().ID) == session
 	}
 	if !live() {
-		return nil, "", false
+		return nil, "", 0, false
 	}
-	texts, revision, unknown := c.queueCache.Project(session, ttl, false, func() ([]string, []string, string, error) {
+	texts, revision, internal, unknown := c.queueCache.ProjectInternal(session, ttl, false, func() ([]string, []string, string, int, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), codexqueue.ListTimeout)
 		defer cancel()
 		defer c.queueRecovery.Begin()()
 		if ctx.Err() != nil || !live() {
-			return nil, nil, "", context.Canceled
+			return nil, nil, "", 0, context.Canceled
 		}
 		entries, err := ListCodexQueue(ctx, QueueCall(c.Call), thread)
 		if err != nil {
-			return nil, nil, "", err
+			return nil, nil, "", 0, err
 		}
 		if ctx.Err() != nil || !live() {
-			return nil, nil, "", context.Canceled
+			return nil, nil, "", 0, context.Canceled
 		}
-		return ListedCodexQueueTexts(entries), nil, CodexQueueRevision(thread, entries), nil
+		return ListedCodexQueueTexts(entries), nil, CodexQueueRevision(thread, entries), CodexInternalCount(entries), nil
 	}, func([]string, bool) { notify() })
-	return codexqueue.DisplayTexts(texts), revision, unknown
+	return codexqueue.DisplayTexts(texts), revision, internal, unknown
+}
+
+// ProjectCodexQueueInto applies the queue projection and its revision directly to a session row.
+func (c *CodexConn) ProjectCodexQueueInto(s *proto.Session, thread string, ttl time.Duration, notify func()) {
+	texts, revision, internal, unknown := c.ProjectCodexQueue(s.SessionID, thread, ttl, notify)
+	s.SetQueue(texts, internal)
+	if s.Capabilities != nil {
+		s.Capabilities.QueueRevision, s.Capabilities.QueueUnverified = revision, unknown
+	}
 }
 
 // prepareSend runs under Begin. A pending delete can still land after
 // steering, so never steer one row and leave its peer for normal drain.
-func (r *QueueRecovery) prepareSend(ctx context.Context, call CodexQueueCallFunc, d CodexSendNowDeps, thread string, entries []CodexQueueEntry) (CodexQueueEntry, error) {
-	head := entries[0]
+func (r *QueueRecovery) prepareSend(ctx context.Context, call CodexQueueCallFunc, d CodexSendNowDeps, thread string, entries []CodexQueueEntry, head CodexQueueEntry) (CodexQueueEntry, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for i, m := range r.moves {

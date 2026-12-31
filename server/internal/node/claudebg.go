@@ -126,7 +126,8 @@ func (n *Node) recoverPaneActivity(rows []proto.Session, procs []claudeProc, pas
 		if s.Rev > 0 {
 			path := n.transcriptPathIn(s.SessionID, pass)
 			if st, err := pass.files().stat(path); err == nil && st.Size() == s.Rev {
-				s.Queued = n.meta(path, st).queue
+				m := n.meta(path, st)
+				s.SetQueue(m.queue, m.queueInternal)
 			}
 		}
 		delete(pending, c.SessionID)
@@ -290,7 +291,7 @@ func (n *Node) claudeSessions(procs []claudeProc, rows []proto.Session, seen, li
 			m.putActivity(&s)
 			m.turnErr.set(&s)
 			if status == proto.StatusWorking || status == proto.StatusBlocked {
-				s.Queued = m.queue
+				s.SetQueue(m.queue, m.queueInternal)
 			}
 			s.WokeByTask = m.wake
 			s.Loop, s.Goal, s.Plan = m.loop, m.goal, m.plan

@@ -27,6 +27,7 @@ type quickMeta struct {
 	promptTitleSet bool
 	activity       time.Time // last real exchange, the tail's or the last before it; zero when unknown, never the first prompt's (#5896)
 	queue          []string
+	queueInternal  int
 	loop           *proto.LoopInfo
 	goalTurn       bool // latest Codex turn was a goal continuation (transcript.Meta.GoalTurn)
 	toolLoop       toolLoopScan
@@ -298,6 +299,7 @@ func (m quickMeta) toTail() transcripttail.QuickMeta {
 		PromptTitleSet:    m.promptTitleSet,
 		Activity:          m.activity,
 		Queue:             m.queue,
+		QueuedInternal:    m.queueInternal,
 		GoalTurn:          m.goalTurn,
 		AgentIntroduced:   m.agentIntroduced,
 		Cwd:               m.cwd,
@@ -372,6 +374,7 @@ func quickMetaFromTail(t transcripttail.QuickMeta) quickMeta {
 		promptTitleSet:    t.PromptTitleSet,
 		activity:          t.Activity,
 		queue:             t.Queue,
+		queueInternal:     t.QueuedInternal,
 		goalTurn:          t.GoalTurn,
 		agentIntroduced:   t.AgentIntroduced,
 		cwd:               t.Cwd,

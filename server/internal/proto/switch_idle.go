@@ -57,7 +57,7 @@ func BlocksPlannedSwitch(s Session) bool {
 		return true
 	}
 	return s.SessionID == "" || s.Starting || s.BlocksSteer() || s.BackgroundWorking || s.BackgroundWaiting ||
-		len(s.Background) != 0 || len(s.Queued) != 0 || slices.ContainsFunc(s.Workflows, workflowBlocksSwitch) ||
+		len(s.Background) != 0 || HasQueuedInput(s) || slices.ContainsFunc(s.Workflows, workflowBlocksSwitch) ||
 		slices.ContainsFunc(s.Subagents, func(a Subagent) bool { return a.Running })
 }
 

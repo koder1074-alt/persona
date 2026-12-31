@@ -15,11 +15,22 @@ func ListedCodexQueueTexts(entries []CodexQueueEntry) []string {
 	display := queueDisplay(entries)
 	texts := make([]string, 0, len(entries))
 	for i := range entries {
-		if text := display[i]; codexqueue.Listed(text) {
+		if text := display[i]; codexqueue.Listed(text) && !InternalQueueInput(entries[i].Text(), false) {
 			texts = append(texts, text)
 		}
 	}
 	return texts
+}
+
+// CodexInternalCount counts real submissions hidden from composer indexes.
+func CodexInternalCount(entries []CodexQueueEntry) int {
+	count := 0
+	for _, entry := range entries {
+		if InternalQueueInput(entry.Text(), false) {
+			count++
+		}
+	}
+	return count
 }
 
 // CodexQueueRevision binds the displayed positions to the persistent submissions.
@@ -29,11 +40,12 @@ func CodexQueueRevision(thread string, entries []CodexQueueEntry) string {
 	ids := []string{thread}
 	seen := make(map[string]bool)
 	for i, e := range entries {
-		if e.ID() == "" || seen[e.ID()] {
+		internal := InternalQueueInput(e.Text(), false)
+		if (codexqueue.Listed(display[i]) || internal) && (e.ID() == "" || seen[e.ID()]) {
 			return ""
 		}
 		seen[e.ID()] = true
-		if codexqueue.Listed(display[i]) {
+		if codexqueue.Listed(display[i]) || internal {
 			ids = append(ids, e.ID())
 		}
 	}
@@ -56,7 +68,7 @@ func PlanCodexQueueEdit(entries []CodexQueueEntry, keep []int) (queue []string, 
 	var listed []int // the entry at each listed position
 	var shown []CodexQueueEntry
 	for i, e := range entries {
-		if text := display[i]; codexqueue.Listed(text) {
+		if text := display[i]; codexqueue.Listed(text) && !InternalQueueInput(e.Text(), false) {
 			listed, shown = append(listed, i), append(shown, e)
 			queue = append(queue, codexqueue.DisplayText(text))
 		}
@@ -74,7 +86,7 @@ func PlanCodexQueueEdit(entries []CodexQueueEntry, keep []int) (queue []string, 
 	next := 0
 	for i := range entries {
 		switch {
-		case !codexqueue.Listed(display[i]):
+		case !codexqueue.Listed(display[i]) || InternalQueueInput(entries[i].Text(), false):
 			final = append(final, i)
 		case kept[i]:
 			final = append(final, listed[keep[next]])
@@ -85,7 +97,17 @@ func PlanCodexQueueEdit(entries []CodexQueueEntry, keep []int) (queue []string, 
 	for same < len(final) && final[same] == same {
 		same++
 	}
-	if !slices.IsSorted(final[same:]) {
+	moved := !slices.IsSorted(final[same:])
+	if moved {
+		for _, i := range final[same:] {
+			if InternalQueueInput(entries[i].Text(), false) {
+				// Codex has no atomic reorder. Moving this suffix would delete and recreate an
+				// internal submission, changing its identity and FIFO position. Fail before writes.
+				return queue, images, nil, nil, false
+			}
+		}
+	}
+	if moved {
 		again = final[same:]
 	}
 	for i := same; i < len(entries); i++ {

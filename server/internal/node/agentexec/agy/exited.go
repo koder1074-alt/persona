@@ -211,7 +211,7 @@ func ProjectExits(
 		}
 		if !inRoot[k] || !source.native || s.StartedByPersona || source.acpActive ||
 			(s.Status != proto.StatusWorking && !AtRest(s.Status)) ||
-			len(s.Queued) > 0 || s.PendingInteractions > 0 {
+			proto.HasQueuedInput(s) || s.PendingInteractions > 0 {
 			continue
 		}
 		if state != panebind.LockFree && state != panebind.LockMissing && state != panebind.LockUnprobed {

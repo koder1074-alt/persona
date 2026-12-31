@@ -174,14 +174,14 @@ func (w *Withdrawals) Delivered(sessionID string, entry Entry) bool {
 
 // Snapshot is t's queue as Thread.Snapshot reads it, for the session it belongs to. The delivered entries it no longer
 // has are forgotten, but not one delivered while it was read: the list may be older.
-func (w *Withdrawals) Snapshot(ctx context.Context, sessionID string, t Thread) (texts, clientIDs []string, revision string, err error) {
+func (w *Withdrawals) Snapshot(ctx context.Context, sessionID string, t Thread) (texts, clientIDs []string, revision string, internal int, err error) {
 	w.init()
 	w.mu.Lock()
 	before := w.seq
 	w.mu.Unlock()
 	entries, err := t.read(ctx)
 	if err != nil {
-		return nil, nil, "", err
+		return nil, nil, "", 0, err
 	}
 	w.mu.Lock()
 	maps.DeleteFunc(w.delivered[sessionID], func(id string, at uint64) bool {
@@ -191,8 +191,8 @@ func (w *Withdrawals) Snapshot(ctx context.Context, sessionID string, t Thread) 
 		delete(w.delivered, sessionID)
 	}
 	w.mu.Unlock()
-	texts, clientIDs = ExtractSnapshot(entries)
-	return texts, clientIDs, Revision(t.id, entries), nil
+	texts, clientIDs, internal = ProjectSnapshot(entries)
+	return texts, clientIDs, Revision(t.id, entries), internal, nil
 }
 
 // forgetConsumedLocked ends the marks older than consumedKeep. A mark newer than now stays: now is a caller's, and

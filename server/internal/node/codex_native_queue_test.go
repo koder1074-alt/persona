@@ -59,7 +59,7 @@ func TestCodexNativeQueueProjection(t *testing.T) {
 	sql("ALTER TABLE queued_items RENAME TO unavailable_items")
 	check([]string{"same follow-up"}) // Failed inventory must preserve the last confirmed queue.
 	sql("ALTER TABLE unavailable_items RENAME TO queued_items")
-	queued, _, _, err := codexNativeQueueItemsIn(home, nil)
+	queued, _, _, _, err := codexNativeQueueItemsIn(home, nil)
 	if err != nil || !reflect.DeepEqual(queued[remoteRaw], []string{"same follow-up"}) {
 		t.Fatalf("reload = %v, %v", queued, err)
 	}

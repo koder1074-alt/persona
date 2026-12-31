@@ -44,7 +44,7 @@ func RecoverableStopCause(cause proto.StopCause) bool {
 
 // SessionPendingWorkVeto reports whether c is starting or has queued input waiting to run.
 func SessionPendingWorkVeto(c proto.Session) bool {
-	return c.Starting || len(c.Queued) > 0 || c.QueuedRelayed > 0
+	return c.Starting || proto.HasQueuedInput(c) || c.QueuedRelayed > 0
 }
 
 // SessionSettleVeto reports whether c has an active compaction, pending interaction, future
@@ -577,7 +577,7 @@ func AllStoppedSinceProven(c proto.Session, now time.Time, provenClosed bool) (t
 	provenStopped := provenClosed && ProvenStoppedRow(c)
 	if !provenStopped && (c.State != proto.StateIdle && c.State != proto.StateUnread && !(c.State == proto.StateWorking && background) ||
 		c.Status != proto.StatusIdle && c.Status != proto.StatusDone) || c.Starting ||
-		c.PendingInteractions > 0 || c.AwaitsReply || len(c.Queued) > 0 || c.Loop != nil ||
+		c.PendingInteractions > 0 || c.AwaitsReply || proto.HasQueuedInput(c) || c.Loop != nil ||
 		c.TurnErrorResumes {
 		return time.Time{}, false
 	}
@@ -950,7 +950,7 @@ func DistinctSessionCount(sessions []proto.Session) int {
 // pending interaction, rate-limit/usage-limit continuation, or a transient wake that must keep
 // recovery from judging its round.
 func SessionBlocksResumedRecovery(c proto.Session, pendingInput, limitWaiting, rateLimited, endHeld bool) bool {
-	return c.Starting || len(c.Queued) > 0 || c.QueuedRelayed > 0 || pendingInput ||
+	return c.Starting || proto.HasQueuedInput(c) || c.QueuedRelayed > 0 || pendingInput ||
 		limitWaiting || rateLimited || endHeld ||
 		c.Work != nil && c.Work.Phase == proto.WorkBlocked && (c.Work.InteractionID != "" || c.Work.On == proto.WaitTransient && !c.Work.WakeAt.IsZero())
 }
@@ -1180,7 +1180,7 @@ func AllStoppedSummary(
 			}
 			w := child.Work
 			hasWake := w != nil && !w.WakeAt.IsZero()
-			if child.Starting || len(child.Queued) > 0 ||
+			if child.Starting || proto.HasQueuedInput(child) ||
 				child.PendingInteractions > 0 || child.State == proto.StateNeedsYou || child.AwaitsReply ||
 				child.Loop != nil || child.TurnErrorResumes ||
 				w != nil && w.InteractionID != "" || hasWake && w.WakeAt.After(now) {

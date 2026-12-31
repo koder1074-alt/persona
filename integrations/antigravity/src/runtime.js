@@ -4,6 +4,7 @@ import { AGY_RULE_MAX_BYTES } from "./policy.js";
 import { execFile } from "node:child_process";
 import { createQueuedInputs, queueNotice } from "./queued-inputs.js";
 import { CLI_WRITE_MS, cliPresence, createPresenceProbe } from "./cli-presence.js";
+import { internalQueueText, internalUnconfirmedCount, reorderVisibleQueue, visibleQueue, visibleUnconfirmed, visibleQueueIndexes } from "./queue-visibility.js";
 import { agyProcesses, askSparingly, bootedAt, createDeadConversations, cutCommandText, cutTurnLeft, onOwnDisk } from "./dead-conversations.js";
 import { CONVERSATION_ID, createWorkProgress, CUT_TURN, exportProgress, FOREGROUND_LIMIT_MS, ownedTasks, parseStaleWorking, promptProbeMs, STALE_WORKING, unknownOutcomeText } from "./work-progress.js";
 import { atOrAfter, buildPromptBlocks, capturePendingInput, comparableInput, createPromptRetries, EMPTY_RESPONSE, exportedWork, observePromptTool, promptWork, PromptSession, silentMeetingUpdate } from "./prompt-session.js";
@@ -1970,7 +1971,7 @@ function backgroundTasks(rawId,steps,now=Date.now()){let tasks=backgroundCache.g
     const pid = toPersonaId(rawId);
     queuedTurns.set(pid, inputs.map(input => ({
       input, recovered: true, queueText: input.text, images: input.images,
-      params: { session_id: pid, text: input.text, images: input.images, client_msg_id: input.clientMsgId, ...(input.onceId ? { once_id: input.onceId } : {}) },
+      params: { session_id: pid, text: input.text, images: input.images, client_msg_id: input.clientMsgId, ...(input.onceId ? { once_id: input.onceId } : {}), ...(input.internal ? { message_source: { kind: "supervision" } } : {}) },
     })));
   }
 
@@ -1996,7 +1997,7 @@ function backgroundTasks(rawId,steps,now=Date.now()){let tasks=backgroundCache.g
   // dispatch time or re-derived from persistent state. They never carry message content and must
   // not make an ordinary Assistant/direction queue unrecoverable after a restart.
   const RESUME_RESTORABLE_PARAM_KEYS = new Set(["session_id", "text", "images", "client_msg_id", "once_id", "assistant",
-    "steer", "supervision_instructions", "mode", "model", "effort", "env", "channel", "native_channel",
+    "steer", "message_source", "supervision_instructions", "mode", "model", "effort", "env", "channel", "native_channel",
     "permission_mode", "memory_dir", "memory_instructions", "restart_worker", "assistant_write_boundary"]);
   // Derived / per-send values the journal does not keep and recovery must not replay. They are
   // known Node-injected keys, so their absence after restore is correct rather than a veto.
@@ -2069,6 +2070,7 @@ function backgroundTasks(rawId,steps,now=Date.now()){let tasks=backgroundCache.g
   function acceptedInput(rawId, entry) {
     return {
       text: entry.queueText, images: entry.images, clientMsgId: entry.params.client_msg_id,
+      ...(internalQueueText(entry.queueText, entry.params.message_source) ? { internal: true } : {}),
       ...(entry.params.once_id ? { onceId: entry.params.once_id } : {}),
       resumeKey: resumeKey(rawId, entry),
     };
@@ -2132,7 +2134,9 @@ function backgroundTasks(rawId,steps,now=Date.now()){let tasks=backgroundCache.g
   // An attempt with an unknown outcome remains editable but can never be dispatched again.
   const sendable = entry => !entry.input?.dispatch;
   const reviewIndexes = queue => queue.flatMap((entry, i) => sendable(entry) ? [] : [i]);
+  const internalQueueEntry = entry => internalQueueText(entry?.queueText, entry?.params?.message_source);
   const queueHead = pid => queuedTurns.get(pid)?.find(sendable);
+  const visibleQueueHead = pid => queuedTurns.get(pid)?.find(entry => sendable(entry) && !internalQueueEntry(entry));
   function shiftQueue(pid, entry) {
     const queue = queuedTurns.get(pid);
     const index = queue?.indexOf(entry) ?? -1;
@@ -4347,9 +4351,13 @@ const appendPollStamps=new Map,appendPollStats={checks:0,skips:0};function appen
     if (queueChecks.has(rawId)) await queueChecks.get(rawId);
     const queued = queuedTurns.get(pid);
     if (queued?.length) {
-      row.queued = queued.map(entry => entry.queueText);
-      const review = reviewIndexes(queued);
+      row.queued = visibleQueue(queued);
+      const review = visibleUnconfirmed(queued, reviewIndexes(queued));
       if (review.length) row.queued_unconfirmed = review;
+      const internal = visibleQueueIndexes(queued).internal.length;
+      if (internal) row.queued_internal = internal;
+      const internalUnconfirmed = internalUnconfirmedCount(queued);
+      if (internalUnconfirmed) row.queued_internal_unconfirmed = internalUnconfirmed;
     }
     if (queuedInputs.unavailable(rawId)) {
       row.turn_error = queueNotice("unavailable");
@@ -6067,20 +6075,23 @@ function getQueue(pid) {
 function editQueue({ session_id, keep, expected_queue, expected_unconfirmed }) {
   const pid = toPersonaId(ownedId(session_id));
   const queued = getQueue(pid), indexes = keep ?? [];
-  const kept = Array.isArray(indexes) ? new Set(indexes) : null;
-  const queue = queued.map(entry => entry.queueText);
+  const { visible } = visibleQueueIndexes(queued);
+  const kept = Array.isArray(indexes) ? new Set(indexes.map(index => visible[index])) : null;
+  const queue = visibleQueue(queued);
   // A late receipt can move a different photo into the position under review.
   const stale = expected_unconfirmed && (JSON.stringify(expected_queue) !== JSON.stringify(queue) ||
-      JSON.stringify(expected_unconfirmed) !== JSON.stringify(reviewIndexes(queued)));
+      JSON.stringify(expected_unconfirmed) !== JSON.stringify(visibleUnconfirmed(queued, reviewIndexes(queued))));
   if (stale || !kept || kept.size !== indexes.length ||
-      indexes.some(index => !Number.isInteger(index) || index < 0 || index >= queued.length)) {
+      indexes.some(index => !Number.isInteger(index) || index < 0 || index >= visible.length)) {
     throw queueRejected(pid, "edit_queue", stale ? "stale_snapshot" : "invalid_indexes",
       new RpcError("The queue changed meanwhile: look again", "queue_changed"));
   }
-  const images = queued.map(entry => entry.images.length ? entry.images : null);
-  replaceQueue(pid, indexes.map(index => queued[index]), "edit_queue");
+  const shown = visible.map(index => queued[index]);
+  const images = shown.map(entry => entry.images.length ? entry.images : null);
+  const finalQueue = reorderVisibleQueue(queued, indexes);
+  replaceQueue(pid, finalQueue, "edit_queue");
   for (const [index, entry] of queued.entries()) {
-    if (!kept.has(index)) entry.reject?.(new RpcError("request cancelled", "cancelled", { delivered: "none" }));
+    if (!internalQueueEntry(entry) && !kept.has(index)) entry.reject?.(new RpcError("request cancelled", "cancelled", { delivered: "none" }));
   }
   activeTurns.get(pid)?.nativePrompt?.wake();
   rt.sessionsChanged(0);
@@ -6093,10 +6104,13 @@ async function sendNow(params) {
   // Send Now can precede the session list. Restore identity and cwd before
   // checking the saved queue, but never overwrite a live worker's queue.
   if (!runner) restorePersonaSession(rawId);
-  const cliCheck = refuseCliOpen(rawId);
-  if (cliCheck) await cliCheck;
-  const queue = getQueue(pid), head = queue.find(sendable);
+  await refuseCliOpen(rawId);
+  const queue = getQueue(pid), head = visibleQueueHead(pid);
   if (!head) throw queueRejected(pid, "send_now", "no_sendable_head", unconfirmedQueue());
+  if ((queuedTurns.get(pid) ?? []).find(entry => sendable(entry) || internalQueueEntry(entry)) !== head) {
+    throw queueRejected(pid, "send_now", "internal_head",
+      new RpcError("Persona supervision is ahead of this queue; wait for delivery or cancel it before sending a later owner entry.", "send_now_unsupported", { delivered: "none" }));
+  }
   if (!runner) {
     if (detectStuckIdleSession(rawId)) await recoverStuckIdleSession(rawId, "send_now");
     if (hasLiveWork(pid) || isNativeBusy(rawId)) {
@@ -6143,7 +6157,9 @@ async function sendNow(params) {
       return { ...plan.next, input: plan.entry.input };
     });
     queuedTurns.set(pid, resumed);
-    const first = shiftQueue(pid, resumed.find(sendable));
+    // Keep the exact entry selected before resume validation. Re-selecting with find(sendable) could choose a
+    // different internal submission when supervision is interleaved behind the owner head.
+    const first = shiftQueue(pid, resumed[queue.indexOf(head)]);
     first.fromQueue = true;
     log(JSON.stringify({
       event: "agy_queue_resumed",

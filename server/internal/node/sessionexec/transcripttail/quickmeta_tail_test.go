@@ -2,13 +2,35 @@ package transcripttail
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestQuickMetaPreservesHiddenQueueCount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "queue.jsonl")
+	supervision := prompts.RelayMessageText("internal", &proto.MessageSource{Kind: proto.SourceSupervision}, "relay-tail")
+	lines := []string{supervision, "user A", "user B"}
+	for i, content := range lines {
+		raw, _ := json.Marshal(map[string]any{"type": "queue-operation", "operation": "enqueue", "content": content})
+		lines[i] = string(raw)
+	}
+	st := writeTailLines(t, path, lines)
+	m := ReadQuickMeta(path, st)
+	if len(m.Queue) != 2 || m.QueuedInternal != 1 {
+		t.Fatalf("cold tail queue=%q internal=%d", m.Queue, m.QueuedInternal)
+	}
+	if got := ReadQuickMetaSince(path, st, m, ReadHooks{}); len(got.Queue) != 2 || got.QueuedInternal != 1 {
+		t.Fatalf("incremental tail queue=%q internal=%d", got.Queue, got.QueuedInternal)
+	}
+}
 
 const testCodexThread = "01a19300-7e92-7073-9bb8-d2ad3126f328"
 

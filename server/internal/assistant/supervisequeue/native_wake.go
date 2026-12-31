@@ -15,7 +15,7 @@ func FutureNativeWake(agents []proto.Session, now time.Time) (time.Time, string,
 	suppress := false
 	for _, c := range agents {
 		if c.Status != proto.StatusDone || c.State == proto.StateOffline || c.State == proto.StateWorking ||
-			c.Starting || c.Archived || c.ReadOnlyReason != "" || len(c.Queued) > 0 ||
+			c.Starting || c.Archived || c.ReadOnlyReason != "" || proto.HasQueuedInput(c) ||
 			c.Loop == nil || c.Loop.Kind != "wakeup" || !c.Loop.NextAt.After(now) {
 			return time.Time{}, "none", false
 		}
@@ -39,7 +39,7 @@ func NativeWakeConflict(c proto.Session) string {
 		return "needs_you"
 	case c.TurnError != "":
 		return "turn_error"
-	case len(c.Queued) > 0:
+	case proto.HasQueuedInput(c):
 		return "queued"
 	default:
 		return "none"
@@ -62,7 +62,7 @@ func RunningWakeup(agents []proto.Session) (proto.Session, bool) {
 func SafelyStopped(agents []proto.Session) bool {
 	for _, c := range agents {
 		if c.Status != proto.StatusDone || c.State == proto.StateOffline || c.State == proto.StateWorking || c.State == proto.StateNeedsYou ||
-			c.Starting || c.Archived || c.PendingInteractions > 0 || len(c.Queued) > 0 || c.TurnError != "" || c.ReadOnlyReason != "" {
+			c.Starting || c.Archived || c.PendingInteractions > 0 || proto.HasQueuedInput(c) || c.TurnError != "" || c.ReadOnlyReason != "" {
 			return false
 		}
 	}

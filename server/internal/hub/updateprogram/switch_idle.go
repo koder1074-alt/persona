@@ -241,6 +241,7 @@ func plannedSwitchBlocks(s *proto.Session, cards [2]int) bool {
 		s.State, s.PendingInteractions = "", 0
 	}
 	s.Queued = s.Queued[:max(0, len(s.Queued)-int(s.QueuedRelayed))]
+	s.QueuedRelayed = 0
 	return proto.BlocksPlannedSwitch(*s)
 }
 

@@ -90,7 +90,7 @@ func Executing(s proto.Session) bool {
 }
 
 func otherWork(s proto.Session) bool {
-	if s.Starting || s.Status == proto.StatusWorking || s.State == proto.StateWorking && !s.BackgroundWorking || len(s.Queued) > 0 {
+	if s.Starting || s.Status == proto.StatusWorking || s.State == proto.StateWorking && !s.BackgroundWorking || proto.HasQueuedInput(s) {
 		return true
 	}
 	for _, a := range s.Subagents {

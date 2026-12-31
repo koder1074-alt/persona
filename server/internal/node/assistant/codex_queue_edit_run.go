@@ -28,6 +28,13 @@ func CodexEditQueue(ctx context.Context, call CodexQueueCallFunc, d CodexEditQue
 	if err != nil {
 		return proto.QueueEdit{}, queueRefusal("codex_read_only", "Persona could not read Codex's queue: "+err.Error(), nil)
 	}
+	if legacy, ok := d.(interface{ LegacyQueueProjection() bool }); ok && legacy.LegacyQueueProjection() {
+		for _, entry := range entries {
+			if InternalQueueInput(entry.Text(), false) {
+				return proto.QueueEdit{}, QueueChangedRefusal()
+			}
+		}
+	}
 	texts, images, drop, again, planOK := PlanCodexQueueEdit(entries, keep)
 	if len(texts) == 0 {
 		return proto.QueueEdit{}, queueRefusal("nothing_queued", "nothing is queued for the conversation any more", nil)

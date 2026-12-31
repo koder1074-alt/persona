@@ -29,7 +29,7 @@ func TestNodeAssistantWriteUrgentInputJumpsQueueWithoutLoss(t *testing.T) {
 	if err := tellClaude(p, urgentContent("urgent-1"), true); err != nil {
 		t.Fatalf("writeUrgent(urgent-1): %v", err)
 	}
-	got := nodeassistant.QueueTexts(p.Queued())
+	got := nodeassistant.AllQueueTexts(p.Queued())
 	if !slices.Equal(got, []string{"urgent-1", "normal-1", "normal-2"}) {
 		t.Fatalf("queue after urgent-1 = %v, want [urgent-1 normal-1 normal-2]", got)
 	}

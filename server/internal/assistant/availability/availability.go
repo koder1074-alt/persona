@@ -448,7 +448,7 @@ func (c *Component) AvailSeen(machine string, sess *proto.Session, wasStatus, wa
 	// have been resumed from offline).
 	began := sess.Status == proto.StatusWorking && wasStatus != proto.StatusWorking &&
 		(wait.state == WaitIdle || wasStatus == proto.StatusDone || wasStatus == proto.StatusIdle || wasStatus == proto.StatusInterrupted)
-	what := wait.look(sess.Status, began, sess.LastText != "" && sess.LastText != wasText, len(sess.Queued), now)
+	what := wait.look(sess.Status, began, sess.LastText != "" && sess.LastText != wasText, len(sess.Queued)+sess.QueuedInternal(), now)
 	if what == waitOn {
 		b.waits[k] = wait
 	} else {

@@ -662,7 +662,10 @@ func (p *Process) Row(recovering bool, settle time.Duration) agentexec.ProcessRo
 		Withdrawable: tuisubmit.Withdrawable(p.ownerInputsLocked(), p.waiting), Tasks: p.backgroundTaskDetailsLocked(), Model: p.model.Model}
 	r.ChecksQueue = p.start.Agent == "claude" && !r.Interactive
 	if r.Busy {
-		r.Queued = QueueTexts(p.queuedLocked())
+		queued := p.queuedLocked()
+		_, internalAt := VisibleQueueIndexes(queued)
+		r.Queued = VisibleQueueTexts(queued)
+		r.QueuedInternal = len(internalAt)
 	}
 	return r
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -19,7 +20,7 @@ type CodexSendNowDeps interface {
 	// TurnStarted records the turn Codex started and marks the conversation busy.
 	TurnStarted(id string)
 	DisplayedQueue() (string, *QueueRecovery)
-	RememberTexts(thread string, texts []string, revision string)
+	RememberTexts(thread string, texts []string, revision string, internal int)
 	RememberQueue(ctx context.Context, thread string)
 	// A missing steer receipt never authorizes deleting the queued input.
 	SendNowDoubt(thread string) (submissionID, clientMsgID string, steerUnknown bool)
@@ -60,9 +61,17 @@ func CodexSendNow(ctx context.Context, call CodexQueueCallFunc, d CodexSendNowDe
 		rememberCodexQueueTexts(d, thread, entries)
 		return queueRefusal("nothing_queued", "nothing is queued for the conversation any more", nil)
 	}
+	// Internal submissions have no composer index and are never selected by Send now.
+	entryAt := slices.IndexFunc(entries, func(entry CodexQueueEntry) bool {
+		return !InternalQueueInput(entry.Text(), false)
+	})
+	if entryAt < 0 {
+		rememberCodexQueueTexts(d, thread, entries)
+		return queueRefusal("send_now_unrecognized", "No owner-visible message is queued.", map[string]any{"reason": "codex_head_changed"})
+	}
 	// Compare the immutable click, never a newer projection. A retry may
 	// finish deleting only its already acknowledged ID, even after a move.
-	entry := entries[0]
+	entry := entries[entryAt]
 	if revision == "" || revision != CodexQueueRevision(thread, entries) || entry.Text() == "" {
 		rememberCodexQueueTexts(d, thread, entries)
 		if doubtID != "" {
@@ -94,7 +103,7 @@ func CodexSendNow(ctx context.Context, call CodexQueueCallFunc, d CodexSendNowDe
 	}
 	// Finish only the selected input's move before committing to a steer or
 	// start. Its surviving ID also owns any subsequent delivery doubt.
-	entry, err = recovery.prepareSend(ctx, call, d, thread, entries)
+	entry, err = recovery.prepareSend(ctx, call, d, thread, entries, entry)
 	if err != nil {
 		return err
 	}
@@ -228,7 +237,7 @@ func codexQueueHasID(entries []CodexQueueEntry, id string) bool {
 }
 
 func rememberCodexQueueTexts(d CodexSendNowDeps, thread string, entries []CodexQueueEntry) {
-	d.RememberTexts(thread, ListedCodexQueueTexts(entries), CodexQueueRevision(thread, entries))
+	d.RememberTexts(thread, ListedCodexQueueTexts(entries), CodexQueueRevision(thread, entries), CodexInternalCount(entries))
 }
 
 // inDoubtRefusal keeps delivered="unknown": the steer may have arrived.

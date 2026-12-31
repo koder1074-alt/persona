@@ -20,6 +20,8 @@ type pendingQueue struct {
 	lost, pending, client string
 	unknown               bool
 	steers                []string
+	rememberedInternal    int
+	rememberedTexts       []string
 }
 
 func (w *pendingQueue) ThreadSnapshot() (string, string, string) { return "thread", "turn", "" }
@@ -27,7 +29,9 @@ func (w *pendingQueue) TurnStarted(string)                       { panic("unexpe
 func (w *pendingQueue) DisplayedQueue() (string, *QueueRecovery) {
 	return CodexQueueRevision("thread", w.entries), &w.recovery
 }
-func (w *pendingQueue) RememberTexts(string, []string, string)    {}
+func (w *pendingQueue) RememberTexts(_ string, texts []string, _ string, internal int) {
+	w.rememberedTexts, w.rememberedInternal = slices.Clone(texts), internal
+}
 func (w *pendingQueue) EditState(string) (string, *QueueRecovery) { return w.pending, &w.recovery }
 func (w *pendingQueue) SendNowDoubt(string) (string, string, bool) {
 	return w.pending, w.client, w.unknown
@@ -415,7 +419,7 @@ func TestCodexQueueMoveRecoveryOnRefresh(t *testing.T) {
 				t.Fatal(w.entries)
 			}
 			if delayed != nil {
-				if _, _, _, err := w.recovery.snapshot(t.Context(), w.call, "thread"); err != nil {
+				if _, _, _, _, err := w.recovery.snapshot(t.Context(), w.call, "thread"); err != nil {
 					t.Fatal(err)
 				}
 				if mode == "late after consumption" {
@@ -425,7 +429,7 @@ func TestCodexQueueMoveRecoveryOnRefresh(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			shown, _, _, err := w.recovery.snapshot(t.Context(), w.call, "thread")
+			shown, _, _, _, err := w.recovery.snapshot(t.Context(), w.call, "thread")
 			want := []string{"A", "B"}
 			if mode == "late after consumption" {
 				want = want[:1]

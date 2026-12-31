@@ -15,7 +15,7 @@ import (
 func IdleShell(c proto.Session, raised time.Time) (stalled string, live bool) {
 	if c.MachineID == "" || c.SessionID == "" || c.Archived || c.ReadOnlyReason != "" || c.Starting || c.Compaction.Running() ||
 		c.Status != proto.StatusDone && c.Status != proto.StatusIdle || c.State == proto.StateOffline || c.State == proto.StateNeedsYou ||
-		c.State == proto.StateWorking && !c.BackgroundWorking || c.TurnError != "" || c.PendingInteractions > 0 || len(c.Queued) > 0 || c.QueuedRelayed > 0 ||
+		c.State == proto.StateWorking && !c.BackgroundWorking || c.TurnError != "" || c.PendingInteractions > 0 || proto.HasQueuedInput(c) || c.QueuedRelayed > 0 ||
 		c.Work != nil && (c.Work.On == proto.WaitUser || c.Work.InteractionID != "" || c.Work.Closeout != nil) {
 		return "", false
 	}

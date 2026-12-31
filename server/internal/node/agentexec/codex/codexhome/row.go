@@ -103,6 +103,8 @@ func UnavailableRow(s proto.Session, p RowPorts) proto.Session {
 	} else if len(s.WithdrawnQueuedIDs()) > 0 {
 		row.SetWithdrawnQueuedIDs(s.WithdrawnQueuedIDs())
 	}
+	row.SetQueuedInternal(s.QueuedInternal())
+	row.SetQueuedInternalUnconfirmed(s.QueuedInternalUnconfirmed())
 	// A history gap does not remove a live native pane. Only a healthy row for the
 	// same pane can retain its controls; a failed revalidation removes that evidence.
 	agent, live := p.agent(s.SessionID)

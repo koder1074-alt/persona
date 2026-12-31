@@ -334,7 +334,7 @@ func cleanQuietCandidate(s *proto.Session, quietPrefixes []string) bool {
 		s.PendingInteractions != 0 || s.AwaitsReply || s.Asks != "" || s.AskingParentSessionID() != "" ||
 		s.AttentionReason != "" || s.TurnError != "" || s.TurnErrorCode != "" || s.TurnErrorKind != "" ||
 		s.StartError != "" || s.StartErrorCode != "" || s.FailureReason != "" || s.Undelivered != nil ||
-		len(s.Queued) != 0 || s.BackgroundWorking || s.BackgroundWaiting || s.BypassPending {
+		proto.HasQueuedInput(s) || s.BackgroundWorking || s.BackgroundWaiting || s.BypassPending {
 		return false
 	}
 	if v := s.View(); v == nil || v.Phase != agentviewwire.AgentPhaseDone || v.Counted {

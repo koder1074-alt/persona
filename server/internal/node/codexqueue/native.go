@@ -90,7 +90,8 @@ func (c *NativeCache) Read(
 	stampFor func(dbPath string) string,
 	query func(ctx context.Context, dbPath, sql string, into any) error,
 ) (texts map[string][]string, clientIDs map[string][]string, hasDB bool, err error) {
-	return c.ReadDB(home, LatestDB(home), errRetry, stampFor, query)
+	texts, clientIDs, _, hasDB, err = c.ReadDB(home, LatestDB(home), errRetry, stampFor, query)
+	return texts, clientIDs, hasDB, err
 }
 
 // ReadDB returns per-thread queued display texts and client_msg_ids from db for home, plus whether
@@ -100,10 +101,10 @@ func (c *NativeCache) ReadDB(
 	errRetry time.Duration,
 	stampFor func(dbPath string) string,
 	query func(ctx context.Context, dbPath, sql string, into any) error,
-) (texts map[string][]string, clientIDs map[string][]string, hasDB bool, err error) {
+) (texts map[string][]string, clientIDs map[string][]string, internal map[string]int, hasDB bool, err error) {
 	if db == "" {
 		c.Delete(home)
-		return map[string][]string{}, map[string][]string{}, false, nil
+		return map[string][]string{}, map[string][]string{}, map[string]int{}, false, nil
 	}
 
 	c.mu.Lock()
@@ -125,11 +126,11 @@ func (c *NativeCache) ReadDB(
 		if entry.err != nil {
 			elapsed := time.Since(entry.at)
 			if elapsed >= 0 && elapsed < errRetry {
-				return nil, nil, true, entry.err
+				return nil, nil, nil, true, entry.err
 			}
 		} else if stamp != "" {
-			tx, cids := projectNativeItems(entry.rows)
-			return tx, cids, true, nil
+			tx, cids, hidden := projectNativeItems(entry.rows)
+			return tx, cids, hidden, true, nil
 		}
 	}
 
@@ -138,11 +139,11 @@ func (c *NativeCache) ReadDB(
 	entry.err = qerr
 	if qerr != nil {
 		entry.rows = nil
-		return nil, nil, true, qerr
+		return nil, nil, nil, true, qerr
 	}
 	entry.rows = out
-	tx, cids := projectNativeItems(out)
-	return tx, cids, true, nil
+	tx, cids, hidden := projectNativeItems(out)
+	return tx, cids, hidden, true, nil
 }
 
 func readNativeSQLite(db string, query func(ctx context.Context, dbPath, sql string, into any) error) (map[string][]nativeItem, error) {
@@ -214,25 +215,33 @@ func FirstTrimmedNonEmpty(values ...string) string {
 	return ""
 }
 
-func projectNativeItems(rows map[string][]nativeItem) (texts map[string][]string, clientIDs map[string][]string) {
+func projectNativeItems(rows map[string][]nativeItem) (texts map[string][]string, clientIDs map[string][]string, internal map[string]int) {
 	texts = make(map[string][]string, len(rows))
 	clientIDs = make(map[string][]string, len(rows))
+	internal = make(map[string]int, len(rows))
 	for thread, list := range rows {
 		if len(list) == 0 {
 			continue
 		}
-		tx := make([]string, len(list))
+		tx := make([]string, 0, len(list))
 		var cids []string
-		for i, it := range list {
-			tx[i] = it.text
+		for _, it := range list {
+			// Hidden submissions still participate in tracked-delivery reconciliation.
 			if it.clientMsgID != "" {
 				cids = append(cids, it.clientMsgID)
 			}
+			if Internal(it.text) {
+				internal[thread]++
+				continue
+			}
+			tx = append(tx, it.text)
 		}
-		texts[thread] = tx
+		if len(tx) > 0 {
+			texts[thread] = tx
+		}
 		if len(cids) > 0 {
 			clientIDs[thread] = cids
 		}
 	}
-	return texts, clientIDs
+	return texts, clientIDs, internal
 }

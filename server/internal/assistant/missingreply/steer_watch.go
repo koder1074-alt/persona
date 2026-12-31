@@ -10,6 +10,7 @@ import (
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // steerVerifyInterval / steerMaxVerify bound the post-Esc recovery watch. The
@@ -128,7 +129,7 @@ func (c *Component) WatchSteerTimeout(ctx context.Context, machine, sid string, 
 		if c.ownerInputSuperseded(ctx, machine, sid, bound, issuedAt) {
 			return
 		}
-		queued := c.host.QueuedFor(sid) > 0 || len(sess.Queued) > 0 || todoruntime.BackgroundRunning(sess)
+		queued := c.host.QueuedFor(sid) > 0 || proto.HasQueuedInput(sess) || todoruntime.BackgroundRunning(sess)
 		if steerExpired(age) {
 			// R2-Q4: a turn still working with an empty queue at the cap must
 			// still get the retry notice; Recover silently returns on a

@@ -12,7 +12,7 @@ import (
 // counts.
 func IdleParkedRuntimeQueue(c proto.Session) bool {
 	return (c.Status == proto.StatusIdle || c.Status == proto.StatusDone) && !c.Starting &&
-		len(proto.WaitingQueued(c)) > 0 &&
+		proto.WaitingQueuedCount(c) > 0 &&
 		c.Capabilities != nil && c.Capabilities.QueueSendNow != nil && *c.Capabilities.QueueSendNow
 }
 

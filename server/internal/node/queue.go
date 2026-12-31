@@ -11,13 +11,9 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/transcripttail"
 	"github.com/nwverse/persona/server/internal/rpc"
 	screenstate "github.com/nwverse/persona/server/internal/screen"
-)
-
-const (
-	queueSettlePoll = 150 * time.Millisecond
-	queueSettleWait = 2500 * time.Millisecond
 )
 
 // editQueue takes the queued input back out of claude (the TUI's "press up to edit queued messages" pulls every
@@ -56,7 +52,10 @@ func (n *Node) editQueue(ctx context.Context, id string, keep []int, expected []
 		if reconcile {
 			n.forgetMeta(p)
 			n.notifySessionsSoon()
-			n.watchQueueSettle(p, beforeSize, beforeMod)
+			transcripttail.GoWatchQueueChanges(&n.firstWait, n.firstPromptParent, p, beforeSize, beforeMod, func() {
+				n.forgetMeta(p)
+				n.notifySessionsSoon()
+			})
 		}
 	}()
 	if err := n.sendKeys(ctx, pane, "up"); err != nil {
@@ -82,28 +81,6 @@ func (n *Node) editQueue(ctx context.Context, id string, keep []int, expected []
 		}
 	}
 	return queue, nil
-}
-
-// watchQueueSettle briefly follows a transcript after a queue mutation so asynchronous queue-operation
-// writes (popOne, popAll, and re-enqueued items) invalidate cached meta and trigger a session push.
-func (n *Node) watchQueueSettle(p string, beforeSize int64, beforeMod time.Time) {
-	if n == nil || p == "" {
-		return
-	}
-	parent := n.firstPromptParent
-	if parent == nil {
-		parent = context.Background()
-	}
-	n.firstWait.Add(1)
-	go func() {
-		defer n.firstWait.Done()
-		ctx, cancel := context.WithTimeout(parent, queueSettleWait)
-		defer cancel()
-		nodekit.FollowFile(ctx, p, beforeSize, beforeMod, queueSettlePoll, func() {
-			n.forgetMeta(p)
-			n.notifySessionsSoon()
-		})
-	}()
 }
 
 // paneless is a queue call's error when paneFor found no pane: a refusal with code for a session a claude outside
@@ -267,7 +244,10 @@ func (n *Node) sendQueuedNowAt(ctx context.Context, id, expected string) error {
 			if p != "" {
 				n.forgetMeta(p)
 				if hasStat {
-					n.watchQueueSettle(p, beforeSize, beforeMod)
+					transcripttail.GoWatchQueueChanges(&n.firstWait, n.firstPromptParent, p, beforeSize, beforeMod, func() {
+						n.forgetMeta(p)
+						n.notifySessionsSoon()
+					})
 				}
 			}
 			n.notifySessionsSoon()

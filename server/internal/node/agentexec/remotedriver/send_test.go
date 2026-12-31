@@ -38,6 +38,8 @@ func TestSendRequest(t *testing.T) {
 		{"an assistant's", agentexec.SendRequest{Assistant: true, Env: map[string]string{"K": "V"}, Context: "now", Supervision: new("rules"), Opening: &agentexec.Opening{Revision: 2, HideSkills: []string{"/s"}},
 			MemoryDir: new("/m"), MemoryRules: "remember", RestartWorker: true},
 			`{"assistant":true,"env":{"K":"V"},"context":"now","supervision_instructions":"rules","opening":{"revision":2,"hide_skills":["/s"]},"memory_dir":"/m","memory_instructions":"remember","restart_worker":true}`},
+		{"structured supervision source", agentexec.SendRequest{Source: &proto.MessageSource{Kind: proto.SourceSupervision}},
+			`{"message_source":{"kind":"supervision"}}`},
 		{"an assistant's, empty but said", agentexec.SendRequest{Env: map[string]string{}, Supervision: new(""), MemoryDir: new(""), Origin: new("")}, `{"env":{},"supervision_instructions":"","memory_dir":"","origin":""}`},
 		{"a router's", agentexec.SendRequest{Profile: "router", BuiltinTools: []string{}}, `{"session_profile":"router","builtin_tools":[]}`},
 		{"Cursor's", agentexec.SendRequest{AssistantSession: "c-1", Lang: "ja"}, `{"assistant_session_id":"c-1","lang":"ja"}`},

@@ -17,7 +17,7 @@ func QuietAssistantRow(s *proto.Session) bool {
 		return false
 	}
 	return !s.Starting && !s.UnseenResult && s.PendingInteractions == 0 && len(s.Background) == 0 &&
-		len(s.Queued) == 0 && (s.Undelivered == nil || len(*s.Undelivered) == 0)
+		!proto.HasQueuedInput(s) && (s.Undelivered == nil || len(*s.Undelivered) == 0)
 }
 
 // BoundQuietAssistants drops from rows the Antigravity assistant conversations that are quiet, eligible for bounding,

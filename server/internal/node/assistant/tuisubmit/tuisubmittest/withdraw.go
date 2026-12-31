@@ -130,7 +130,7 @@ func CheckWithdraw(t *testing.T, open func(t *testing.T, b *WithdrawBridge) With
 			t.Helper()
 			row := b.node.Row()
 			c := row.Capabilities
-			if c == nil || c.QueueWithdraw == nil || c.QueueEdit == nil || *c.QueueEdit || len(row.Queued) != 0 {
+			if c == nil || c.QueueWithdraw == nil || c.QueueEdit == nil || *c.QueueEdit || proto.HasQueuedInput(row) {
 				t.Fatalf("an interactive row names its waiting messages and offers no positional edit: %+v", c)
 			}
 			var got []string

@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/transcripttail"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -537,7 +538,10 @@ func (o terminalTurn) Interrupt(ctx context.Context, b agentexec.Binding, req ag
 		n.forgetMeta(qPath)
 		n.notifySessionsSoon()
 		if qStat != nil {
-			n.watchQueueSettle(qPath, qStat.Size(), qStat.ModTime())
+			transcripttail.GoWatchQueueChanges(&n.firstWait, n.firstPromptParent, qPath, qStat.Size(), qStat.ModTime(), func() {
+				n.forgetMeta(qPath)
+				n.notifySessionsSoon()
+			})
 		}
 	}
 	return outcome, nil

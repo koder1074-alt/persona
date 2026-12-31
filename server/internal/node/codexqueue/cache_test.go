@@ -54,6 +54,41 @@ func TestCodexQueueProjectionCache(t *testing.T) {
 	}
 }
 
+func TestCodexQueueCacheKeepsInternalCountWithRevision(t *testing.T) {
+	var q codexqueue.WireCache[string]
+	now := time.Now()
+	q.RememberRevision("thread", []string{"A"}, "rev-a", now, 2)
+	texts, revision, internal, ok := q.CachedRevisionWithInternal("thread", now, cacheTTL)
+	if !ok || revision != "rev-a" || internal != 2 || !slices.Equal(texts, []string{"A"}) {
+		t.Fatalf("cached snapshot=%q rev=%q internal=%d ok=%v", texts, revision, internal, ok)
+	}
+	q.RememberRevision("thread", nil, "rev-empty", now, 0)
+	if _, _, internal, _ = q.CachedRevisionWithInternal("thread", now, cacheTTL); internal != 0 {
+		t.Fatalf("empty snapshot retained internal=%d", internal)
+	}
+	q.RememberRevision("uncertain", []string{"A"}, "rev-a", now, 2)
+	q.RefreshRevisionInternal("uncertain", "r", func(string, string) ([]string, []string, string, int, error) {
+		return nil, nil, "", 0, errors.New("read failed")
+	}, nil)
+	waitRefresh(t, q.ActiveRefreshDone("uncertain"))
+	_, _, internal, unknown := q.ProjectInternal("uncertain", cacheTTL, false, func() ([]string, []string, string, int, error) {
+		return nil, nil, "", 0, errors.New("read failed")
+	}, nil)
+	if !unknown || internal != 2 {
+		t.Fatalf("failed refresh discarded hidden count: internal=%d unknown=%v", internal, unknown)
+	}
+
+	q.RefreshRevisionInternal("wire", "r", func(string, string) ([]string, []string, string, int, error) {
+		return []string{"B"}, []string{"client-b"}, "rev-b", 1, nil
+	}, nil)
+	done := q.ActiveRefreshDone("wire")
+	waitRefresh(t, done)
+	texts, revision, internal, ok = q.CachedRevisionWithInternal("wire", time.Now(), cacheTTL)
+	if !ok || revision != "rev-b" || internal != 1 || !slices.Equal(texts, []string{"B"}) {
+		t.Fatalf("refreshed snapshot=%q rev=%q internal=%d ok=%v", texts, revision, internal, ok)
+	}
+}
+
 func TestCodexQueueAppendDropsExpiredEntries(t *testing.T) {
 	var q codexqueue.WireCache[string]
 	q.Remember("thread-expired", []string{"stale-expired"}, time.Now().Add(-cacheTTL-time.Second))

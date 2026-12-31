@@ -38,6 +38,24 @@ func TestClaudeQueueWithdrawsOnlyTheDeletedOccurrence(t *testing.T) {
 	}
 }
 
+func TestClaudeSendWaitingNowFailsClosedWithInternalQueueEntry(t *testing.T) {
+	p, cli := mixedQueueOf(t)
+	var owner Owner
+	owner.Register("chat", "", p)
+	var events queueEvents
+
+	_, err := owner.SendWaitingNow(t.Context(), "chat", "", &events)
+	if refusalCode(err) != "send_now_unsupported" {
+		t.Fatalf("Owner.SendWaitingNow err=%v, want send_now_unsupported", err)
+	}
+	if len(cli.ids) != 4 || len(p.Queued()) != 4 {
+		t.Fatalf("mixed queue changed after refused send-now: cli=%d queued=%d", len(cli.ids), len(p.Queued()))
+	}
+	if len(events.withdrawn) != 0 {
+		t.Fatalf("queue news withdrawal=%v, want none", events.withdrawn)
+	}
+}
+
 func TestClaudeQueueWithdrawalRequiresConfirmedRemoval(t *testing.T) {
 	for _, test := range []struct {
 		name           string

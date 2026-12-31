@@ -37,6 +37,7 @@ type sendWire struct {
 	Lang              string                    `json:"lang,omitempty"`
 	MemoryDir         *string                   `json:"memory_dir,omitempty"`
 	MemoryRules       string                    `json:"memory_instructions,omitempty"`
+	MessageSource     *proto.MessageSource      `json:"message_source,omitempty"`
 	Mode              string                    `json:"mode,omitempty"`
 	Model             string                    `json:"model,omitempty"`
 	NativeChannel     bool                      `json:"native_channel,omitempty"`
@@ -73,6 +74,7 @@ func newSendWire(b agentexec.Binding, r agentexec.SendRequest) sendWire {
 		Supervision: r.Supervision, Opening: r.Opening, MemoryDir: r.MemoryDir, MemoryRules: r.MemoryRules,
 		Profile: r.Profile, BuiltinTools: r.BuiltinTools, RestartWorker: r.RestartWorker,
 		Origin: r.Origin, OriginToken: r.OriginToken, InboxPolicy: r.InboxPolicy,
+		MessageSource: r.Source,
 	}
 	if id := string(r.ClientMsgID); id != "" || r.EmptyID {
 		w.ClientMsgID = &id

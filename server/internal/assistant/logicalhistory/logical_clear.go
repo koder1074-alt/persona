@@ -317,7 +317,7 @@ func (s *Component) clearDirection(ctx context.Context, id string, p assistantwi
 		return clearRefusal(ctx, out, clearStoredCode(string(state.Reason))), nil
 	} else if todoruntime.BackgroundRunning(row) {
 		return clearRefusal(ctx, out, string(assistantwire.SegmentBackground)), nil
-	} else if row.Starting || len(row.Queued) > 0 || (row.Compaction != nil && row.Compaction.State == proto.CompactionRunning) {
+	} else if row.Starting || proto.HasQueuedInput(row) || (row.Compaction != nil && row.Compaction.State == proto.CompactionRunning) {
 		return clearRefusal(ctx, out, assistantwire.CodeConversationBusy), nil
 	}
 	exec := models.ExecutionNow(machine, row, c)

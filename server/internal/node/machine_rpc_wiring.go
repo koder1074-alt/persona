@@ -28,6 +28,9 @@ func (n *Node) machineNodeInfo(ctx context.Context, params json.RawMessage) (any
 		n.stopLoss.ObserveManagerSync(slices.Contains(q.ManagerFeatures, nodeproto.StopLossSync))
 		// Omitting params also counts as a first handshake without source opt-in.
 		n.sourceSend.CompareAndSwap(nil, new(slices.Contains(q.ManagerFeatures, nodeproto.SourcePermissions)))
+		if n.inventory.SetQueuedInternal(parsed && slices.Contains(q.ManagerFeatures, nodeproto.QueuedInternal)) {
+			n.sent.Reset()
+		}
 	}
 	if parsed {
 		resident.ApplyManagerFeatures(q.ManagerFeatures, &n.managerInfoOnce, &n.managerToolVisibility, &n.managerNetTunnel, &n.managerRouteLeases, &n.managerListPatch, &n.managerGoalWait, n.hookOut.FirstTry())

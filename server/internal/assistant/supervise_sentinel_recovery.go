@@ -616,7 +616,7 @@ func sentinelReadyTarget(t Todo, agents []proto.Session, lists machineSessions) 
 	var haveTarget bool
 	for _, c := range agents {
 		if c.State == proto.StateWorking || strings.EqualFold(strings.TrimSpace(c.Status), proto.StatusWorking) ||
-			c.State == proto.StateNeedsYou || c.PendingInteractions > 0 || len(c.Queued) > 0 || c.Starting {
+			c.State == proto.StateNeedsYou || c.PendingInteractions > 0 || proto.HasQueuedInput(c) || c.Starting {
 			return proto.Session{}, false
 		}
 		if !haveTarget || c.UpdatedAt.After(target.UpdatedAt) {

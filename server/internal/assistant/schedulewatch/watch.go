@@ -86,7 +86,7 @@ func SessionInProgress(c proto.Session) bool {
 	return c.Status == proto.StatusWorking ||
 		(c.State == proto.StateWorking && !c.BackgroundWorking) ||
 		c.Starting ||
-		len(c.Queued) > 0 ||
+		proto.HasQueuedInput(c) ||
 		(c.Compaction != nil && c.Compaction.State == proto.CompactionRunning)
 }
 

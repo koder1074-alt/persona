@@ -189,7 +189,7 @@ func (c *Chat) idleRow(ctx context.Context, ref assistantwire.SessionRef, now ti
 	if !ok || row.IsDeleted() || row.LogicalPlaceholder || row.Archived || row.Starting ||
 		(row.Status != proto.StatusIdle && row.Status != proto.StatusDone) || row.Compaction.Running() ||
 		row.State == proto.StateWorking || row.State == proto.StateNeedsYou || row.State == proto.StateOffline || row.State == proto.StateUnknown || row.PendingInteractions > 0 ||
-		row.BackgroundWorking || todoruntime.BackgroundRunning(row) || len(row.Queued) > 0 ||
+		row.BackgroundWorking || todoruntime.BackgroundRunning(row) || proto.HasQueuedInput(row) ||
 		logicalrow.HasPendingInput(&row) {
 		return row, false
 	}

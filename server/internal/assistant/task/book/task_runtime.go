@@ -133,7 +133,7 @@ func (t Todo) StoppedRuntimeBlock(agents []proto.Session) *stages.TaskRuntimeBlo
 	if b != nil {
 		for _, c := range CurrentTaskAgents(agents, SupersededAgents(t, agents)) {
 			if c.MachineID == b.Agent.MachineID && c.SessionID == b.Agent.SessionID && c.State != proto.StateWorking &&
-				!c.Starting && !c.AwaitsReply && len(c.Queued) == 0 && TaskAgentSettledIn(t, agents, c) {
+				!c.Starting && !c.AwaitsReply && !proto.HasQueuedInput(c) && TaskAgentSettledIn(t, agents, c) {
 				return b
 			}
 		}

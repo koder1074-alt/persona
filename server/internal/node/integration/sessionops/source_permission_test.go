@@ -438,7 +438,7 @@ func TestSourcePermissionDelivered(t *testing.T) {
 	}
 
 	n.restart(asSaved)
-	n.must("node.info", map[string]any{"manager_features": []string{nodeproto.SourcePermissions}})
+	n.must("node.info", map[string]any{"manager_features": []string{nodeproto.SourcePermissions, nodeproto.QueuedInternal}})
 	n.configure()
 	refusedWith(t, delivers("session.send", "synthetic report"), "peer_held")
 	if got := delivers(nodeproto.SourceSend, "synthetic report"); got.result == "" {

@@ -39,7 +39,7 @@ func (c *codexRemote) refreshQueueLocked(t remoteThread) {
 	if !c.ready || c.wire == nil || t.id == "" || t.archived || t.queueClosed {
 		return
 	}
-	c.queues.RefreshRevision(t.publicID, c, func(cur *codexRemote, _ string) ([]string, []string, string, error) {
+	c.queues.RefreshRevisionInternal(t.publicID, c, func(cur *codexRemote, _ string) ([]string, []string, string, int, error) {
 		return cur.n.codexWithdrawals.Snapshot(cur.ctx, t.publicID, codexqueue.NewThread(cur.wire.Call, t.id))
 	}, func(cur *codexRemote, ids []string, ok bool) { cur.queueChanged(t, ids, ok) })
 }
@@ -67,12 +67,13 @@ func (c *codexRemote) projectQueue(s *proto.Session, source remoteThread) {
 	// A native row without Send now needs no wire lookup to be displayed.
 	// A clickable row needs a persistent revision before it can be acted on.
 	sendNow := s.Capabilities.QueueSendNow
-	verify := len(s.Queued) > 0 && sendNow != nil && *sendNow
-	texts, revision, unknown := c.queues.Project(t.publicID, codexQueueCacheTTL, verify, func() ([]string, []string, string, error) {
+	verify := (len(s.Queued) > 0 || s.QueuedInternal() > 0) && sendNow != nil && *sendNow
+	texts, revision, internal, unknown := c.queues.ProjectInternal(t.publicID, codexQueueCacheTTL, verify, func() ([]string, []string, string, int, error) {
 		return c.n.codexWithdrawals.Snapshot(c.ctx, t.publicID, codexqueue.NewThread(c.wire.Call, t.id))
 	}, func(ids []string, ok bool) { c.queueChanged(t, ids, ok) })
 	if texts != nil || unknown {
 		s.Queued = texts
+		s.SetQueuedInternal(internal)
 		caps := *s.Capabilities
 		caps.QueueRevision, caps.QueueUnverified = revision, unknown
 		s.Capabilities = &caps
@@ -192,9 +193,11 @@ func (n *Node) editCodexQueue(ctx context.Context, id string, keep []int, shown 
 		return nil, err
 	}
 	if err = queue.Delete(ctx, entry); err == nil {
+		left := edit.Remaining()
 		c.mu.Lock()
 		if cur, ok := c.threads[t.id]; ok && cur.queueEpoch == t.queueEpoch && !cur.queueClosed && !cur.archived {
-			c.queues.Remember(id, edit.Left(), time.Now())
+			texts, _, hidden := codexqueue.ProjectSnapshot(left)
+			c.queues.RememberRevision(id, texts, codexqueue.Revision(t.id, left), time.Now(), hidden)
 		}
 		c.mu.Unlock()
 		n.markCodexQueuedWithdrawn(id, entry.ClientMsgID(), nil)
@@ -219,6 +222,6 @@ func (c *codexRemote) updateQueue(t remoteThread, left []codexqueue.Entry, refre
 		c.refreshQueueLocked(cur)
 		return
 	}
-	texts, _ := codexqueue.ExtractSnapshot(left)
-	c.queues.RememberRevision(t.publicID, texts, codexqueue.Revision(t.id, left), time.Now())
+	texts, _, hidden := codexqueue.ProjectSnapshot(left)
+	c.queues.RememberRevision(t.publicID, texts, codexqueue.Revision(t.id, left), time.Now(), hidden)
 }

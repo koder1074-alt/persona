@@ -82,7 +82,7 @@ func TestCodexSendNowRetryOnlyRemoves(t *testing.T) {
 			c.mu.Lock()
 			thread := c.threads[remoteRaw]
 			c.mu.Unlock()
-			if _, _, _, err := n.codexWithdrawals.Snapshot(t.Context(), thread.publicID, codexqueue.NewThread(c.wire.Call, thread.id)); err != nil {
+			if _, _, _, _, err := n.codexWithdrawals.Snapshot(t.Context(), thread.publicID, codexqueue.NewThread(c.wire.Call, thread.id)); err != nil {
 				t.Fatal(err)
 			}
 			if kind == "after a restart" {

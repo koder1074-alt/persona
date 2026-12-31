@@ -280,7 +280,7 @@ func HasPendingUndelivered(c proto.Session) bool {
 func HasUnfinishedWork(c proto.Session) bool {
 	// An open port can still serve the user after the turn finishes. Keep that protection against automatic
 	// retirement even for a daemon.
-	if len(c.Queued) > 0 || HasPendingUndelivered(c) || c.Loop != nil || len(c.Ports) > 0 {
+	if proto.HasQueuedInput(c) || HasPendingUndelivered(c) || c.Loop != nil || len(c.Ports) > 0 {
 		return true
 	}
 	return todoruntime.BackgroundRunning(c)

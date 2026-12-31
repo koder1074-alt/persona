@@ -12,7 +12,7 @@ import (
 // archive-busy rule plus a blocked/needs-you state, a /loop, queued messages or a server it runs. Closing would stop
 // what the user may be using.
 func CloseBusy(s proto.Session) bool {
-	return ArchiveBusy(s) || s.Status == proto.StatusBlocked || s.State == proto.StateNeedsYou || s.Loop != nil || len(s.Queued) > 0 || len(s.Ports) > 0
+	return ArchiveBusy(s) || s.Status == proto.StatusBlocked || s.State == proto.StateNeedsYou || s.Loop != nil || proto.HasQueuedInput(s) || len(s.Ports) > 0
 }
 
 // BusyRefusalKey names the i18n message for an archive/close operation refused because the session is busy. A blocked

@@ -21,6 +21,10 @@ func TestRuntimeQueueReview(t *testing.T) {
 	if len(away.Queued) != 0 || away.Hierarchy != nil && len(away.Hierarchy.QueuedUnconfirmed) != 0 {
 		t.Fatal("offline row retained the runtime queue")
 	}
+	row.SetQueuedInternal(2)
+	if away := AwayRow(row); away.QueuedInternal() != 0 {
+		t.Fatalf("away row retained %d hidden queue entries", away.QueuedInternal())
+	}
 	data, err := json.Marshal(row)
 	if err != nil || !strings.Contains(string(data), `"queued_unconfirmed":[0]`) || row.TurnError != "" {
 		t.Fatalf("lost per-item delivery evidence: %s, %v", data, err)
@@ -185,5 +189,46 @@ func TestClearRowQueueAndSetRowManualTitle(t *testing.T) {
 	}
 	if orig[0].Title != "old" {
 		t.Fatalf("SetRowManualTitle mutated original slice: %+v", orig[0])
+	}
+}
+
+func TestClearRowQueueClearsHiddenAndVisibleUnconfirmedTogether(t *testing.T) {
+	row := proto.Session{SessionID: "hidden-unconfirmed", Queued: []string{"A"}}
+	row.SetQueuedInternal(2)
+	row.SetQueuedInternalUnconfirmed(1)
+	row.Hierarchy.QueuedUnconfirmed = []int{0}
+	row.Hierarchy.OutputTokens = 42
+
+	cleared, changed := ClearRowQueue([]proto.Session{row}, row.SessionID)
+	if !changed {
+		t.Fatal("ClearRowQueue did not report hidden unconfirmed state")
+	}
+	got := cleared[0]
+	if got.QueuedInternal() != 0 || got.QueuedInternalUnconfirmed() != 0 || len(got.Hierarchy.QueuedUnconfirmed) != 0 {
+		t.Fatalf("cleared queue resurrected hidden state: internal=%d hidden-unconfirmed=%d visible=%v",
+			got.QueuedInternal(), got.QueuedInternalUnconfirmed(), got.Hierarchy.QueuedUnconfirmed)
+	}
+	if got.Hierarchy.OutputTokens != 42 {
+		t.Fatalf("clear removed unrelated hierarchy state: %+v", got.Hierarchy)
+	}
+	if row.QueuedInternal() != 2 || row.QueuedInternalUnconfirmed() != 1 || len(row.Hierarchy.QueuedUnconfirmed) != 1 {
+		t.Fatal("ClearRowQueue mutated the source hierarchy")
+	}
+}
+
+func TestClearRowQueueHiddenOnlyUnconfirmedRecyclesEmptyHierarchy(t *testing.T) {
+	var row proto.Session
+	row.SetQueuedInternal(1)
+	row.SetQueuedInternalUnconfirmed(1)
+	if row.Hierarchy == nil || len(row.Hierarchy.QueuedUnconfirmed) != 0 {
+		t.Fatalf("test fixture has unexpected visible unconfirmed state: %+v", row.Hierarchy)
+	}
+
+	cleared, changed := ClearRowQueue([]proto.Session{row}, row.SessionID)
+	if !changed {
+		t.Fatal("ClearRowQueue did not report hidden-only unconfirmed state")
+	}
+	if got := cleared[0]; got.Hierarchy != nil || got.QueuedInternal() != 0 || got.QueuedInternalUnconfirmed() != 0 {
+		t.Fatalf("empty hierarchy was not recycled: %+v", got.Hierarchy)
 	}
 }

@@ -68,7 +68,7 @@ func FingerprintOf(connected time.Time, s proto.Session) liveFingerprint {
 		activity:  s.Activity,
 		actAt:     actAt,
 		pendingIx: s.PendingInteractions,
-		queuedLen: len(s.Queued),
+		queuedLen: len(s.Queued) + s.QueuedInternal(),
 		bgLen:     s.BlockingBackgroundCount(),
 		subRun:    subRun,
 		wfRun:     wfRun,

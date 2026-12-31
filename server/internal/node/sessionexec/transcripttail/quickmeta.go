@@ -53,6 +53,7 @@ type quickMeta struct {
 	PromptTitleSet    bool
 	Activity          time.Time
 	Queue             []string
+	QueuedInternal    int
 	GoalTurn          bool
 	AgentIntroduced   bool
 	Cwd               string
@@ -278,6 +279,7 @@ func ReadQuickMetaSince(path string, st os.FileInfo, prev QuickMeta, hooks ReadH
 	}
 	words := off > 0 && tm.LastText == "" && (!covered || rewound) // the words that stand come from before the tail
 	m.Title, m.Cwd, m.Model, m.LastText, m.First, m.Activity, m.Queue = tm.Title, tm.Cwd, tm.Model, tm.LastText, head.FirstUser, tm.LastActivity, tm.Queue
+	m.QueuedInternal = tm.QueuedInternal()
 	if prev.PromptTitleSet && prev.First == m.First {
 		m.PromptTitle, m.PromptTitleSet = prev.PromptTitle, true
 	} else if hooks.PromptTitle != nil {

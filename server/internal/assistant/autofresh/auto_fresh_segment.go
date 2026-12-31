@@ -137,7 +137,7 @@ func idleAssistant(row *proto.Session) bool {
 		(row.Status == proto.StatusIdle || row.Status == proto.StatusDone) && !row.Compaction.Running() &&
 		row.State != proto.StateWorking && row.State != proto.StateNeedsYou && row.State != proto.StateOffline && row.State != proto.StateUnknown &&
 		row.PendingInteractions == 0 && !row.BackgroundWorking && !row.BackgroundWaiting && !todoruntime.BackgroundRunning(*row) &&
-		len(row.Queued) == 0 && !logicalrow.HasPendingInput(row)
+		!proto.HasQueuedInput(row) && !logicalrow.HasPendingInput(row)
 }
 
 type candidate struct {

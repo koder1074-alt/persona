@@ -187,7 +187,7 @@ func uncertainUpdateRow(s proto.Session) bool {
 
 // sessionAtWork: the old commit check (nodes before node_update_idle) refuses while s is at work.
 func sessionAtWork(s proto.Session) bool {
-	if s.Starting || s.BlocksSteer() || s.State == proto.StateWorking || s.Status == proto.StatusWorking || len(s.Queued) > 0 || len(s.Background) > 0 {
+	if s.Starting || s.BlocksSteer() || s.State == proto.StateWorking || s.Status == proto.StatusWorking || proto.HasQueuedInput(s) || len(s.Background) > 0 {
 		return true
 	}
 	return slices.ContainsFunc(s.Subagents, func(sub proto.Subagent) bool { return sub.Running })

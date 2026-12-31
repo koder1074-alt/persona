@@ -102,7 +102,7 @@ func CleanlyStopped(c proto.Session) bool {
 	return (c.State == proto.StateIdle || c.State == proto.StateUnread) &&
 		(c.Status == proto.StatusIdle || c.Status == proto.StatusDone) &&
 		!c.Starting && c.PendingInteractions == 0 && !c.AwaitsReply &&
-		len(c.Queued) == 0 && c.Loop == nil && !c.TurnErrorResumes &&
+		!proto.HasQueuedInput(c) && c.Loop == nil && !c.TurnErrorResumes &&
 		!c.BackgroundWorking && !c.BackgroundWaiting && !BackgroundRunning(c) &&
 		(w == nil || w.Phase != proto.WorkBlocked && w.InteractionID == "" && w.WakeAt.IsZero())
 }

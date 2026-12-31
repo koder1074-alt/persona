@@ -107,6 +107,7 @@ func Away(l i18n.Lang, name string, coming bool) error {
 // refused as away, which says why); a child that waited for the user is under its creator again.
 func AwayRow(s proto.Session) proto.Session {
 	s.Status, s.Queued, s.Background = proto.StatusOffline, nil, nil
+	s.SetQueuedInternal(0)
 	if s.Hierarchy != nil && len(s.Hierarchy.QueuedUnconfirmed) > 0 {
 		h := *s.Hierarchy
 		h.QueuedUnconfirmed = nil
@@ -139,7 +140,8 @@ func ClearRowQueue(rows []proto.Session, id string) ([]proto.Session, bool) {
 		}
 		s := rows[i]
 		hasUnconfirmed := s.Hierarchy != nil && len(s.Hierarchy.QueuedUnconfirmed) > 0
-		if len(s.Queued) == 0 && s.QueuedRelayed == 0 && !hasUnconfirmed {
+		hasHiddenUnconfirmed := s.QueuedInternalUnconfirmed() > 0
+		if !proto.HasQueuedInput(s) && s.QueuedRelayed == 0 && !hasUnconfirmed && !hasHiddenUnconfirmed {
 			return rows, false
 		}
 		next := slices.Clone(rows)
@@ -150,6 +152,9 @@ func ClearRowQueue(rows []proto.Session, id string) ([]proto.Session, bool) {
 			cp.QueuedUnconfirmed = nil
 			next[i].Hierarchy = &cp
 		}
+		// This independently copies the hierarchy, clears both hidden counters and recycles it when empty. Do not
+		// dereference next[i].Hierarchy afterwards: clearing the last hidden state may already have set it to nil.
+		next[i].SetQueuedInternal(0)
 		return next, true
 	}
 	return rows, false

@@ -50,7 +50,7 @@ func FastDoneSessionReady(
 	if c.Starting || c.Status != proto.StatusDone && c.Status != proto.StatusIdle ||
 		c.State == proto.StateNeedsYou || c.PendingInteractions > 0 ||
 		c.State == proto.StateWorking && !c.BackgroundWorking ||
-		len(c.Queued) > 0 || c.QueuedRelayed > 0 || hasPendingInput || queuedOut ||
+		proto.HasQueuedInput(c) || c.QueuedRelayed > 0 || hasPendingInput || queuedOut ||
 		c.PendingSwitchValue() != nil || c.PendingEffort != nil || c.BypassPending || c.UltracodePending ||
 		strings.TrimSpace(c.TurnError) != "" || c.TurnErrorKind != "" || c.TurnErrorResumes ||
 		rateLimited || limitWaiting || hasTurnError || taskprojection.AliveBackgroundWork(c, now) {
@@ -69,7 +69,7 @@ func CleanlyStoppedAgent(c proto.Session) bool {
 	return (c.State == proto.StateIdle || c.State == proto.StateUnread) &&
 		(c.Status == proto.StatusIdle || c.Status == proto.StatusDone) &&
 		!c.Starting && c.PendingInteractions == 0 && !c.AwaitsReply &&
-		len(c.Queued) == 0 && c.Loop == nil && !c.TurnErrorResumes &&
+		!proto.HasQueuedInput(c) && c.Loop == nil && !c.TurnErrorResumes &&
 		!c.BackgroundWorking && !c.BackgroundWaiting && !todoruntime.BackgroundRunning(c) &&
 		(w == nil || w.Phase != proto.WorkBlocked && w.InteractionID == "" && w.WakeAt.IsZero())
 }
@@ -407,7 +407,7 @@ func EvaluateAgentGone(reachable, listed bool, connected time.Time, reconnectWai
 	switch {
 	case c.Assistant || c.Starting || !closed:
 		return ""
-	case c.State == proto.StateNeedsYou || c.PendingInteractions > 0 || len(c.Queued) > 0:
+	case c.State == proto.StateNeedsYou || c.PendingInteractions > 0 || proto.HasQueuedInput(c):
 		return ""
 	case wakePending || usagelimit.Waiting(c, now):
 		return ""

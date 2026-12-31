@@ -63,6 +63,9 @@ func SettleDownstreamArchived(s *proto.Session) {
 // SortNewestFirst sorts list by UpdatedAt, newest first, ties in coming order (stable): it sorts the rows' positions and
 // moves each row once, instead of moving each 1,520-byte row over and over (250 us -> 50 us on a 300-row list).
 func SortNewestFirst(list []proto.Session) {
+	for i := range list {
+		hideInternalQueued(&list[i])
+	}
 	order := make([]int32, len(list))
 	for i := range order {
 		order[i] = int32(i)

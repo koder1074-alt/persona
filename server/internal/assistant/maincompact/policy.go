@@ -228,7 +228,7 @@ func SessionRowIdle(sess proto.Session, backgroundRunning bool) bool {
 		sess.BackgroundWorking || sess.BackgroundWaiting || backgroundRunning {
 		return false
 	}
-	if len(sess.Queued) > 0 || logicalrow.HasPendingInput(&sess) {
+	if proto.HasQueuedInput(sess) || logicalrow.HasPendingInput(&sess) {
 		return false
 	}
 	if sess.Compaction != nil && sess.Compaction.State == proto.CompactionRunning {

@@ -100,7 +100,7 @@ func RuntimeSessionBusy(c proto.Session) bool {
 		c.State == proto.StateNeedsYou ||
 		c.BackgroundWorking ||
 		c.BlockingBackgroundCount() > 0 ||
-		len(c.Queued) > 0
+		proto.HasQueuedInput(c)
 }
 
 // UncontrollableIdleSession: after a pane is lost, an idle read-only session has nothing to stop (#19712).

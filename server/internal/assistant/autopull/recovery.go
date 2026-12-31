@@ -207,7 +207,7 @@ func (r Recovery) HoldsWait(phase assistantwire.TaskPhase, wait *assistantwire.T
 
 func RecoveryBusy(c proto.Session, now time.Time) bool {
 	return SessionInFlight(c) || c.BlocksSteer() || c.State == proto.StateWorking || c.AwaitsReply ||
-		len(c.Queued) > 0 || c.Activity != "" || c.ActivityAt != nil && now.Sub(*c.ActivityAt) < recoveryQuiet ||
+		proto.HasQueuedInput(c) || c.Activity != "" || c.ActivityAt != nil && now.Sub(*c.ActivityAt) < recoveryQuiet ||
 		now.Sub(c.UpdatedAt) < recoveryQuiet || StopBarsWake(c)
 }
 

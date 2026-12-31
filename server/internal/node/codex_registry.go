@@ -1329,6 +1329,7 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *listRound) []proto.Se
 	desktopAsks := map[string]codexSource{}
 	nativeQueues := map[string]map[string][]string{}
 	nativeQueueIDs := map[string]map[string][]string{}
+	nativeQueueInternal := map[string]map[string]int{}
 	nativeQueueHasDB := map[string]bool{}
 	nativeQueueRead := map[string]bool{}
 	emitUnavailable := func(id string, src codexSource) {
@@ -1646,22 +1647,23 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *listRound) []proto.Se
 		}
 		if !nativeQueueRead[src.home] {
 			if !cdx.rolloutFacts().refreshingRollouts(src.home) {
-				if texts, cids, hasDB, err := codexNativeQueueItemsIn(src.home, pass.files()); err == nil {
+				if texts, cids, internal, hasDB, err := codexNativeQueueItemsIn(src.home, pass.files()); err == nil {
 					nativeQueues[src.home] = texts
 					nativeQueueIDs[src.home] = cids
+					nativeQueueInternal[src.home] = internal
 					nativeQueueHasDB[src.home] = hasDB
 				}
 			}
 			nativeQueueRead[src.home] = true
 		}
 		if queues := nativeQueues[src.home]; queues != nil {
-			s.Queued = queues[src.thread]
+			s.SetQueue(queues[src.thread], nativeQueueInternal[src.home][src.thread])
 			if nativeQueueHasDB[src.home] {
 				n.observeCodexQueueSnapshot(id, src.home, src.thread, nativeQueueIDs[src.home][src.thread], codexqueue.SourceSQLite, true)
 			}
 		} else if last, ok := previous[id]; ok {
 			// A transient database failure is not evidence that Codex consumed input.
-			s.Queued = last.Queued
+			s.SetQueue(last.Queued, last.QueuedInternal())
 		}
 		if withdrawn := n.withdrawnQueuedIDs(id); len(withdrawn) > 0 {
 			s.SetWithdrawnQueuedIDs(withdrawn)

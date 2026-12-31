@@ -56,6 +56,7 @@ type ProcessRow struct {
 	Updated, ParentTextAt    time.Time
 	TurnError                TurnFailure
 	Queued                   []string // queued: typed while it works and not taken yet (assistant_queue.go)
+	QueuedInternal           int      // real internal inputs omitted from Queued; never their text
 	Withdrawable             []proto.QueuedInput
 	Interactive, ChecksQueue bool // interactive Claude Code lists no queue
 	Tasks                    []proto.BackgroundTask

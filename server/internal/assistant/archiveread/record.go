@@ -96,7 +96,7 @@ func (r record) PersonaOnly() bool {
 func ReadOnlyCodexWait(s proto.Session) bool {
 	caps := s.Capabilities
 	return s.SourceKind == "codex_app_server" && strings.HasPrefix(s.SourceInstanceID, "discovered-") &&
-		s.Status == proto.StatusBlocked && s.PendingInteractions == 0 && len(s.Queued) == 0 && s.PaneID == "" &&
+		s.Status == proto.StatusBlocked && s.PendingInteractions == 0 && !proto.HasQueuedInput(s) && s.PaneID == "" &&
 		caps != nil && caps.Read && !caps.Send && !caps.Interrupt && !caps.Approve && !caps.AnswerQuestions &&
 		!caps.Terminal && !caps.Attach && !caps.PluginInput && (caps.Close == nil || !*caps.Close)
 }

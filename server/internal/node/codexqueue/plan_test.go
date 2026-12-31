@@ -2,9 +2,12 @@ package codexqueue_test
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestEntryJSONAndAccessors(t *testing.T) {
@@ -49,5 +52,35 @@ func TestEntryJSONAndAccessors(t *testing.T) {
 	}
 	if snake.ClientMsgID() != "cid-snake" {
 		t.Fatalf("snake ClientMsgID = %q, want %q", snake.ClientMsgID(), "cid-snake")
+	}
+}
+
+func TestInterleavedInternalSnapshotKeepsClientIDsAndVisibleSelection(t *testing.T) {
+	hidden := prompts.RelayMessageText("hidden supervision", &proto.MessageSource{Kind: proto.SourceSupervision}, "relay-hidden")
+	entries := []codexqueue.Entry{
+		codexqueue.NewTextEntry("q-hidden-1", hidden),
+		codexqueue.NewTextEntry("q-a", "A"),
+		codexqueue.NewTextEntry("q-hidden-2", hidden),
+		codexqueue.NewTextEntry("q-b", "B"),
+	}
+	for i, cid := range []string{"cid-hidden-1", "cid-a", "cid-hidden-2", "cid-b"} {
+		raw, _ := json.Marshal(map[string]any{
+			"id": entries[i].ID(), "clientUserMessageId": cid,
+			"input": []map[string]any{{"type": "text", "text": entries[i].Text()}},
+		})
+		if err := json.Unmarshal(raw, &entries[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	texts, ids, internal := codexqueue.ProjectSnapshot(entries)
+	if !slices.Equal(texts, []string{"A", "B"}) || internal != 2 {
+		t.Fatalf("texts=%v internal=%d", texts, internal)
+	}
+	if !slices.Equal(ids, []string{"cid-hidden-1", "cid-a", "cid-hidden-2", "cid-b"}) {
+		t.Fatalf("client IDs=%v", ids)
+	}
+	got, refusal := codexqueue.PlanCodexQueuedNow("A", entries)
+	if refusal != nil || got.ID() != "q-a" {
+		t.Fatalf("selected=%q refusal=%v", got.ID(), refusal)
 	}
 }

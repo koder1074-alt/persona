@@ -693,7 +693,7 @@ func SessionWakeable(c proto.Session) bool {
 	if !c.Assistant || c.Archived || c.IsDeleted() || c.Status != proto.StatusOffline {
 		return false
 	}
-	if c.Starting || len(c.Queued) != 0 || c.BackgroundWorking || c.BlockingBackgroundCount() > 0 || c.PendingInteractions > 0 || c.AwaitsReply {
+	if c.Starting || proto.HasQueuedInput(c) || c.BackgroundWorking || c.BlockingBackgroundCount() > 0 || c.PendingInteractions > 0 || c.AwaitsReply {
 		return false
 	}
 	if c.State == proto.StateWorking || c.State == proto.StateNeedsYou {

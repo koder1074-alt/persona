@@ -61,7 +61,7 @@ func (o *Owner) SendWaitingNow(ctx context.Context, id, revision string, news Qu
 		return false, err
 	}
 	if p.start.Agent != "codex" {
-		return p.SendWaitingNow(ctx)
+		return p.SendVisibleNow(ctx)
 	}
 	if sent, err = p.cx.SendQueuedNow(ctx, revision); err != nil {
 		news.QueueChangesSoon()

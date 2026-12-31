@@ -677,7 +677,7 @@ func (r *agyPaneRow) merge() {
 	n.agyPaneTitleIn(s, r.conversation, facts) // its conversation's title, not the terminal's (agytitle.go)
 	if s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked {
 		r.busy = true
-		s.Queued = n.agyQueuedFor(r.id, r.a.PaneID)
+		s.SetQueue(n.agyQueuedFor(r.id, r.a.PaneID), 0)
 	} else {
 		n.agyQueues.Clear(r.id, r.a.PaneID)
 	}

@@ -478,7 +478,7 @@ func (s *Service) parkCloseout(ctx context.Context, t Todo, c proto.Session, now
 	}
 	if !present || !sameTurn(latest, c.UpdatedAt) || (latest.Status != proto.StatusDone && !(recoveredStop && latest.Status == proto.StatusIdle)) ||
 		latest.State == proto.StateWorking || latest.State == proto.StateNeedsYou ||
-		latest.PendingInteractions > 0 || len(latest.Queued) != 0 || latest.TurnError != "" || latest.ReadOnlyReason != "" {
+		latest.PendingInteractions > 0 || proto.HasQueuedInput(latest) || latest.TurnError != "" || latest.ReadOnlyReason != "" {
 		return false
 	}
 	parked := false
@@ -599,7 +599,7 @@ func (s *Service) backfillStoppedWait(ctx context.Context, t Todo, agents []prot
 				break
 			}
 		}
-		if session.SessionID == "" || session.UpdatedAt.IsZero() || session.UpdatedAt.Before(a.LinkedAt) || !s.taskAgentSettledIn(t, agents, session) || session.State == proto.StateWorking || session.Starting || session.AwaitsReply || session.Loop != nil || len(session.Queued) != 0 || session.TurnError != "" || session.ReadOnlyReason != "" {
+		if session.SessionID == "" || session.UpdatedAt.IsZero() || session.UpdatedAt.Before(a.LinkedAt) || !s.taskAgentSettledIn(t, agents, session) || session.State == proto.StateWorking || session.Starting || session.AwaitsReply || session.Loop != nil || proto.HasQueuedInput(session) || session.TurnError != "" || session.ReadOnlyReason != "" {
 			return t, false
 		}
 		if a.Via == "" {
@@ -637,7 +637,7 @@ func (s *Service) backfillStoppedWait(ctx context.Context, t Todo, agents []prot
 	latest, exists := s.session(ctx, primary.MachineID, primary.SessionID)
 	if !exists || (primary.Rev > 0 && latest.Rev > 0 && latest.Rev != primary.Rev) ||
 		((primary.Rev <= 0 || latest.Rev <= 0) && !sameTurn(latest, primary.UpdatedAt)) ||
-		latest.State == proto.StateWorking || latest.PendingInteractions > 0 || len(latest.Queued) != 0 {
+		latest.State == proto.StateWorking || latest.PendingInteractions > 0 || proto.HasQueuedInput(latest) {
 		return t, false
 	}
 	declaration := co.Waiting

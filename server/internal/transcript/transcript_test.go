@@ -739,6 +739,22 @@ func TestQueueOperationPopOne(t *testing.T) {
 	}
 }
 
+func TestQueueOperationsHideStructuredSupervisionButKeepRealOrder(t *testing.T) {
+	var m Meta
+	supervision := prompts.RelayMessageText("supervision digest", &proto.MessageSource{Kind: proto.SourceSupervision}, "relay-q1")
+	for i, content := range []string{supervision, "user A", "user B"} {
+		line, _ := json.Marshal(map[string]any{"type": "queue-operation", "operation": "enqueue", "content": content})
+		ParseLine(i+1, line, &m)
+	}
+	if !slices.Equal(m.Queue, []string{"user A", "user B"}) || m.QueuedInternal() != 1 {
+		t.Fatalf("visible=%q internal=%d", m.Queue, m.QueuedInternal())
+	}
+	ParseLine(4, []byte(`{"type":"queue-operation","operation":"dequeue"}`), &m)
+	if !slices.Equal(m.Queue, []string{"user A", "user B"}) || m.QueuedInternal() != 0 || len(m.queued) != 2 {
+		t.Fatalf("after internal dequeue visible=%q internal=%d real=%d", m.Queue, m.QueuedInternal(), len(m.queued))
+	}
+}
+
 func TestDeveloperInfoAndQueueTags(t *testing.T) {
 	var m Meta
 	lines := []string{
