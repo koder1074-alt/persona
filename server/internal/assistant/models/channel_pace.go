@@ -22,40 +22,59 @@ func WithFleetTurnInventory(ctx context.Context) context.Context {
 	return context.WithValue(devicelist.WithCachedDevices(ctx), fleetTurnInventoryKey{}, true)
 }
 
-// SessionTurnOutcome is the part of a fleet row used for capacity cooldowns and shared channel pacing.
-// The zero value means the row has no stopped turn to observe.
+// SessionTurnOutcome is the part of a fleet row used for capacity cooldowns, shared channel pacing and the
+// transition from a working turn to its stopped result. It retains working rows so that a reply which starts
+// and finishes during a review block still has a previous observation to compare with.
+// The zero value means the row has no turn state to observe.
 type SessionTurnOutcome struct {
 	status, launcher, model, scope            string
 	lastText, errorText, errorKind, errorCode string
+	startedAt                                 time.Time
 	updatedAt                                 time.Time
 	resumes, hasReset                         bool
+	reviewClean                               bool
 }
 
 // SessionTurnOutcomeOf keeps the raw turn status before fleet bookkeeping can mark a reconnecting row unknown.
 func SessionTurnOutcomeOf(sess *proto.Session) SessionTurnOutcome {
-	if sess == nil || sess.Launcher == "" || (sess.Status != proto.StatusDone && sess.Status != proto.StatusIdle) {
+	if sess == nil || sess.Launcher == "" ||
+		(sess.Status != proto.StatusWorking && sess.Status != proto.StatusDone && sess.Status != proto.StatusIdle) {
 		return SessionTurnOutcome{}
 	}
 	return SessionTurnOutcome{
 		status: sess.Status, launcher: sess.Launcher, model: sessionObservedModel(sess), scope: sess.QuotaScope(),
 		lastText: sess.LastText, errorText: sess.TurnError, errorKind: sess.TurnErrorKind, errorCode: sess.TurnErrorCode,
-		updatedAt: sess.UpdatedAt.UTC(), resumes: sess.TurnErrorResumes, hasReset: sess.TurnErrorResetsAt != nil,
+		startedAt: sess.StartedAt().UTC(), updatedAt: sess.UpdatedAt.UTC(), resumes: sess.TurnErrorResumes,
+		hasReset: sess.TurnErrorResetsAt != nil, reviewClean: reviewSessionStateClean(sess),
 	}
 }
 
 // ObserveFleetSessionTurn records new outcomes. Replayed polls must not count as separate recovery successes.
 func (c *Component) ObserveFleetSessionTurn(ctx context.Context, machine string, sess proto.Session, previous SessionTurnOutcome, cfg assistantwire.TriageConfig, now time.Time) {
-	if outcome := SessionTurnOutcomeOf(&sess); outcome == (SessionTurnOutcome{}) || outcome == previous {
+	outcome := SessionTurnOutcomeOf(&sess)
+	if outcome == (SessionTurnOutcome{}) || sameTurnOutcome(outcome, previous) {
 		return
 	}
-	// A short turn can finish between two stopped rows without a working edge.
-	// A timestamp change alone may just be a metadata refresh.
-	if previous.launcher == sess.Launcher && previous.lastText != "" && previous.lastText != sess.LastText &&
-		!previous.updatedAt.IsZero() && sess.UpdatedAt.After(previous.updatedAt) {
-		c.recoverTerminalReviews(ctx, machine, []proto.Session{sess}, true)
+	if outcome.status == proto.StatusWorking {
+		if previous.status == proto.StatusDone || previous.status == proto.StatusIdle {
+			c.recoverTerminalReviews(ctx, machine, []proto.Session{sess}, map[string]SessionTurnOutcome{sess.SessionID: previous}, false)
+		}
+		return
+	}
+	if previous.launcher == sess.Launcher && !previous.updatedAt.IsZero() && sess.UpdatedAt.After(previous.updatedAt) &&
+		(previous.status == proto.StatusWorking || previous.lastText != sess.LastText) {
+		c.recoverTerminalReviews(ctx, machine, []proto.Session{sess}, map[string]SessionTurnOutcome{sess.SessionID: previous}, false)
 	}
 	errText, _ := LatestTurnError(sess)
 	c.ObserveSessionTurn(ctx, machine, sess, errText, cfg, now)
+}
+
+// sameTurnOutcome ignores evidence used only for terminal-review baselines; it preserves the original
+// capacity/pacing rule for whether a turn outcome changed.
+func sameTurnOutcome(a, b SessionTurnOutcome) bool {
+	a.startedAt, b.startedAt = time.Time{}, time.Time{}
+	a.reviewClean, b.reviewClean = false, false
+	return a == b
 }
 
 // ChannelPaceKey resolves the shared upstream channel/pool key for a worker session or launch target.

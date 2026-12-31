@@ -133,6 +133,11 @@ type HealthResult struct {
 	// Observed is the record as read before a probe (nil: not a probe's result); a later version of it (another check
 	// time or rev) makes that probe's result obsolete.
 	Observed *LauncherHealth `json:"-"`
+	// reviewReplies captures stopped replies before a new terminal-review block. Digests only.
+	reviewReplies map[string]terminalReviewReply
+	// reviewSession is the stopped or freshly started row being considered for terminal-review recovery.
+	reviewSession  *proto.Session
+	reviewPrevious SessionTurnOutcome
 }
 
 // SignInChecked reports whether r is an explicit sign-in check's "signed out": the node's sign-in pre-check (a check's
@@ -385,6 +390,16 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 			return keep(changed)
 		}
 	}
+	if r.Ok && r.Source == HealthSourceSession && r.reviewSession != nil && rec != nil &&
+		rec.Kind == ErrKindTerminalReview && rec.Failing() {
+		proven, changed := terminalReviewReplyChanged(rec, r, rec.CheckedAt)
+		if !proven {
+			if changed {
+				c.healthSaveLocked(ctx)
+			}
+			return keep(false)
+		}
+	}
 	// Keep active usage limits across transient check errors (e.g. timeouts) and passive errors,
 	// but surface deterministic check/auth/incompatibility blockers instead of hiding them behind
 	// an old quota reset.
@@ -439,7 +454,7 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		}
 	}
 	if rec == nil {
-		rec = &LauncherHealth{Machine: machine, Launcher: launcher, Channel: channel, ChannelKind: target.channelKind}
+		rec = &LauncherHealth{Machine: machine, Launcher: launcher, Channel: channel, ChannelKind: target.channelKind, terminalReviewReplies: r.reviewReplies}
 		b.Recs[key] = rec
 	} else {
 		rec.Channel = channel
@@ -448,6 +463,9 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		}
 	}
 	before, old := rec.State, *rec
+	if r.Kind == ErrKindTerminalReview && (old.Kind != ErrKindTerminalReview || !old.Failing()) {
+		rec.terminalReviewReplies = r.reviewReplies
+	}
 	notInTerminal := false
 	if multiProtoEndpoints {
 		if epRec, ok := projectEndpointHealth(*rec, target); ok {
@@ -592,6 +610,7 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		rec.Endpoints = upsertEndpointHealth(keepEndpoints, ep)
 		aggregateEndpoints(rec, launcher)
 	} else if r.Ok {
+		rec.terminalReviewReplies = nil
 		rec.State, rec.Kind, rec.Error, rec.Fails, rec.Repairs, rec.BlockedReason = HealthOK, "", "", 0, 0, ""
 		rec.MissingFails = 0
 		rec.Model = r.Model
@@ -612,6 +631,9 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		rec.Repair = nil
 	} else {
 		rec.Fails++
+		if kind != ErrKindTerminalReview {
+			rec.terminalReviewReplies = nil
+		}
 		if r.failure.Is(startfailure.KindClaudeMissing()) {
 			rec.MissingFails++
 		} else {
@@ -841,8 +863,16 @@ func (c *Component) recordStartFailure(ctx context.Context, machine, launcher, t
 	if ignore {
 		return
 	}
+	var reviewReplies map[string]terminalReviewReply
+	if f.Is(startfailure.KindTerminalReview()) {
+		current, ok := c.LauncherHealth(ctx, machine, launcher)
+		if !ok || current.Kind != ErrKindTerminalReview || !current.Failing() {
+			reviewReplies = c.captureTerminalReviewReplies(ctx, machine, launcher)
+		}
+	}
 	rec := c.RecordHealth(ctx, machine, launcher, HealthResult{
 		Err: text, Source: HealthSourceStart, failure: f, Kind: launcherErrorKind(f), NotLoggedIn: signedOut,
+		reviewReplies: reviewReplies,
 	})
 	if f.Is(startfailure.KindTerminalReview()) && rec.Kind == ErrKindTerminalReview && rec.Failing() {
 		c.notifyTerminalReview(ctx, rec)
@@ -995,9 +1025,9 @@ func (c *Component) LauncherLimitTurnSettled(ctx context.Context, machine, sid s
 	}
 	if (sess.Status == proto.StatusIdle || sess.Status == proto.StatusDone) && strings.TrimSpace(sess.LastText) != "" {
 		if text, kind := c.host.LatestTurnError(sess); text == "" && kind == "" {
-			// A delayed settlement can reread an old reply after a metadata update.
-			// Without a previous reply to compare, only a fresh session proves recovery.
-			c.recoverTerminalReviews(ctx, machine, []proto.Session{sess}, false)
+			// A delayed settlement can reread an old reply after a metadata update; the durable review baseline
+			// distinguishes it from a different clean reply without an adjacent fleet snapshot.
+			c.recoverTerminalReviews(ctx, machine, []proto.Session{sess}, nil, true)
 			agy := sess.Model != "" && (sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher))
 			var h LauncherHealth
 			if agy {

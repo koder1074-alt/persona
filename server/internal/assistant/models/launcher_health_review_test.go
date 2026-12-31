@@ -9,6 +9,13 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func ageTerminalReviewCheck(c *Component, machine, launcher string) {
+	editHealth(c, machine, launcher, func(r *LauncherHealth) { r.CheckedAt = time.Now().Add(-time.Minute) })
+	c.health.Mu.Lock()
+	c.health.publishCachedRecsLocked()
+	c.health.Mu.Unlock()
+}
+
 func TestTerminalReviewAgentStartTool(t *testing.T) {
 	for _, tc := range []struct {
 		name, launcher, runtime, channel string
@@ -258,6 +265,259 @@ func TestTerminalReviewTurnBetweenPolls(t *testing.T) {
 	c.ObserveFleetSessionTurn(ctx, "box", row, previous, assistantwire.TriageConfig{}, time.Now())
 	if r := healthState(c, "box", "codex"); r.State != HealthOK || r.TerminalReviewNoticeActive {
 		t.Fatalf("missed a clean reply between polls: %+v", r)
+	}
+}
+
+func TestTerminalReviewWorkingTurnRecovers(t *testing.T) {
+	for _, status := range []string{proto.StatusDone, proto.StatusIdle} {
+		t.Run(status, func(t *testing.T) {
+			c, _ := newRoleLaunchComponent(t)
+			ctx := t.Context()
+			row := proto.Session{SessionID: "existing", Launcher: "codex", Status: proto.StatusIdle, LastText: "Earlier"}
+			recordHooksReviewStart(c, ctx, "box", "codex")
+			blocked := healthState(c, "box", "codex")
+			ageTerminalReviewCheck(c, "box", "codex")
+			blocked = healthState(c, "box", "codex")
+			row.UpdatedAt = blocked.CheckedAt.Add(-time.Hour)
+			row.SetStartedAt(row.UpdatedAt)
+			previous := SessionTurnOutcomeOf(&row)
+
+			now := time.Now()
+			working := row
+			working.Status = proto.StatusWorking
+			working.UpdatedAt = now.Add(-time.Second)
+			previous = SessionTurnOutcomeOf(&working)
+			if previous.status != proto.StatusWorking {
+				t.Fatalf("working observation was discarded: %+v", previous)
+			}
+			c.ObserveFleetSessionTurn(ctx, "box", working, SessionTurnOutcomeOf(&row), assistantwire.TriageConfig{}, working.UpdatedAt)
+			if r := healthState(c, "box", "codex"); r.State != HealthBlocked || r.Rev != blocked.Rev {
+				t.Fatalf("working observation changed health: %+v", r)
+			}
+
+			clean := working
+			clean.Status = status
+			clean.LastText = "New reply"
+			clean.UpdatedAt = now
+			c.ObserveFleetSessionTurn(ctx, "box", clean, previous, assistantwire.TriageConfig{}, clean.UpdatedAt)
+			if r := healthState(c, "box", "codex"); r.State != HealthOK || r.TerminalReviewNoticeActive {
+				t.Fatalf("clean %s reply after working did not recover: %+v", status, r)
+			}
+		})
+	}
+}
+
+func TestTerminalReviewTurnBetweenPollsWithoutStartedAt(t *testing.T) {
+	c, _ := newRoleLaunchComponent(t)
+	ctx := t.Context()
+	row := proto.Session{SessionID: "existing", Launcher: "codex", Status: proto.StatusDone, LastText: "Earlier", UpdatedAt: time.Now().Add(-time.Hour)}
+	previous := SessionTurnOutcomeOf(&row)
+	recordHooksReviewStart(c, ctx, "box", "codex")
+	ageTerminalReviewCheck(c, "box", "codex")
+
+	row.LastText = "New reply"
+	row.UpdatedAt = healthState(c, "box", "codex").CheckedAt.Add(time.Second)
+	c.ObserveFleetSessionTurn(ctx, "box", row, previous, assistantwire.TriageConfig{}, row.UpdatedAt)
+	if got := healthState(c, "box", "codex"); got.State != HealthOK || got.TerminalReviewNoticeActive {
+		t.Fatalf("adjacent reply without started-at did not recover: %+v", got)
+	}
+}
+
+func TestTerminalReviewWorkingResultWithUnchangedReplyStaysBlocked(t *testing.T) {
+	for _, status := range []string{proto.StatusDone, proto.StatusIdle} {
+		t.Run(status, func(t *testing.T) {
+			c, _ := newRoleLaunchComponent(t)
+			ctx := t.Context()
+			row := proto.Session{SessionID: "existing", Launcher: "codex", Status: proto.StatusIdle, LastText: "Earlier"}
+			recordHooksReviewStart(c, ctx, "box", "codex")
+			blocked := healthState(c, "box", "codex")
+			row.UpdatedAt = blocked.CheckedAt.Add(-time.Hour)
+			row.SetStartedAt(row.UpdatedAt)
+
+			working := row
+			working.Status = proto.StatusWorking
+			working.UpdatedAt = blocked.CheckedAt.Add(10 * time.Millisecond)
+			c.ObserveFleetSessionTurn(ctx, "box", working, SessionTurnOutcomeOf(&row), assistantwire.TriageConfig{}, working.UpdatedAt)
+			stopped := working
+			stopped.Status = status
+			stopped.UpdatedAt = blocked.CheckedAt.Add(20 * time.Millisecond)
+			c.ObserveFleetSessionTurn(ctx, "box", stopped, SessionTurnOutcomeOf(&working), assistantwire.TriageConfig{}, stopped.UpdatedAt)
+			if got := healthState(c, "box", "codex"); got.State != HealthBlocked || got.Rev != blocked.Rev || !got.TerminalReviewNoticeActive {
+				t.Fatalf("unchanged reply after working cleared the review: %+v", got)
+			}
+		})
+	}
+}
+
+func TestTerminalReviewFollowStartsOldSessionReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, before, after string
+		wantOK              bool
+	}{
+		{name: "different reply", before: "Earlier", after: "New reply", wantOK: true},
+		{name: "first reply after empty stop", after: "First reply", wantOK: true},
+		{name: "unchanged reply", before: "Earlier", after: "Earlier"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, h := launcherHealthHub(t)
+			ctx := t.Context()
+			row := proto.Session{SessionID: "existing", Launcher: "codex", Status: proto.StatusDone, LastText: tc.before, UpdatedAt: time.Now().Add(-time.Hour)}
+			row.SetStartedAt(row.UpdatedAt)
+			h.setSessions("l4", row)
+			recordHooksReviewStart(c, ctx, "l4", "codex")
+			ageTerminalReviewCheck(c, "l4", "codex")
+			blocked := healthState(c, "l4", "codex")
+
+			row.LastText = tc.after
+			row.UpdatedAt = blocked.CheckedAt.Add(10 * time.Millisecond)
+			h.setSessions("l4", row)
+			c.FollowStarts(ctx, assistantwire.DeviceSessions{MachineID: "l4", Sessions: []proto.Session{row}})
+			got := healthState(c, "l4", "codex")
+			if tc.wantOK {
+				if got.State != HealthOK || got.TerminalReviewNoticeActive {
+					t.Fatalf("FollowStarts did not recognize the new reply: %+v", got)
+				}
+				return
+			}
+			if got.State != HealthBlocked || got.Rev != blocked.Rev || !got.TerminalReviewNoticeActive {
+				t.Fatalf("FollowStarts accepted an unchanged reply: %+v", got)
+			}
+		})
+	}
+}
+
+func TestTerminalReviewDelayedSettleRecoversChangedReply(t *testing.T) {
+	c, h := launcherHealthHub(t)
+	ctx := t.Context()
+	row := proto.Session{SessionID: "existing", Launcher: "codex", Status: proto.StatusDone, LastText: "Earlier", UpdatedAt: time.Now().Add(-time.Hour)}
+	row.SetStartedAt(row.UpdatedAt)
+	h.setSessions("l4", row)
+	recordHooksReviewStart(c, ctx, "l4", "codex")
+	ageTerminalReviewCheck(c, "l4", "codex")
+	blocked := healthState(c, "l4", "codex")
+
+	row.UpdatedAt = blocked.CheckedAt.Add(10 * time.Millisecond)
+	h.setSessions("l4", row)
+	c.LauncherLimitTurnSettled(ctx, "l4", row.SessionID)
+	if got := healthState(c, "l4", "codex"); got.State != HealthBlocked || got.Rev != blocked.Rev {
+		t.Fatalf("metadata-only update changed the blocked record: %+v", got)
+	}
+
+	row.LastText = "New reply"
+	row.UpdatedAt = blocked.CheckedAt.Add(20 * time.Millisecond)
+	h.setSessions("l4", row)
+	c.LauncherLimitTurnSettled(ctx, "l4", row.SessionID)
+	if got := healthState(c, "l4", "codex"); got.State != HealthOK || got.TerminalReviewNoticeActive {
+		t.Fatalf("delayed settlement did not recognize a different reply: %+v", got)
+	}
+}
+
+func TestTerminalReviewDelayedSettleWithoutBaselineRequiresTwoReplies(t *testing.T) {
+	c, h := launcherHealthHub(t)
+	ctx := t.Context()
+	recordHooksReviewStart(c, ctx, "l4", "codex")
+	ageTerminalReviewCheck(c, "l4", "codex")
+	editHealth(c, "l4", "codex", func(r *LauncherHealth) { r.terminalReviewReplies = nil })
+
+	row := proto.Session{SessionID: "unseen", Launcher: "codex", Status: proto.StatusDone, LastText: "First observed", UpdatedAt: time.Now().Add(-time.Second)}
+	row.SetStartedAt(time.Now().Add(-time.Hour))
+	firstUpdatedAt := row.UpdatedAt
+	h.setSessions("l4", row)
+	c.LauncherLimitTurnSettled(ctx, "l4", row.SessionID)
+	if got := healthState(c, "l4", "codex"); got.State != HealthBlocked {
+		t.Fatalf("first observation without a baseline recovered: %+v", got)
+	}
+
+	row.LastText = "Second reply"
+	row.UpdatedAt = firstUpdatedAt.Add(time.Millisecond)
+	h.setSessions("l4", row)
+	c.LauncherLimitTurnSettled(ctx, "l4", row.SessionID)
+	if got := healthState(c, "l4", "codex"); got.State != HealthOK || got.TerminalReviewNoticeActive {
+		t.Fatalf("second distinct reply did not recover: %+v", got)
+	}
+}
+
+func TestTerminalReviewReplyBaselineSurvivesReload(t *testing.T) {
+	c, h := launcherHealthHub(t)
+	ctx := t.Context()
+	row := proto.Session{SessionID: "existing", Launcher: "codex", Status: proto.StatusDone, LastText: "Earlier", UpdatedAt: time.Now().Add(-time.Hour)}
+	row.SetStartedAt(row.UpdatedAt)
+	h.setSessions("l4", row)
+	recordHooksReviewStart(c, ctx, "l4", "codex")
+	ageTerminalReviewCheck(c, "l4", "codex")
+
+	var stored HealthStore
+	if _, err := h.MemStore().Setting(ctx, LaunchersHealthKey, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.TerminalReviewReplies) != 1 {
+		t.Fatalf("persisted review baselines = %+v", stored.TerminalReviewReplies)
+	}
+	for _, bySession := range stored.TerminalReviewReplies {
+		for _, reply := range bySession {
+			if reply.Digest == "" || reply.Digest == "Earlier" {
+				t.Fatalf("reply baseline is not a digest: %+v", reply)
+			}
+		}
+	}
+
+	reloaded := New(h)
+	row.LastText = "New reply"
+	row.UpdatedAt = time.Now()
+	h.setSessions("l4", row)
+	reloaded.LauncherLimitTurnSettled(ctx, "l4", row.SessionID)
+	if got := healthState(reloaded, "l4", "codex"); got.State != HealthOK || got.TerminalReviewNoticeActive {
+		t.Fatalf("persisted reply baseline did not recover after reload: %+v", got)
+	}
+}
+
+func TestTerminalReviewFirstReplyAfterEmptyStopRecovers(t *testing.T) {
+	c, _ := newRoleLaunchComponent(t)
+	ctx := t.Context()
+	row := proto.Session{SessionID: "existing", Launcher: "codex", Status: proto.StatusDone, UpdatedAt: time.Now().Add(-time.Hour)}
+	row.SetStartedAt(row.UpdatedAt)
+	previous := SessionTurnOutcomeOf(&row)
+	recordHooksReviewStart(c, ctx, "box", "codex")
+
+	row.LastText = "First reply"
+	row.UpdatedAt = time.Now()
+	c.ObserveFleetSessionTurn(ctx, "box", row, previous, assistantwire.TriageConfig{}, row.UpdatedAt)
+	if r := healthState(c, "box", "codex"); r.State != HealthOK || r.TerminalReviewNoticeActive {
+		t.Fatalf("first clean reply after an empty stop did not recover: %+v", r)
+	}
+}
+
+func TestTerminalReviewRejectsUncleanWorkingResult(t *testing.T) {
+	for name, change := range map[string]func(*proto.Session){
+		"empty reply":        func(s *proto.Session) { s.LastText = " " },
+		"failed":             func(s *proto.Session) { s.FailureReason = "exited with error" },
+		"turn failed":        func(s *proto.Session) { s.TurnError = "failed" },
+		"stopped":            func(s *proto.Session) { s.TurnErrorKind = proto.TurnErrorStopped },
+		"foreground stalled": func(s *proto.Session) { s.ForegroundStalledSince = 1 },
+		"background stalled": func(s *proto.Session) { s.BackgroundStalledSince = 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, _ := newRoleLaunchComponent(t)
+			ctx := t.Context()
+			row := proto.Session{SessionID: "existing", Launcher: "codex", Status: proto.StatusIdle, LastText: "Earlier", UpdatedAt: time.Now().Add(-time.Hour)}
+			row.SetStartedAt(row.UpdatedAt)
+			recordHooksReviewStart(c, ctx, "box", "codex")
+			before := healthState(c, "box", "codex")
+			now := time.Now()
+			working := row
+			working.Status = proto.StatusWorking
+			working.UpdatedAt = now.Add(-time.Second)
+			previous := SessionTurnOutcomeOf(&working)
+			stopped := working
+			stopped.Status = proto.StatusDone
+			stopped.LastText = "New reply"
+			stopped.UpdatedAt = now
+			change(&stopped)
+			c.ObserveFleetSessionTurn(ctx, "box", stopped, previous, assistantwire.TriageConfig{}, stopped.UpdatedAt)
+			if got := healthState(c, "box", "codex"); got.State != HealthBlocked || got.Rev != before.Rev || !got.TerminalReviewNoticeActive {
+				t.Fatalf("unclean working result changed health: %+v", got)
+			}
+		})
 	}
 }
 
