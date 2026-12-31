@@ -1203,9 +1203,9 @@ func (s *Component) saveChannel(ctx context.Context, in proto.ChannelConfig, rev
 	if err := s.checkChannelRuns(c, r, caps, in.ReplaceLaunchers); err != nil {
 		return err
 	}
-	// Explicit replacements and launcher folds are new persisted values and cannot carry userinfo. An untouched
-	// historical channel proxy is existing data and survives unrelated saves.
-	if proxyExplicit || len(in.ReplaceLaunchers) > 0 {
+	// Explicit replacements and proxy values supplied by folded launchers are new persisted values and cannot carry
+	// userinfo. An untouched historical channel proxy is existing data and survives an unrelated launcher fold.
+	if proxyExplicit || c.Proxy != oldProxy {
 		if err := checkStoredChannelProxy(c); err != nil {
 			return err
 		}

@@ -678,7 +678,13 @@ func (c *Component) SaveLauncher(ctx context.Context, in LauncherInput, old *Sto
 				return StoredLauncher{}, err
 			}
 		}
-		if err := checkAPITransport(in.Kind, in.API, proxy, noProxy, hasHeaders); err != nil {
+		transportProxy := proxy
+		if proxyPreserved {
+			// A preserved legacy proxy is not a newly supplied transport value. Still validate other newly supplied
+			// routing fields such as no_proxy without requiring the historical proxy to match today's URL spelling.
+			transportProxy = ""
+		}
+		if err := checkAPITransport(in.Kind, in.API, transportProxy, noProxy, hasHeaders); err != nil {
 			return StoredLauncher{}, err
 		}
 	}

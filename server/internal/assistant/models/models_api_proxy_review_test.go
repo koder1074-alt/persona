@@ -109,6 +109,98 @@ func TestReviewHistoricalProxyCredentialsAreHiddenAndRepairable(t *testing.T) {
 	}
 }
 
+func TestReviewFoldedLaunchersOnlyValidateChangedChannelProxy(t *testing.T) {
+	secretURL := "http://user:" + reviewProxyPassword + "@proxy.example.com:8080"
+	for _, tc := range []struct {
+		name        string
+		channelURL  string
+		launcherURL string
+		wantErr     error
+	}{
+		{name: "preserved credentialed channel proxy survives unrelated fold", channelURL: secretURL},
+		{name: "folded launcher changing proxy is rejected", launcherURL: secretURL, wantErr: ErrProxyCredentials},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, h, _ := modelService(t)
+			ctx := context.Background()
+			key, err := s.SealKey("synthetic-key")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PutSetting(ctx, ExecChannelsKey, []StoredChannel{{
+				Name: "legacy", BaseURL: "http://gateway.example.com", Proxy: tc.channelURL, KeySealed: key,
+				Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages, API: true}},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			putLaunchers(t, s, StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
+				Name: "folded", Kind: "api", API: "messages", BaseURL: "http://gateway.example.com", Model: "m", Proxy: tc.launcherURL,
+			}})
+			body := `{"name":"legacy","base_url":"http://gateway.example.com","proxy_changed":false,` +
+				`"endpoints":[{"protocol":"anthropic_messages","api":true}],"replace_launchers":["folded"]}`
+			code, response := launcherCall(t, h, http.MethodPut, "/api/v1/execution/channels/legacy", body)
+			if tc.wantErr != nil {
+				if code != http.StatusBadRequest || !strings.Contains(response, tc.wantErr.Error()) {
+					t.Fatalf("folded launcher proxy: %d %s", code, response)
+				}
+				return
+			}
+			if code != http.StatusOK {
+				t.Fatalf("fold with preserved channel proxy: %d %s", code, response)
+			}
+			catalog, err := s.ReadChannelCatalog(ctx)
+			if err != nil || len(catalog) != 1 || catalog[0].Proxy != secretURL {
+				t.Fatalf("catalog=%+v err=%v", catalog, err)
+			}
+		})
+	}
+}
+
+func TestReviewPreservedLegacyLauncherProxySkipsOnlyTransportShapeCheck(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, raw, mask string
+	}{
+		{name: "scheme-less", raw: "user:" + reviewProxyPassword + "@proxy.example.com:8080", mask: "proxy.example.com:8080"},
+		{name: "protocol-relative", raw: "//user:" + reviewProxyPassword + "@proxy.example.com:8080", mask: "//proxy.example.com:8080"},
+	} {
+		for _, preserve := range []struct {
+			name, fields string
+		}{
+			{name: "omitted", fields: ""},
+			{name: "echoed mask", fields: `"proxy":` + strconv.Quote(tc.mask) + `,"proxy_changed":false,`},
+		} {
+			t.Run(tc.name+"/"+preserve.name, func(t *testing.T) {
+				s, h, _ := modelService(t)
+				key, err := s.SealKey("synthetic-key")
+				if err != nil {
+					t.Fatal(err)
+				}
+				putLaunchers(t, s, StoredLauncher{KeySealed: key, ManagedLauncher: proto.ManagedLauncher{
+					Name: "legacy", Kind: "api", API: "chat", BaseURL: "http://gateway.example.com", Model: "m", Proxy: tc.raw,
+				}})
+				body := `{"display_name":"Unrelated edit","kind":"api","api":"chat",` + preserve.fields +
+					`"base_url":"http://gateway.example.com","model":"m"}`
+				if code, response := launcherCall(t, h, http.MethodPut, "/api/v1/launchers/legacy", body); code != http.StatusOK {
+					t.Fatalf("preserve legacy proxy: %d %s", code, response)
+				}
+				stored := s.StoredLaunchers(ctx)
+				if len(stored) != 1 || stored[0].Proxy != tc.raw {
+					t.Fatalf("stored launchers=%+v, want proxy %q", stored, tc.raw)
+				}
+
+				newProxy := "proxy.example.com:8080"
+				body = `{"kind":"api","api":"chat","base_url":"http://gateway.example.com","model":"m","proxy":` +
+					strconv.Quote(newProxy) + `,"proxy_changed":true}`
+				code, response := launcherCall(t, h, http.MethodPut, "/api/v1/launchers/legacy", body)
+				if code != http.StatusBadRequest || !strings.Contains(response, ErrProxy.Error()) {
+					t.Fatalf("new invalid proxy: %d %s", code, response)
+				}
+			})
+		}
+	}
+}
+
 func TestReviewProxyAuthorityAndPortValidatedBeforeBypass(t *testing.T) {
 	for _, tc := range []struct{ name, raw string }{
 		{name: "empty host", raw: "http://:8080"},
