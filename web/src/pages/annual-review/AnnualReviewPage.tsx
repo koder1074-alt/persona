@@ -27,7 +27,7 @@ import { setCurrentNavTitle } from "../../lib/nav-stack";
 import { formatTokens, USAGE_COLOR } from "../../lib/tokens";
 import { projectName, sharePercent } from "../../lib/usage-projects";
 import { AgentMark } from "../../ui/AgentMark";
-import { IconButton, Spinner } from "../../ui/atoms";
+import { cx, IconButton, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { TabPanel, Tabs, type TabItem } from "../../ui/Tabs";
 import { useDark } from "../../ui/use-dark";
@@ -84,6 +84,7 @@ interface BreakdownRow {
   label: string;
   tokens: number;
   agent?: string;
+  unsplitAgent?: boolean;
 }
 
 export function AnnualReviewContent({
@@ -185,12 +186,16 @@ export function AnnualReviewContent({
   const rows: BreakdownRow[] = useMemo(() => {
     switch (tab) {
       case "agents":
-        return review.agents.slice(0, MAX_BREAKDOWN_ITEMS).map((a) => ({
-          key: `agent:${a.agent}`,
-          label: agentName(a.agent),
-          tokens: a.total_tokens,
-          agent: a.agent,
-        }));
+        return review.agents.slice(0, MAX_BREAKDOWN_ITEMS).map((a) => {
+          const unsplit = !a.agent.trim();
+          return {
+            key: unsplit ? "agent-unsplit" : `agent:${a.agent}`,
+            label: unsplit ? t("tokencalendar.not_split") : agentName(a.agent),
+            tokens: a.total_tokens,
+            agent: unsplit ? undefined : a.agent,
+            unsplitAgent: unsplit,
+          };
+        });
       case "machines":
         return review.machines.slice(0, MAX_BREAKDOWN_ITEMS).map((m) => ({
           key: `machine:${m.id}`,
@@ -437,7 +442,7 @@ export function AnnualReviewContent({
                   <div className="ar-rank-meta">
                     <span className="ar-rank-name">
                       {row.agent !== undefined && <AgentMark agent={row.agent} size={18} decorative />}
-                      <span className="ar-rank-name-text">{row.label}</span>
+                      <span className={cx("ar-rank-name-text", row.unsplitAgent && "ar-rank-name-unsplit")}>{row.label}</span>
                     </span>
                     <span className="ar-rank-nums">
                       <span className="ar-rank-tokens">{formatTokens(row.tokens)}</span>

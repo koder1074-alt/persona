@@ -474,6 +474,68 @@ func TestAnnualReviewAggregationAndConservation(t *testing.T) {
 	}
 }
 
+func TestAnnualReviewKeepsUnsplitAgentSeparateFromClaude(t *testing.T) {
+	loc := time.FixedZone("UTC", 0)
+	st := &annualReviewMemStore{
+		usageMemStore: &usageMemStore{memStore: newMemStore(), done: make(chan struct{}, 1)},
+		rows: []annualReviewRow{
+			{at: time.Date(2026, time.January, 2, 10, 0, 0, 0, loc), machine: "m1", agent: "",
+				tokens: devicewire.UsageTokens{Input: 100, Output: 20, CacheRead: 300, CacheWrite: 40, Requests: 2}},
+			{at: time.Date(2026, time.January, 2, 10, 30, 0, 0, loc), machine: "m1", agent: "   ",
+				tokens: devicewire.UsageTokens{Input: 20, Output: 5, CacheRead: 60, CacheWrite: 10, Requests: 1}},
+			{at: time.Date(2026, time.January, 2, 11, 0, 0, 0, loc), machine: "m1", agent: "claude",
+				tokens: devicewire.UsageTokens{Input: 50, Output: 30, CacheRead: 100, CacheWrite: 10, Requests: 1}},
+			{at: time.Date(2026, time.January, 2, 12, 0, 0, 0, loc), machine: "m1", agent: " Claude-Code ",
+				tokens: devicewire.UsageTokens{Input: 25, Output: 5, CacheRead: 50, CacheWrite: 5, Requests: 1}},
+			{at: time.Date(2026, time.January, 2, 13, 0, 0, 0, loc), machine: "m1", agent: "codex",
+				tokens: devicewire.UsageTokens{Input: 200, Output: 50, CacheRead: 0, CacheWrite: 0, Requests: 3}},
+			{at: time.Date(2026, time.January, 2, 14, 0, 0, 0, loc), machine: "m1", agent: "agy",
+				tokens: devicewire.UsageTokens{Input: 100, Output: 25, CacheRead: 50, CacheWrite: 25, Requests: 2}},
+		},
+	}
+	d := newTestDevices(t)
+	d.opts.Store = st
+	d.opts.Location = func() *time.Location { return loc }
+
+	got, err := d.annualReview(context.Background(), 2026, time.Date(2026, time.December, 31, 12, 0, 0, 0, loc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TotalTokens != 1280 {
+		t.Fatalf("total tokens = %d, want 1280", got.TotalTokens)
+	}
+	if len(got.Agents) != 4 {
+		t.Fatalf("agents = %+v, want unsplit, claude, codex, and agy", got.Agents)
+	}
+	unsplit, claude, codex, agy := got.Agents[0], got.Agents[1], got.Agents[2], got.Agents[3]
+	if unsplit.Agent != "" || unsplit.TotalTokens != 555 || unsplit.Input != 120 || unsplit.Output != 25 ||
+		unsplit.CacheRead != 360 || unsplit.CacheWrite != 50 {
+		t.Fatalf("unsplit bucket = %+v, want empty and whitespace legacy rows summed", unsplit)
+	}
+	if claude.Agent != "claude" || claude.TotalTokens != 275 || claude.Input != 75 || claude.Output != 35 ||
+		claude.CacheRead != 150 || claude.CacheWrite != 15 {
+		t.Fatalf("claude bucket = %+v, want named Claude Code spellings summed without unsplit history", claude)
+	}
+	if codex.Agent != "codex" || codex.TotalTokens != 250 || agy.Agent != "agy" || agy.TotalTokens != 200 {
+		t.Fatalf("other agent buckets = codex %+v, agy %+v", codex, agy)
+	}
+	if got.Agents[0].Agent != "" || got.Agents[1].Agent != "claude" || got.Agents[2].Agent != "codex" || got.Agents[3].Agent != "agy" {
+		t.Fatalf("agent order = %+v, want descending tokens then key", got.Agents)
+	}
+	const wantUnsplitShare = float64(555) / 1280
+	const wantClaudeShare = float64(275) / 1280
+	const wantCodexShare = float64(250) / 1280
+	const wantAgyShare = float64(200) / 1280
+	if share(unsplit.TotalTokens, got.TotalTokens) != wantUnsplitShare ||
+		share(claude.TotalTokens, got.TotalTokens) != wantClaudeShare ||
+		share(codex.TotalTokens, got.TotalTokens) != wantCodexShare || share(agy.TotalTokens, got.TotalTokens) != wantAgyShare ||
+		share(unsplit.TotalTokens+claude.TotalTokens+codex.TotalTokens+agy.TotalTokens, got.TotalTokens) != 1 {
+		t.Fatalf("agent shares do not add to one: unsplit=%v claude=%v codex=%v agy=%v",
+			share(unsplit.TotalTokens, got.TotalTokens), share(claude.TotalTokens, got.TotalTokens),
+			share(codex.TotalTokens, got.TotalTokens), share(agy.TotalTokens, got.TotalTokens))
+	}
+}
+
 // TestAnnualReviewNoDBFallback verifies that without a database store, GET aggregates in-memory buckets with
 // stored=false and should_auto_show=false, and PUT persists seen_year monotonically in memory.
 func TestAnnualReviewNoDBFallback(t *testing.T) {

@@ -541,6 +541,10 @@
   white-space: nowrap;
 }
 
+.ar-rank-name-unsplit {
+  color: var(--ar-ink-3);
+}
+
 .ar-rank-nums {
   display: inline-flex;
   align-items: baseline;

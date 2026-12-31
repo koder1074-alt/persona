@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentdesc"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -92,6 +94,19 @@ func annualReviewTokens(t devicewire.UsageTokens) devicewire.AnnualReviewTokens 
 		CacheRead:   t.CacheRead,
 		CacheWrite:  t.CacheWrite,
 	}
+}
+
+// annualReviewAgentKey folds non-empty spellings of one Agent into its canonical family. Empty/whitespace usage stays
+// its own "not split before agents were kept apart" bucket: that history may contain several agents.
+func annualReviewAgentKey(agent string) string {
+	agent = strings.TrimSpace(agent)
+	if agent == "" {
+		return ""
+	}
+	if d, ok := agentdesc.DescriptorForFamily(agent); ok {
+		return string(d.Identity.Family)
+	}
+	return strings.ToLower(agent)
 }
 
 func (d *Devices) annualReviewSeenYearRead(ctx context.Context) (int, error) {
@@ -201,7 +216,7 @@ func (d *Devices) annualReview(ctx context.Context, year int, now time.Time) (de
 		addTokens(&dayTotals[s.Span], t)
 		mIdx := int(bounds[s.Span].In(loc).Month()) - 1
 		addTokens(&monthTotals[mIdx], t)
-		agents.add(s.Agent, t)
+		agents.add(annualReviewAgentKey(s.Agent), t)
 		machines.add(s.Machine, t)
 		models.add(usageModelKey(s.Model), t)
 

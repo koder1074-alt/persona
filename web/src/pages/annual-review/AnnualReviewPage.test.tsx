@@ -184,6 +184,61 @@ describe("AnnualReviewPage", () => {
     expect(mocks.navigate).toHaveBeenCalledWith("/machines", true);
   });
 
+  it("shows legacy unsplit Agent history without a Claude mark and keeps explicit Claude separate", async () => {
+    const review: AnnualReview = {
+      ...REVIEW_FIXTURE,
+      total_tokens: 1_100_000_000,
+      agents: [
+        { agent: "claude", total_tokens: 800_000_000, input: 70_000_000, output: 50_000_000, cache_read: 620_000_000, cache_write: 60_000_000 },
+        { agent: "", total_tokens: 300_000_000, input: 10_000_000, output: 5_000_000, cache_read: 270_000_000, cache_write: 15_000_000 },
+      ],
+    };
+    openAnnualReview(review, { returnTo: "/machines" });
+
+    await act(async () => {
+      root.render(<AnnualReviewPage />);
+      await Promise.resolve();
+    });
+
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-testid="annual-review-breakdown-row"]')];
+    const labels = rows.map((row) => row.querySelector(".ar-rank-name-text")?.textContent ?? "");
+    expect(labels).toEqual(["Claude Code", "Not split (before the update)"]);
+    expect(labels.filter((label) => label === "Claude Code")).toHaveLength(1);
+
+    const unsplitRow = rows.find((row) => row.querySelector(".ar-rank-name-text")?.textContent === "Not split (before the update)");
+    const claudeRow = rows.find((row) => row.querySelector(".ar-rank-name-text")?.textContent === "Claude Code");
+    expect(unsplitRow?.querySelector("[data-agent-mark]")).toBeNull();
+    expect(claudeRow?.querySelector('[data-agent-mark="claude"]')).not.toBeNull();
+  });
+
+  it("keeps an unsplit row and a literal unsplit agent key distinct", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const review: AnnualReview = {
+      ...REVIEW_FIXTURE,
+      total_tokens: 1_100_000_000,
+      agents: [
+        { agent: "", total_tokens: 700_000_000, input: 10_000_000, output: 5_000_000, cache_read: 670_000_000, cache_write: 15_000_000 },
+        { agent: "unsplit", total_tokens: 400_000_000, input: 20_000_000, output: 10_000_000, cache_read: 350_000_000, cache_write: 20_000_000 },
+      ],
+    };
+    openAnnualReview(review, { returnTo: "/machines" });
+
+    await act(async () => {
+      root.render(<AnnualReviewPage />);
+      await Promise.resolve();
+    });
+
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-testid="annual-review-breakdown-row"]')];
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.querySelector(".ar-rank-name-text")?.textContent)).toEqual([
+      "Not split (before the update)",
+      "unsplit",
+    ]);
+    const duplicateKeyWarning = consoleError.mock.calls.some((call) => String(call[0] ?? "").includes("same key"));
+    expect(duplicateKeyWarning).toBe(false);
+    consoleError.mockRestore();
+  });
+
   it("expands, edits, resets prompt, and sends one-click annual letter into a dedicated conversation", async () => {
     await initI18n("zh-Hans");
     openAnnualReview(REVIEW_FIXTURE, { returnTo: "/persona" });
