@@ -81,15 +81,18 @@ type LauncherErrorText string
 // EndpointHealth is one protocol endpoint's latest health on a computer, for a channel that serves several protocols:
 // an entry of a launcher health record's endpoints.
 type EndpointHealth struct {
-	Protocol  proto.WireProtocol  `json:"protocol"`
-	Runtime   string              `json:"runtime,omitempty"`
-	Launcher  string              `json:"launcher,omitempty"`
-	State     LauncherHealthState `json:"state"`
-	Kind      LauncherErrorKind   `json:"kind,omitempty"`
-	Error     LauncherErrorText   `json:"error,omitempty"`
-	Model     string              `json:"model,omitempty"`
-	Millis    int                 `json:"millis,omitempty"`
-	CheckedAt time.Time           `json:"checked_at"`
+	Protocol proto.WireProtocol  `json:"protocol"`
+	Runtime  string              `json:"runtime,omitempty"`
+	Launcher string              `json:"launcher,omitempty"`
+	State    LauncherHealthState `json:"state"`
+	Kind     LauncherErrorKind   `json:"kind,omitempty"`
+	Error    LauncherErrorText   `json:"error,omitempty"`
+	Model    string              `json:"model,omitempty"`
+	// LimitModels are the concrete Antigravity model keys (model:<id>) for this endpoint's usage-limit failure.
+	// A missing/empty list means the endpoint's quota evidence is account-wide or unattributed.
+	LimitModels []string  `json:"limit_models,omitempty"`
+	Millis      int       `json:"millis,omitempty"`
+	CheckedAt   time.Time `json:"checked_at"`
 }
 
 // ModelCapacityCooldown is one active short-lived per-model capacity or transient

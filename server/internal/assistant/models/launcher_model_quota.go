@@ -23,7 +23,43 @@ func (r LauncherHealth) AgyModelScopedQuota() bool {
 	if !r.AgyQuota() {
 		return false
 	}
-	return slices.ContainsFunc(r.LimitModels, func(model string) bool { return strings.TrimSpace(model) != "" })
+	if len(r.Endpoints) == 0 {
+		return hasConcreteAgyModelID(r.LimitModels)
+	}
+
+	// A parent record can aggregate several protocols and retain the winning usage-limit endpoint's model list.
+	// Do not infer that scope for another failing protocol: every currently failing endpoint must carry its own
+	// concrete model evidence before the whole channel is treated as model-limited.
+	failing := 0
+	for _, ep := range r.Endpoints {
+		if !endpointHealthActive(ep) {
+			continue
+		}
+		failing++
+		if !hasConcreteAgyModelID(ep.LimitModels) {
+			return false
+		}
+	}
+	return failing > 0
+}
+
+func hasConcreteAgyModelID(models []string) bool {
+	return slices.ContainsFunc(models, func(model string) bool {
+		id, ok := strings.CutPrefix(strings.TrimSpace(model), "model:")
+		return ok && strings.TrimSpace(id) != ""
+	})
+}
+
+func endpointHealthActive(ep assistantwire.EndpointHealth) bool {
+	switch ep.State {
+	case assistantwire.LauncherHealthFailing, assistantwire.LauncherHealthRepairing, assistantwire.LauncherHealthBlocked:
+	default:
+		return false
+	}
+	if ep.Kind == assistantwire.LauncherErrorKind(ErrKindUsageLimit) {
+		return true
+	}
+	return ep.CheckedAt.IsZero() || time.Since(ep.CheckedAt) < HealthStale
 }
 
 func sessionLimitModels(sess proto.Session, text string) []string {

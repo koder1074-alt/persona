@@ -583,7 +583,16 @@ func sanitizeLauncherHealth(r LauncherHealth) (LauncherHealth, bool) {
 			epClean.Kind = assistantwire.LauncherErrorKind(stripNUL(string(ep.Kind)))
 			epClean.Error = assistantwire.LauncherErrorText(stripNUL(string(ep.Error)))
 			epClean.Model = stripNUL(ep.Model)
-			if epClean != ep {
+			if len(epClean.LimitModels) > 0 {
+				cleanedModels := make([]string, len(epClean.LimitModels))
+				for j, model := range epClean.LimitModels {
+					cleanedModels[j] = stripNUL(model)
+				}
+				epClean.LimitModels = cleanedModels
+			}
+			if !slices.Equal(epClean.LimitModels, ep.LimitModels) ||
+				epClean.Protocol != ep.Protocol || epClean.Runtime != ep.Runtime || epClean.Launcher != ep.Launcher ||
+				epClean.State != ep.State || epClean.Kind != ep.Kind || epClean.Error != ep.Error || epClean.Model != ep.Model {
 				if eps == nil {
 					eps = slices.Clone(r.Endpoints)
 				}

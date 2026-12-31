@@ -8,7 +8,7 @@ import { formatDate, t } from "../../i18n";
 import { api, credentialOwner, enc, errorText, subscribeCredentialOwner } from "../../lib/api";
 import { channelLabel } from "../../lib/execution";
 import { blockReason } from "../../lib/launcher-health";
-import { launcherBlockedReason, launcherErrorText, launcherFailing, launcherModelLimited, launcherNotLoggedIn, type LauncherHealthRecord } from "../../lib/machine-alerts";
+import { launcherBlockedReason, launcherEndpointFailing, launcherEndpointModelLimited, launcherErrorText, launcherFailing, launcherModelLimited, launcherNotLoggedIn, type LauncherHealthRecord } from "../../lib/machine-alerts";
 import { providerTitle } from "../../lib/provider-names";
 import { relativeTime } from "../../lib/relative-time";
 import { navigate } from "../../lib/router";
@@ -190,8 +190,8 @@ export function LauncherSection({ machine, records, onRecords, onReload }: { mac
               {(r.endpoints?.length ?? 0) > 0 && (
                 <div className="mt-1 flex flex-wrap gap-1" data-testid="endpoint-health-list">
                   {r.endpoints!.map((ep) => (
-                    <Pill key={ep.protocol} size="sm" tone={ep.state === "ok" ? "green" : launcherFailing(ep) ? "red" : launcherModelLimited(ep) ? "orange" : undefined}>
-                      {ep.protocol} · {ep.state === "ok" ? t("machines-alerts.launcher_ok") : launcherModelLimited(ep) ? t("machines-alerts.launcher_model_limited") : t("machines-alerts.launcher_failing")}
+                    <Pill key={ep.protocol} size="sm" tone={ep.state === "ok" ? "green" : launcherEndpointFailing(r, ep) ? "red" : launcherEndpointModelLimited(r, ep) ? "orange" : undefined}>
+                      {ep.protocol} · {ep.state === "ok" ? t("machines-alerts.launcher_ok") : launcherEndpointModelLimited(r, ep) ? t("machines-alerts.launcher_model_limited") : t("machines-alerts.launcher_failing")}
                     </Pill>
                   ))}
                 </div>

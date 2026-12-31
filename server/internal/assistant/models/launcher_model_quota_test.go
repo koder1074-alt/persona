@@ -1074,6 +1074,63 @@ func TestAGYPartialQuotaDoesNotDragDownHealthySiblingPaths(t *testing.T) {
 		}
 	})
 
+	t.Run("MachineHealthSummary requires every active endpoint to be model-scoped", func(t *testing.T) {
+		s, _ := launcherHealthHub(t)
+		ctx := t.Context()
+		now := time.Now().UTC()
+		seed := func(endpoints []assistantwire.EndpointHealth) {
+			s.RecordHealth(ctx, "l4", "agy", HealthResult{
+				Agent: "agy", Kind: ErrKindUsageLimit,
+				Err: "Third-party quota reached. Resets in 72h.", Source: HealthSourceSession,
+			})
+			editHealth(s, "l4", "agy", func(r *LauncherHealth) {
+				r.State = HealthFailing
+				r.Kind = ErrKindUsageLimit
+				r.CheckedAt = now
+				r.LimitModels = []string{"model:gemini-4-carbon"}
+				r.Endpoints = endpoints
+			})
+		}
+		authEp := assistantwire.EndpointHealth{
+			Protocol: "anthropic_messages", Runtime: "claude", Launcher: "agy",
+			State: assistantwire.LauncherHealthFailing, Kind: assistantwire.LauncherErrorKind(ErrKindAuth),
+			CheckedAt: now,
+		}
+		quotaEp := func(model string) assistantwire.EndpointHealth {
+			return assistantwire.EndpointHealth{
+				Protocol: "openai_responses", Runtime: "codex", Launcher: "agy-codex",
+				State: assistantwire.LauncherHealthFailing, Kind: assistantwire.LauncherErrorKind(ErrKindUsageLimit),
+				LimitModels: []string{model}, CheckedAt: now,
+			}
+		}
+
+		seed([]assistantwire.EndpointHealth{quotaEp("model:gemini-4-carbon"), authEp})
+		failed, names, _, loaded := s.MachineHealthSummary(ctx, "l4")
+		if !loaded || len(failed) != 1 || len(names) != 1 || names[0] != "agy" {
+			t.Fatalf("non-quota endpoint failure was hidden: failed=%+v names=%v loaded=%v", failed, names, loaded)
+		}
+
+		seed([]assistantwire.EndpointHealth{quotaEp("model:gemini-4-carbon"), quotaEp("model:gemini-4-neon-high")})
+		failed, names, _, loaded = s.MachineHealthSummary(ctx, "l4")
+		if !loaded || len(failed) != 0 || len(names) != 0 {
+			t.Fatalf("all model-scoped endpoints should suppress channel alert: failed=%+v names=%v loaded=%v", failed, names, loaded)
+		}
+
+		seed([]assistantwire.EndpointHealth{quotaEp("model:"), quotaEp("model:gemini-4-neon-high")})
+		failed, names, _, loaded = s.MachineHealthSummary(ctx, "l4")
+		if !loaded || len(failed) != 1 || names[0] != "agy" {
+			t.Fatalf("blank model: endpoint was treated as model-scoped: failed=%+v names=%v loaded=%v", failed, names, loaded)
+		}
+
+		staleAuth := authEp
+		staleAuth.CheckedAt = now.Add(-HealthStale - time.Minute)
+		seed([]assistantwire.EndpointHealth{quotaEp("model:gemini-4-carbon"), staleAuth})
+		failed, names, _, loaded = s.MachineHealthSummary(ctx, "l4")
+		if !loaded || len(failed) != 0 || len(names) != 0 {
+			t.Fatalf("stale non-quota endpoint should not block model-scoped suppression: failed=%+v names=%v loaded=%v", failed, names, loaded)
+		}
+	})
+
 	t.Run("FallbackRestoreBlocked with empty model checks default model instead of blocking all AGY", func(t *testing.T) {
 		s, _ := launcherHealthHub(t)
 		s.CacheLauncherModelRows(ctx, "l4", "agy", []proto.AgentModel{

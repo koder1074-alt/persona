@@ -268,7 +268,7 @@ set `default` if you want it to wait for your approval at every step. Member hub
 - A state change broadcasts a `launcher_health` event (`{type, record}`, only to connected clients, not a push).
   The "decisions / blocked / progress" board reads `state=blocked` records, or subscribes to this event, to list what is blocked.
 
-`state=failing` and `state=blocked` filter the raw health state, so an Antigravity model-scoped quota record remains available to quota/model views. Whole-machine `failing_launchers` summaries and Web channel-alert counts exclude only records naming at least one concrete `limit_models` entry; a missing/empty model list remains an account-wide or unattributed whole-channel failure. This does not change the raw wire filter.
+`state=failing` and `state=blocked` filter the raw health state, so an Antigravity model-scoped quota record remains available to quota/model views. Whole-machine `failing_launchers` summaries and Web channel-alert counts exclude a channel only when every active protocol endpoint carries its own concrete `model:<id>` entry in `endpoints[].limit_models`. A parent `limit_models` list is not inherited by another failing protocol endpoint; a missing/empty endpoint list, a blank `model:` prefix, or a separate auth/timeout failure keeps the channel in whole-channel alerts. This does not change the raw wire filter.
 
 ## In the App
 

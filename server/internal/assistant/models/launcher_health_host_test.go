@@ -942,3 +942,66 @@ func TestRecordHealthPreservesAGYPerModelQuotaForChannelAndManagedLaunchers(t *t
 		}
 	})
 }
+
+func TestMultiProtocolAGYEndpointQuotaEvidenceStaysEndpointScoped(t *testing.T) {
+	s, f := launcherHealthHubL2(t)
+	ctx := context.Background()
+	f.mu.Lock()
+	f.sessions["worker"] = nil
+	f.devices = []assistantwire.Device{{ID: "worker", Name: "Worker", Online: true, Reachable: true, ClaudeVersion: "2.1.50"}}
+	f.zshrc = map[string][]proto.Launcher{
+		"worker": {{Name: "claude", Source: "builtin", Agent: "claude"}, {Name: "codex", Source: "zshrc", Agent: "codex"}},
+	}
+	f.mu.Unlock()
+
+	if err := s.SaveChannel(ctx, proto.ChannelConfig{
+		Name: "relay", BaseURL: "https://gw.example", APIKey: "test-key", Share: "all",
+		Endpoints: []proto.ChannelEndpoint{
+			{Protocol: proto.ProtocolAnthropicMessages},
+			{Protocol: proto.ProtocolOpenAIResponses, BaseURL: "https://gw.example/v1"},
+		},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	catalog, _ := s.ReadChannelCatalog(ctx)
+	catalog[0].AliasNames = []ChannelAliasName{{Runtime: "claude", Name: "relay"}, {Runtime: "codex", Name: "relay-codex"}}
+	if err := s.PutSetting(ctx, ExecChannelsKey, catalog); err != nil {
+		t.Fatal(err)
+	}
+	s.execChannels.Set(catalog)
+
+	reset := time.Now().UTC().Add(2 * time.Hour)
+	s.RecordHealth(ctx, "worker", "relay", HealthResult{
+		Agent: "agy", Model: "gemini-4-carbon", Kind: ErrKindUsageLimit,
+		Err: "Individual quota reached. Resets in 2h.", ResetsAt: &reset, Source: HealthSourceSession,
+	})
+	s.RecordHealth(ctx, "worker", "relay-codex", HealthResult{
+		Agent: "codex", Kind: ErrKindAuth, Err: "API Error: 401 invalid api key", Source: HealthSourceCheck,
+	})
+
+	h, ok := s.LauncherHealth(ctx, "worker", "relay")
+	if !ok {
+		t.Fatal("channel health missing")
+	}
+	var quotaEp, authEp *assistantwire.EndpointHealth
+	for i := range h.Endpoints {
+		switch h.Endpoints[i].Protocol {
+		case proto.ProtocolAnthropicMessages:
+			quotaEp = &h.Endpoints[i]
+		case proto.ProtocolOpenAIResponses:
+			authEp = &h.Endpoints[i]
+		}
+	}
+	if quotaEp == nil || authEp == nil {
+		t.Fatalf("endpoints = %+v", h.Endpoints)
+	}
+	if len(quotaEp.LimitModels) != 1 || quotaEp.LimitModels[0] != "model:gemini-4-carbon" {
+		t.Fatalf("quota endpoint models = %v, want concrete model key", quotaEp.LimitModels)
+	}
+	if len(authEp.LimitModels) != 0 {
+		t.Fatalf("auth endpoint retained quota models: %+v", authEp)
+	}
+	if h.AgyModelScopedQuota() {
+		t.Fatalf("separate auth endpoint must keep channel failing: %+v", h)
+	}
+}

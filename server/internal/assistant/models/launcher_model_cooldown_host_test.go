@@ -1,10 +1,14 @@
 package models
 
 import (
+	"cmp"
 	"encoding/json"
+	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -479,4 +483,148 @@ func TestAGYWholeChannelRetestDoesNotSpendUnexpiredModelQuota(t *testing.T) {
 			t.Fatal("manual retest did not force a fresh launcher-list account read")
 		}
 	})
+}
+
+func TestAGYProbeDeferralGatePreservesQuotaAndRejectsLimitedAliasesRapid(t *testing.T) {
+	ctx := t.Context()
+	rapid.Check(t, func(rt *rapid.T) {
+		s, f := launcherHealthHub(t)
+		f.launcherList = append(f.launcherList, agyRuntimeLauncher)
+
+		// A small synthetic catalog keeps alias/window matching fast while exercising every row shape.
+		pool := []string{"carbon", "neon", "hydrogen", "helium", "oxygen"}
+		limitedIDs := rapid.SliceOfN(rapid.SampledFrom(pool), 1, 3).Draw(rt, "limitedModels")
+		slices.SortFunc(limitedIDs, cmp.Compare[string])
+		limitedIDs = slices.Compact(limitedIDs)
+
+		const resetHours = 72
+		distantReset := time.Now().UTC().Add(resetHours * time.Hour).Truncate(time.Second)
+		s.RecordHealth(ctx, "l4", "agy", HealthResult{
+			Agent:    "agy",
+			Model:    limitedIDs[0],
+			Kind:     ErrKindUsageLimit,
+			Err:      "Third-party quota reached. Resets in 72h.",
+			ResetsAt: &distantReset,
+			Source:   HealthSourceSession,
+			At:       time.Now().UTC().Add(-time.Hour),
+		})
+		editHealth(s, "l4", "agy", func(h *LauncherHealth) {
+			h.Fails = 221
+			h.CheckedAt = time.Now().UTC().Add(-time.Hour)
+			h.LimitModels = make([]string, 0, len(limitedIDs))
+			h.LimitResets = map[string]time.Time{}
+			for _, id := range limitedIDs {
+				key := "model:" + id
+				h.LimitModels = append(h.LimitModels, key)
+				h.LimitResets[key] = distantReset
+				h.ModelCooldowns["model:"+id] = modelQuotaCooldown{Failures: 221, CheckedAt: h.CheckedAt}
+			}
+		})
+
+		rowCount := rapid.IntRange(1, len(pool)).Draw(rt, "catalogRows")
+		rows := make([]proto.AgentModel, 0, rowCount)
+		blocked := func(id string) bool {
+			for _, limited := range limitedIDs {
+				if proto.SameLauncherModel(id, limited) {
+					return true
+				}
+			}
+			return false
+		}
+		for i := range rowCount {
+			id := pool[i]
+			row := proto.AgentModel{ID: id}
+			if rapid.Bool().Draw(rt, "alias_"+id) {
+				row.Aliases = []string{"alias-" + id}
+				if rapid.Bool().Draw(rt, "alias_limited_"+id) {
+					row.Aliases = append(row.Aliases, limitedIDs[i%len(limitedIDs)])
+				}
+			}
+			if rapid.Bool().Draw(rt, "default_"+id) {
+				row.Default = true
+			}
+			rows = append(rows, row)
+		}
+		s.CacheLauncherModelRows(ctx, "l4", "agy", rows)
+
+		wantSafe := ""
+		for _, wantDefault := range []bool{true, false} {
+			for _, row := range rows {
+				if row.Default != wantDefault || blocked(row.ID) {
+					continue
+				}
+				if slices.ContainsFunc(row.Aliases, blocked) {
+					continue
+				}
+				wantSafe = row.ID
+				break
+			}
+			if wantSafe != "" {
+				break
+			}
+		}
+
+		var mu sync.Mutex
+		var requested []string
+		f.answerNode(assistantwire.DeviceLaunchersCheck, func(_ string, raw json.RawMessage) (any, error) {
+			var params struct {
+				Model string `json:"model"`
+			}
+			_ = json.Unmarshal(raw, &params)
+			mu.Lock()
+			requested = append(requested, params.Model)
+			mu.Unlock()
+			return proto.LauncherCheck{OK: true, Agent: "agy", Model: params.Model}, nil
+		})
+
+		before := healthState(s, "l4", "agy")
+		beforeChecks := checkedCount(f, "l4/agy")
+		res, got := s.ProbeLauncherHealth(ctx, "l4", "agy")
+		if !got {
+			rt.Fatal("ProbeLauncherHealth did not return an observed result")
+		}
+
+		mu.Lock()
+		gotRequested := append([]string(nil), requested...)
+		mu.Unlock()
+		after := healthState(s, "l4", "agy")
+
+		if wantSafe == "" {
+			if !res.quotaDeferred {
+				rt.Fatalf("expected no-target quota deferral; model=%q requested=%v", res.Model, gotRequested)
+			}
+			if len(gotRequested) != 0 || checkedCount(f, "l4/agy") != beforeChecks {
+				rt.Fatalf("deferred gate sent a check: requested=%v checks before=%d after=%d", gotRequested, beforeChecks, checkedCount(f, "l4/agy"))
+			}
+			if after.Fails != before.Fails || !after.CheckedAt.Equal(before.CheckedAt) ||
+				!slices.Equal(after.LimitModels, before.LimitModels) ||
+				!mapsEqualTime(after.LimitResets, before.LimitResets) {
+				rt.Fatalf("deferred gate changed quota evidence: before=%+v after=%+v", before, after)
+			}
+			return
+		}
+
+		if res.quotaDeferred || len(gotRequested) != 1 || gotRequested[0] != wantSafe {
+			rt.Fatalf("safe candidate gate: deferred=%v requested=%v want=%q", res.quotaDeferred, gotRequested, wantSafe)
+		}
+		if blocked(gotRequested[0]) {
+			rt.Fatalf("probe selected limited alias/model %q from catalog %+v", gotRequested[0], rows)
+		}
+		// The probe itself does not record a result; the caller does. The observed snapshot must still preserve evidence.
+		if !slices.Equal(after.LimitModels, before.LimitModels) || after.Fails != before.Fails {
+			rt.Fatalf("safe probe changed quota evidence before RecordHealth: before=%+v after=%+v", before, after)
+		}
+	})
+}
+
+func mapsEqualTime(a, b map[string]time.Time) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if got, ok := b[k]; !ok || !got.Equal(v) {
+			return false
+		}
+	}
+	return true
 }

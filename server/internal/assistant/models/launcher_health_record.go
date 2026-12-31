@@ -564,18 +564,33 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 	}
 	if target.multiProto && target.protocol != "" {
 		var prevState assistantwire.LauncherHealthState
-		if idx := findEndpointIndex(old.Endpoints, target.protocol); idx >= 0 {
-			prevState = old.Endpoints[idx].State
+		oldEp, hasOldEp := func() (assistantwire.EndpointHealth, bool) {
+			if idx := findEndpointIndex(old.Endpoints, target.protocol); idx >= 0 {
+				return old.Endpoints[idx], true
+			}
+			return assistantwire.EndpointHealth{}, false
+		}()
+		if hasOldEp {
+			prevState = oldEp.State
 		} else if len(old.Endpoints) == 0 && (old.Launcher == "" || old.Launcher == launcher) {
 			prevState = assistantwire.LauncherHealthState(old.State)
 		}
+		var epLimitModels []string
+		if kind == ErrKindUsageLimit {
+			epFold := LauncherHealth{LimitModels: slices.Clone(oldEp.LimitModels)}
+			FoldLimit(&epFold, families, LimitResetOf(r, at))
+			epLimitModels = epFold.LimitModels
+		} else if hasOldEp {
+			epLimitModels = nil
+		}
 		ep := assistantwire.EndpointHealth{
-			Protocol:  target.protocol,
-			Runtime:   cmp.Or(r.Agent, target.runtime),
-			Launcher:  launcher,
-			Model:     r.Model,
-			Millis:    r.Millis,
-			CheckedAt: at,
+			Protocol:    target.protocol,
+			Runtime:     cmp.Or(r.Agent, target.runtime),
+			Launcher:    launcher,
+			Model:       r.Model,
+			LimitModels: epLimitModels,
+			Millis:      r.Millis,
+			CheckedAt:   at,
 		}
 		if r.Ok {
 			ep.State = assistantwire.LauncherHealthOK

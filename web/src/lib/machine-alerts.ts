@@ -52,6 +52,7 @@ export interface EndpointHealthRecord {
   kind?: string;
   error?: string;
   model?: string;
+  limit_models?: string[];
   millis?: number;
   checked_at?: string;
 }
@@ -100,8 +101,45 @@ const isAgyQuotaRecord = (r: ModelQuotaFields): boolean =>
   r.kind === "usage_limit" &&
   (r.agent === "agy" || isAgyName(r.launcher) || isAgyName(r.channel) || isAgyName(r.runtime));
 
-export const launcherModelLimited = (r: ModelQuotaFields): boolean =>
-  isAgyQuotaRecord(r) && (r.limit_models?.some((m) => m.trim().length > 0) ?? false);
+const hasConcreteAgyModelID = (models?: string[]): boolean =>
+  (models ?? []).some((raw) => {
+    const value = raw.trim();
+    const prefix = "model:";
+    return value.startsWith(prefix) && value.slice(prefix.length).trim().length > 0;
+  });
+
+const endpointIsFailing = (ep: EndpointHealthRecord): boolean => {
+  if (ep.state !== "failing" && ep.state !== "blocked" && ep.state !== "repairing") return false;
+  if (ep.kind === "usage_limit") return true;
+  if (!ep.checked_at) return true;
+  const checkedMs = Date.parse(ep.checked_at);
+  return Number.isFinite(checkedMs) && Date.now() - checkedMs < LAUNCHER_HEALTH_STALE_MS;
+};
+
+export const launcherModelLimited = (r: ModelQuotaFields): boolean => {
+  if (!isAgyQuotaRecord(r)) return false;
+  const endpoints = (r as LauncherHealthRecord).endpoints;
+  if (!endpoints?.length) return hasConcreteAgyModelID(r.limit_models);
+  const failing = endpoints.filter(endpointIsFailing);
+  return failing.length > 0 && failing.every((ep) => hasConcreteAgyModelID(ep.limit_models));
+};
+
+/** Endpoint pills lack the parent channel's agent/channel identity; borrow only that scope. The endpoint's own
+ *  limit_models remain the evidence for this protocol. */
+const scopedEndpoint = (parent: LauncherHealthRecord, ep: EndpointHealthRecord): LauncherHealthRecord => ({
+  ...ep,
+  machine: parent.machine,
+  agent: ep.agent ?? parent.agent,
+  launcher: ep.launcher || parent.launcher,
+  channel: ep.channel || parent.channel,
+  endpoints: undefined,
+});
+
+export const launcherEndpointModelLimited = (parent: LauncherHealthRecord, ep: EndpointHealthRecord): boolean =>
+  launcherModelLimited(scopedEndpoint(parent, ep));
+
+export const launcherEndpointFailing = (parent: LauncherHealthRecord, ep: EndpointHealthRecord): boolean =>
+  launcherFailing(scopedEndpoint(parent, ep));
 
 /** True when a failing/repairing/blocked record has passed its validity window (6h HealthStale, or its usage-limit reset).
  *  Always false for ok, not_logged_in, active AGY quota limits, future usage-limit resets, or records without checked_at. */

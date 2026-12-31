@@ -305,12 +305,47 @@ describe("launcherHealthStale and launcherFailing", () => {
     expect(launcherFailing({ ...agyQuota, kind: "auth", checked_at: fresh, resets_at: undefined })).toBe(true);
     expect(launcherFailing({ ...agyQuota, launcher: "claude", agent: "claude", checked_at: fresh, resets_at: futureReset })).toBe(true);
 
-    for (const limitModels of [undefined, [], ["", "   "]]) {
+    for (const limitModels of [undefined, [], ["", "   "], ["model:", " model:   "]]) {
       const accountWide = base({ launcher: "agy", agent: "agy", state: "failing", kind: "usage_limit", checked_at: stale, limit_models: limitModels });
       expect(launcherHealthStale(accountWide, now)).toBe(false);
       expect(launcherModelLimited(accountWide)).toBe(false);
       expect(launcherFailing(accountWide)).toBe(true);
     }
+
+    const multiProtocol = base({
+      launcher: "agy",
+      agent: "agy",
+      state: "failing",
+      kind: "usage_limit",
+      checked_at: fresh,
+      limit_models: ["model:gemini-4-carbon"],
+      endpoints: [
+        { protocol: "anthropic_messages", state: "failing", kind: "usage_limit", checked_at: fresh, limit_models: ["model:gemini-4-carbon"] },
+        { protocol: "openai_responses", state: "failing", kind: "auth", checked_at: fresh },
+      ],
+    });
+    expect(launcherModelLimited(multiProtocol)).toBe(false);
+    expect(launcherFailing(multiProtocol)).toBe(true);
+
+    const allEndpointsModelScoped = {
+      ...multiProtocol,
+      endpoints: [
+        { protocol: "anthropic_messages", state: "failing", kind: "usage_limit", checked_at: fresh, limit_models: ["model:gemini-4-carbon"] },
+        { protocol: "openai_responses", state: "failing", kind: "usage_limit", checked_at: fresh, limit_models: ["model:gemini-4-neon-high"] },
+      ],
+    };
+    expect(launcherModelLimited(allEndpointsModelScoped)).toBe(true);
+    expect(launcherFailing(allEndpointsModelScoped)).toBe(false);
+
+    const blankEndpointModel = {
+      ...allEndpointsModelScoped,
+      endpoints: [
+        { protocol: "anthropic_messages", state: "failing", kind: "usage_limit", checked_at: fresh, limit_models: ["model:"] },
+        { protocol: "openai_responses", state: "failing", kind: "usage_limit", checked_at: fresh, limit_models: ["model:gemini-4-neon-high"] },
+      ],
+    };
+    expect(launcherModelLimited(blankEndpointModel)).toBe(false);
+    expect(launcherFailing(blankEndpointModel)).toBe(true);
 
     // Records without checked_at stay compatible with older hubs and minimal fixtures.
     expect(launcherHealthStale({ state: "failing" }, now)).toBe(false);
