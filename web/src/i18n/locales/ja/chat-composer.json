@@ -24,7 +24,6 @@
   "comment_removed": "コメント {n} を削除しました",
   "file_too_large": "ファイルが大きすぎます（最大200MB）",
   "upload_failed": "アップロードできませんでした：{error}",
-  "suggestion": "{suggestion}（Tabで挿入）",
   "message": "メッセージ",
   "interrupt": "中断",
   "interrupt_hint": "中断（Esc）",

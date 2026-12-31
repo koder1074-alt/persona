@@ -24,7 +24,6 @@
   "comment_removed": "已删除评论 {n}",
   "file_too_large": "文件过大（上限 200 MB）",
   "upload_failed": "上传失败：{error}",
-  "suggestion": "{suggestion}（Tab 填入）",
   "message": "消息",
   "interrupt": "中断",
   "interrupt_hint": "中断（Esc）",

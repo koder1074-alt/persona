@@ -24,7 +24,6 @@
   "comment_removed": "Comment {n} removed",
   "file_too_large": "File is too large (200 MB max)",
   "upload_failed": "Upload failed: {error}",
-  "suggestion": "{suggestion} (Tab to insert)",
   "message": "Message",
   "interrupt": "Interrupt",
   "interrupt_hint": "Interrupt (Esc)",

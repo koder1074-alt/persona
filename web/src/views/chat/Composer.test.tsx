@@ -19,6 +19,7 @@ import { onPermissionPicker } from "../../lib/permissions-command";
 import { t } from "../../i18n";
 import { setPublishedImageLimits } from "../../lib/image-limits";
 import type { CommentImagePicker } from "../../lib/drafts";
+import * as viewport from "../../lib/viewport";
 import { ChatActionsContext } from "./chat-actions";
 import { CommentMarks } from "./CommentMarks";
 
@@ -1038,6 +1039,24 @@ describe("Composer suggestion", () => {
   const show = (o: { working?: boolean; needsYou?: boolean; onSend?: (m: Outgoing) => Promise<boolean> } = {}) =>
     act(() => root.render(<Composer draftKey="s" placeholder="" suggestion="跑一下测试" working={o.working} needsYou={o.needsYou} onSend={o.onSend ?? (async () => true)} />));
   const pill = () => host.querySelector('[data-testid="composer-suggestion"]');
+
+  it("shows the desktop suggestion only in the pill and keeps the placeholder", () => {
+    const finePointer = vi.spyOn(viewport, "hasFinePointer").mockReturnValue(true);
+    try {
+      act(() => root.render(<Composer draftKey="s" placeholder="输入消息" suggestion="跑一下测试" onSend={async () => true} />));
+      const box = host.querySelector<HTMLTextAreaElement>("textarea")!;
+      expect(host.querySelectorAll('[data-testid="composer-suggestion"]')).toHaveLength(1);
+      expect(pill()!.textContent).toContain("跑一下测试");
+      expect(box.placeholder).toBe("输入消息");
+      expect(box.placeholder).not.toContain("跑一下测试");
+
+      act(() => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true })));
+      expect(box.value).toBe("跑一下测试");
+      expect(pill()).toBeNull();
+    } finally {
+      finePointer.mockRestore();
+    }
+  });
 
   it("fills the box on a tap and goes away", () => {
     show();

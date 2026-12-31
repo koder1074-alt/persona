@@ -1961,7 +1961,7 @@ function ComposerBody({
               e.preventDefault();
             }
           }}
-          placeholder={pill && hasFinePointer() ? t("chat-composer.suggestion", { suggestion: pill }) : placeholder}
+          placeholder={placeholder}
           label={editor?.label ?? t("chat-composer.message")}
           style={{
             display: previewing ? "none" : undefined,
