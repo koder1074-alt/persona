@@ -30,6 +30,9 @@ const (
 	HandoverAnswered     = "answered"
 	HandoverNotDelivered = "not_delivered"
 	HandoverGone         = "gone"
+	// HandoverStartUncertain marks a conversation_new whose preassigned start may have run. Unlike a relay-queue
+	// queued row, it has no queue record from which HandoverMarks could learn that delivery is in doubt.
+	HandoverStartUncertain = "start_uncertain"
 )
 
 // handoverMoves are the states a hand-over comes to each state from ("": a send not accepted yet). Nothing else moves
@@ -242,9 +245,18 @@ func (b *HandoverBook) ResolveOpening(asker, actual string) {
 	}
 	b.Mu.Lock()
 	defer b.Mu.Unlock()
+	openings := 0
+	for _, e := range b.Pending {
+		if e.opening && e.From == asker {
+			openings++
+		}
+	}
+	if openings != 1 {
+		return
+	}
 	var found string
 	for id, e := range b.Pending {
-		if !e.opening || e.From != asker || e.To != "" && e.To != actual {
+		if !e.opening || e.From != asker || e.To != "" {
 			continue
 		}
 		if e.To == "" {
@@ -255,9 +267,6 @@ func (b *HandoverBook) ResolveOpening(asker, actual string) {
 			if _, existed := baseline[actual]; existed {
 				continue
 			}
-		}
-		if found != "" {
-			return
 		}
 		found = id
 	}
@@ -275,7 +284,7 @@ func (b *HandoverBook) SettleOpening(id, promised, actual, title string, uncerta
 		return
 	}
 	if promised != "" && uncertain {
-		b.Set(id, HandoverQueued, "", nil)
+		b.Set(id, HandoverQueued, HandoverStartUncertain, nil)
 	}
 }
 
@@ -326,7 +335,11 @@ func (b *HandoverBook) ChangeLocked(id string, now time.Time, change func(e *Han
 
 // Move moves e to state (code: why it was not delivered) when the transition table allows it, and logs the change.
 func (b *HandoverBook) Move(e *Handover, state, code string, now time.Time) bool {
-	if !slices.Contains(handoverMoves[state], e.State) {
+	allowed := slices.Contains(handoverMoves[state], e.State)
+	if state == HandoverAnswered && e.State == HandoverQueued && e.Code == HandoverStartUncertain {
+		allowed = true
+	}
+	if !allowed {
 		return false
 	}
 	e.State, e.Code, e.ChangedAt = state, code, now
@@ -365,11 +378,14 @@ func (b *HandoverBook) WentIn(to, from, id, answers string, at time.Time) {
 				e.ID, shortID(e.From), shortID(e.To))
 			return false
 		}
-		if e.State == HandoverQueued && e.AnswerAt.IsZero() {
+		if e.State == HandoverQueued && e.AnswerAt.IsZero() && e.Code != HandoverStartUncertain {
 			e.AnswerAt = now
 			b.log("hand-over %s from %s to %s: an answer went in while it is in doubt",
 				e.ID, shortID(e.From), shortID(e.To))
 			return true
+		}
+		if e.Code == HandoverStartUncertain {
+			e.AnswerAt = now
 		}
 		return b.Move(e, HandoverAnswered, "", now)
 	})
@@ -465,7 +481,8 @@ func (b *HandoverBook) openToAnswerLocked(from, to string, marks handoverMarks) 
 	})
 	for _, e := range open {
 		claimed := slices.ContainsFunc(answered[e.ID], func(at time.Time) bool { return ClaimHolds(e, at) })
-		if claimed || e.State == HandoverQueued && !inDoubt[e.ID] {
+		startUncertain := e.State == HandoverQueued && e.Code == HandoverStartUncertain
+		if claimed || e.State == HandoverQueued && !startUncertain && !inDoubt[e.ID] {
 			continue
 		}
 		return e.ID

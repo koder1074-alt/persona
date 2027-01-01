@@ -18,4 +18,4 @@
 {{if .External}}来自外部来源「{{ctx .FromTitle}}」（{{ctx .FromID}}），{{.At}}（非用户本人直接发言）：{{else}}来自对话「{{ctx .FromTitle}}」（{{.FromID}}），{{.At}}：{{end}}
 {{ctx .Text}}
 {{end}}</persona-context>
-{{- end}}
+{{- end -}}

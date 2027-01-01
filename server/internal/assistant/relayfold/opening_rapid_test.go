@@ -1,0 +1,347 @@
+package relayfold
+
+import (
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
+)
+
+type openingRapidRecord struct {
+	id          string
+	asker       string
+	actual      string
+	preassigned bool
+	forget      func()
+	answered    bool
+	gone        bool
+}
+
+type openingRapidSM struct {
+	b       *HandoverBook
+	records []*openingRapidRecord
+	claims  map[string]int
+	release map[string][]func()
+	now     time.Time
+}
+
+func newOpeningRapidSM() *openingRapidSM {
+	return &openingRapidSM{
+		b:       newTestHandoverBook(newMemSettings()),
+		claims:  map[string]int{},
+		release: map[string][]func(){},
+		now:     time.Now().UTC(),
+	}
+}
+
+func (m *openingRapidSM) pickRecord(t *rapid.T) *openingRapidRecord {
+	var live []*openingRapidRecord
+	for _, r := range m.records {
+		if !r.gone {
+			live = append(live, r)
+		}
+	}
+	if len(live) == 0 {
+		return nil
+	}
+	return live[rapid.IntRange(0, len(live)-1).Draw(t, "record")]
+}
+
+func (m *openingRapidSM) AddOpening(t *rapid.T) {
+	n := len(m.records)
+	asker := []string{"main", "lead"}[rapid.IntRange(0, 1).Draw(t, "asker")]
+	actual := fmt.Sprintf("child-%d", rapid.IntRange(0, 2).Draw(t, "actual"))
+	preassigned := rapid.Bool().Draw(t, "preassigned")
+	id, forget := m.b.ForOpening(asker, "", "New", asker, fmt.Sprintf("m%d", n))
+	r := &openingRapidRecord{id: id, asker: asker, actual: actual, preassigned: preassigned, forget: forget}
+	if preassigned {
+		m.b.BindOpening(id, actual, "Child")
+	} else {
+		switch rapid.IntRange(0, 2).Draw(t, "baseline") {
+		case 0: // The baseline write has not happened yet.
+		case 1:
+			m.b.NoteOpeningSessions(id, nil, false)
+		case 2:
+			// A complete pre-start inventory includes every child created earlier in the model. Omitting one would
+			// model an impossible "complete" list and let a historical sender look newly created.
+			existing := make([]proto.Session, 0, len(m.records)+1)
+			for _, previous := range m.records {
+				existing = append(existing, proto.Session{SessionID: previous.actual})
+			}
+			actualExisted := false
+			if rapid.Bool().Draw(t, "actual existed") {
+				actualExisted = true
+				existing = append(existing, proto.Session{SessionID: actual})
+			}
+			if !actualExisted && len(m.records) == 0 {
+				existing = append(existing, proto.Session{SessionID: "other-child"})
+			}
+			m.b.NoteOpeningSessions(id, existing, true)
+		}
+	}
+	m.records = append(m.records, r)
+}
+
+func (m *openingRapidSM) Resolve(t *rapid.T) {
+	m.b.Mu.Lock()
+	var pending []*openingRapidRecord
+	for _, r := range m.records {
+		if _, ok := m.b.Pending[r.id]; ok {
+			pending = append(pending, r)
+		}
+	}
+	m.b.Mu.Unlock()
+	if len(pending) > 0 {
+		r := pending[rapid.IntRange(0, len(pending)-1).Draw(t, "pending record")]
+		m.b.ResolveOpening(r.asker, r.actual)
+	}
+}
+
+func (m *openingRapidSM) Claim(t *rapid.T) {
+	r := m.pickRecord(t)
+	if r == nil || r.answered {
+		return
+	}
+	id, release := m.b.ToAnswer(r.actual, r.asker, nil)
+	if id == "" {
+		return
+	}
+	if m.claims[id] != 0 {
+		release()
+		t.Fatalf("handover %s had %d outstanding claims before another claim", id, m.claims[id])
+	}
+	m.claims[id] = 1
+	m.release[id] = append(m.release[id], release)
+}
+
+func (m *openingRapidSM) CompetingClaims(t *rapid.T) {
+	r := m.pickRecord(t)
+	if r == nil || r.answered || m.claims[r.id] != 0 {
+		return
+	}
+	workers := rapid.IntRange(2, 5).Draw(t, "workers")
+	var mu sync.Mutex
+	var winners []func()
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id, release := m.b.ToAnswer(r.actual, r.asker, nil)
+			if id == r.id {
+				mu.Lock()
+				winners = append(winners, release)
+				mu.Unlock()
+			} else if id != "" {
+				release()
+			}
+		}()
+	}
+	wg.Wait()
+	if len(winners) > 1 {
+		for _, release := range winners {
+			release()
+		}
+		t.Fatalf("%d concurrent claims won handover %s", len(winners), r.id)
+	}
+	if len(winners) == 1 {
+		m.claims[r.id] = 1
+		m.release[r.id] = append(m.release[r.id], winners[0])
+	}
+}
+
+func (m *openingRapidSM) ReleaseClaim(t *rapid.T) {
+	r := m.pickRecord(t)
+	if r == nil || len(m.release[r.id]) == 0 {
+		return
+	}
+	last := len(m.release[r.id]) - 1
+	release := m.release[r.id][last]
+	m.release[r.id] = m.release[r.id][:last]
+	release()
+	m.claims[r.id] = 0
+}
+
+func (m *openingRapidSM) ConfirmDelivered(t *rapid.T) {
+	if r := m.pickRecord(t); r != nil {
+		m.b.SettleOpening(r.id, r.actual, r.actual, "Child", false)
+	}
+}
+
+func (m *openingRapidSM) SettleUncertain(t *rapid.T) {
+	r := m.pickRecord(t)
+	if r != nil && r.preassigned {
+		m.b.SettleOpening(r.id, r.actual, "", "", true)
+	}
+}
+
+func (m *openingRapidSM) ConfirmFailed(t *rapid.T) {
+	r := m.pickRecord(t)
+	if r == nil {
+		return
+	}
+	r.forget()
+	for _, release := range m.release[r.id] {
+		release()
+	}
+	r.gone = true
+	delete(m.claims, r.id)
+}
+
+func (m *openingRapidSM) AnswerWentIn(t *rapid.T) {
+	r := m.pickRecord(t)
+	if r == nil || r.gone {
+		return
+	}
+	m.now = m.now.Add(time.Millisecond)
+	for _, release := range m.release[r.id] {
+		release()
+	}
+	m.b.WentIn(r.asker, r.actual, "", r.id, m.now)
+	if e, ok := m.b.Entry(r.id); ok && e.State == HandoverAnswered {
+		r.answered = true
+	}
+	m.claims[r.id] = 0
+	m.release[r.id] = nil
+}
+
+func (m *openingRapidSM) Check(t *rapid.T) {
+	t.Helper()
+	m.b.Mu.Lock()
+	defer m.b.Mu.Unlock()
+	for _, r := range m.records {
+		if r.gone {
+			if _, ok := m.b.Pending[r.id]; ok {
+				t.Fatalf("confirmed failed opening %s remains pending", r.id)
+			}
+			continue
+		}
+		e, pending := m.b.Pending[r.id]
+		if pending {
+			if e.From != r.asker {
+				t.Fatalf("%s asker changed to %q", r.id, e.From)
+			}
+			if e.To != "" && e.To != r.actual {
+				t.Fatalf("%s bound unexpected recipient %q, want %q", r.id, e.To, r.actual)
+			}
+			if e.To != "" && !r.preassigned {
+				baseline, checked := m.b.openingBaselines[r.id]
+				if !checked || baseline == nil {
+					t.Fatalf("%s resolved without a complete baseline", r.id)
+				}
+				if _, existed := baseline[r.actual]; existed {
+					t.Fatalf("%s resolved an ID that existed before the start", r.id)
+				}
+			}
+			continue
+		}
+		e, ok := m.b.M[r.id]
+		if !ok {
+			t.Fatalf("opening %s disappeared without confirmed failure", r.id)
+		}
+		if e.State == HandoverAnswered || e.State == HandoverNotDelivered {
+			if id := m.b.openToAnswerLocked(r.actual, r.asker, nil); id == r.id {
+				t.Fatalf("terminal handover %s remained selectable", r.id)
+			}
+		}
+	}
+}
+
+func TestRapidOpeningHandoverStateMachine(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		m := newOpeningRapidSM()
+		t.Repeat(rapid.StateMachineActions(m))
+	})
+}
+
+func TestUncertainOpeningIsClaimableAndAnsweredOnce(t *testing.T) {
+	st := newMemSettings()
+	b := newTestHandoverBook(st)
+	id, forget := b.ForOpening("main", "child-1", "Child", "main", "m1")
+	defer forget()
+	b.SettleOpening(id, "child-1", "", "", true)
+	e, ok := b.Entry(id)
+	if !ok || e.State != HandoverQueued || e.Code != HandoverStartUncertain {
+		t.Fatalf("uncertain opening = %+v, ok=%v", e, ok)
+	}
+	if !b.HasOpen("child-1", "main", nil) {
+		t.Fatal("uncertain start is not claimable without a relay-queue doubt mark")
+	}
+	claimed, release := b.ToAnswer("child-1", "main", nil)
+	if claimed != id {
+		t.Fatalf("claim = %q, want %q", claimed, id)
+	}
+	release()
+	b.WentIn("main", "child-1", "", id, time.Now().UTC())
+	if e, _ = b.Entry(id); e.State != HandoverAnswered || e.AnswerAt.IsZero() {
+		t.Fatalf("answer settlement = %+v, want answered with answer time", e)
+	}
+	if claimed, _ = b.ToAnswer("child-1", "main", nil); claimed != "" {
+		t.Fatalf("answered uncertain opening was claimed again as %q", claimed)
+	}
+
+	restarted := newTestHandoverBook(st)
+	if !restarted.LoadLocked(t.Context()) {
+		t.Fatal("reload failed")
+	}
+	if e, ok = restarted.Entry(id); !ok || e.State != HandoverAnswered {
+		t.Fatalf("reloaded answer = %+v, ok=%v", e, ok)
+	}
+	if restarted.HasOpen("child-1", "main", nil) {
+		t.Fatal("answered uncertain opening reopened after reload")
+	}
+}
+
+func TestResolveOpeningDoesNotSkipAnotherUnresolvedAttempt(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	ready, forgetReady := b.ForOpening("main", "", "New", "main", "m-ready")
+	defer forgetReady()
+	missing, forgetMissing := b.ForOpening("main", "", "New", "main", "m-missing")
+	defer forgetMissing()
+	b.NoteOpeningSessions(ready, nil, true)
+
+	b.ResolveOpening("main", "child-new")
+	for _, id := range []string{ready, missing} {
+		if got := b.Pending[id]; got.To != "" {
+			t.Fatalf("%s was bound despite another unresolved attempt: %+v", id, got)
+		}
+	}
+}
+
+func TestResolveOpeningDoesNotUseAPreassignedSiblingAsEvidence(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	unbound, forget := b.ForOpening("main", "", "New", "main", "m-legacy")
+	defer forget()
+	preassigned, forgetSibling := b.ForOpening("main", "child-preassigned", "Child", "main", "m-given")
+	defer forgetSibling()
+	b.NoteOpeningSessions(unbound, nil, true)
+
+	b.ResolveOpening("main", "child-preassigned")
+	if got := b.Pending[unbound]; got.To != "" {
+		t.Fatalf("legacy opening was bound from its preassigned sibling: %+v", got)
+	}
+	if got := b.Pending[preassigned]; got.To != "child-preassigned" {
+		t.Fatalf("preassigned sibling changed: %+v", got)
+	}
+}
+
+func TestOrdinaryQueuedHandoverStillNeedsQueueDoubt(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	id, forget := b.For("main", "child-1", "Child", "main", "m1")
+	defer forget()
+	if !b.Set(id, HandoverQueued, "", nil) {
+		t.Fatal("queue")
+	}
+	if b.HasOpen("child-1", "main", nil) {
+		t.Fatal("ordinary queued handover became claimable without inDoubt evidence")
+	}
+	marks := func(string, string) (map[string][]time.Time, map[string]bool) {
+		return nil, map[string]bool{id: true}
+	}
+	if !b.HasOpen("child-1", "main", marks) {
+		t.Fatal("ordinary queued handover with inDoubt evidence is not claimable")
+	}
+}

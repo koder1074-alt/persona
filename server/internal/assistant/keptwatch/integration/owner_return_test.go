@@ -366,6 +366,44 @@ func TestExistingChildDoesNotClaimANewOpeningDuringStart(t *testing.T) {
 	}
 }
 
+func TestUncertainPreassignedStartAnswerWakesMain(t *testing.T) {
+	svc, hub, st := newOwnerReturnService(t, "child")
+	child := "child"
+	book := &relayfold.HandoverBook{}
+	book.Bind(func() relayfold.HandoverStore { return st }, nil)
+	id, forget := book.ForOpening("main", "child", "Child", "main", "owner-1")
+	defer forget()
+	book.SettleOpening(id, "child", "", "", true)
+	h := openOwnerHandover(t, st, "main", "child")
+	if h.ID != id || h.State != relayfold.HandoverQueued || h.Code != relayfold.HandoverStartUncertain {
+		t.Fatalf("uncertain opening = %+v", h)
+	}
+
+	deadlineToolSend(t, svc, child, `{"id":"main","text":"answer after uncertain start"}`)
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "answer after uncertain start") {
+		t.Fatalf("answer after uncertain start was held: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, st)
+	if h = openOwnerHandover(t, st, "main", child); h.State != relayfold.HandoverAnswered || h.AnswerAt.IsZero() {
+		t.Fatalf("answer did not settle uncertain opening: %+v", h)
+	}
+
+	deadlineToolSend(t, svc, child, `{"id":"main","text":"unrelated routine follow-up"}`)
+	var saved struct {
+		Queue map[string][]struct {
+			Answers string `json:"answers"`
+		} `json:"queue"`
+	}
+	if err := json.Unmarshal(st.relaySettingRaw(), &saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range saved.Queue["main"] {
+		if msg.Answers != "" {
+			t.Fatalf("routine message claimed answered opening: %+v", msg)
+		}
+	}
+}
+
 func startedConvID(t *testing.T, text string) string {
 	t.Helper()
 	const prefix = "Started conversation "
