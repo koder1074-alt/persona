@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
@@ -39,6 +40,59 @@ func TestSyncEndsOnlyTheLeadersThatLeft(t *testing.T) {
 	}
 	if changed, relabelled := o.syncFor(t, []string{"stays", "new"}, nil, &told); changed || relabelled || len(told) != 2 {
 		t.Fatalf("the same state again: %v %v %+v", changed, relabelled, told)
+	}
+}
+
+func TestNamesConversation(t *testing.T) {
+	ended := time.Now()
+	for _, tc := range []struct {
+		name string
+		d    *Direction
+		want bool
+	}{
+		{"missing", nil, false}, {"active", &Direction{}, true},
+		{"ended", &Direction{EndedAt: &ended}, false},
+		{"outside", &Direction{Outside: &DirectionOutside{}}, false},
+	} {
+		if got := tc.d.NamesConversation(); got != tc.want {
+			t.Errorf("%s=%v", tc.name, got)
+		}
+	}
+}
+
+type projectReads struct {
+	n        int
+	projects map[string]*kb.Project
+}
+
+func (s *projectReads) Project(slug string) (*kb.Project, bool) {
+	s.n++
+	p, ok := s.projects[slug]
+	return p, ok
+}
+
+func TestDisplayNamesActiveFallbacksAndExclusions(t *testing.T) {
+	ended := time.Now()
+	all := map[string]Direction{
+		"explicit": {Name: "Release direction"}, "project": {Project: "platform"}, "ordinary": {},
+		"ended": {Name: "Ended canonical", EndedAt: &ended}, "outside": {Name: "Outside canonical", Outside: &DirectionOutside{}},
+		"main": {Name: "Main canonical"},
+	}
+	store := &projectReads{projects: map[string]*kb.Project{"platform": {Name: "Platform project"}}}
+	got := DisplayNames(all, []string{"explicit", "project", "ordinary", "ended", "outside", "main"}, "main", false,
+		func(id string) string { return "0102 | kind | Ordinary " + id }, true, store, "")
+	want := map[string]string{"explicit": "Release direction", "project": "Platform project", "ordinary": "Ordinary ordinary"}
+	if !reflect.DeepEqual(got, want) || store.n != 1 {
+		t.Fatalf("names=%v reads=%d", got, store.n)
+	}
+}
+
+func TestDisplayNamesCachesMissingProject(t *testing.T) {
+	store := &projectReads{}
+	all := map[string]Direction{"a": {Project: "missing"}, "b": {Project: "missing"}}
+	names := DisplayNames(all, []string{"a", "b"}, "main", false, func(id string) string { return id + " title" }, true, store, "")
+	if store.n != 1 || names["a"] != "a title" || names["b"] != "b title" {
+		t.Fatalf("reads=%d names=%v", store.n, names)
 	}
 }
 

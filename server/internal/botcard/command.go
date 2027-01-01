@@ -1,6 +1,7 @@
 package botcard
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,6 +35,28 @@ type CommandData interface {
 	SwitchSessionModel(context.Context, assistantwire.ChatModelSwitchReq) (assistantwire.ChatModelSwitchResult, error)
 	StartAgent(ctx context.Context, machine string, params map[string]any) (proto.Session, error)
 	TasksOverview(ctx context.Context) (cards []*Card, fallbacks []string)
+}
+
+// ConversationNamer is implemented by data that can resolve a list without per-row direction lookups.
+type ConversationNamer interface {
+	ConversationNames(sessions []proto.Session, main string) map[string]string
+}
+
+// DisplayNames overlays canonical direction names on ordinary conversation labels.
+func DisplayNames(directions map[string]string, sessions []proto.Session, ordinary func(proto.Session) string) map[string]string {
+	names := make(map[string]string, len(sessions))
+	for _, sess := range sessions {
+		names[sess.SessionID] = cmp.Or(directions[sess.SessionID], ordinary(sess))
+	}
+	return names
+}
+
+// ConversationNames resolves every listed conversation's display name in one batch when supported.
+func ConversationNames(data CommandData, list []proto.Session, main string) map[string]string {
+	if namer, ok := data.(ConversationNamer); ok {
+		return namer.ConversationNames(list, main)
+	}
+	return DisplayNames(nil, list, func(sess proto.Session) string { return data.ConversationName(sess, main) })
 }
 
 // CommandHost is one message's channel: where the message goes, what waits there and how the answer is shown.
@@ -300,8 +323,9 @@ func (c command) talkTo(ctx context.Context, kind string, sess proto.Session, na
 
 func (c command) list(ctx context.Context, rest string) error {
 	list, main := RecentConversations(ctx, c.data)
+	names := ConversationNames(c.data, list, main)
 	if sess, ok := numbered(list, conversationsShown, rest); ok {
-		return c.talkTo(ctx, assistantwire.ChatPersona, sess, listName(c.data.ConversationName(sess, main)))
+		return c.talkTo(ctx, assistantwire.ChatPersona, sess, listName(names[sess.SessionID]))
 	}
 	if len(list) == 0 {
 		c.say(ctx, "no_chats")
@@ -309,7 +333,7 @@ func (c command) list(ctx context.Context, rest string) error {
 	}
 	lines := []string{c.text("recent_chats")}
 	for i, sess := range list[:min(len(list), conversationsShown)] {
-		line := fmt.Sprintf("%d. %s", i+1, listName(c.data.ConversationName(sess, main)))
+		line := fmt.Sprintf("%d. %s", i+1, listName(names[sess.SessionID]))
 		if !sess.UpdatedAt.IsZero() {
 			line += " · " + CommandAgo(c.l, sess.UpdatedAt)
 		}

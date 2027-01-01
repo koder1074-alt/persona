@@ -147,7 +147,7 @@ func (s *Service) conversationTitle(ctx context.Context, machine, session string
 	if !ok {
 		return ""
 	}
-	return conversationName(c, s.settings(ctx).Main)
+	return s.conversationDisplayName(ctx, c, s.settings(ctx))
 }
 
 type channelRead struct {

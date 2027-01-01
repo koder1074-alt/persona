@@ -251,7 +251,7 @@ func (s *Service) backgroundLostWithOpts(ctx context.Context, old, to, web strin
 		title = short(to)
 		if cfg := s.settings(ctx); cfg.MachineID != "" {
 			if c, ok := s.session(ctx, cfg.MachineID, to); ok {
-				title = conversationName(c, cfg.Main)
+				title = s.conversationDisplayName(ctx, c, cfg)
 			}
 		}
 	}

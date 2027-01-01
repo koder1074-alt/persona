@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/channelpace"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	channelbook "github.com/nwverse/persona/server/internal/assistant/conversation/channels"
+	titlebook "github.com/nwverse/persona/server/internal/assistant/conversation/titles"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskfiles"
@@ -462,8 +463,8 @@ func (p channelPorts) DeviceName(ctx context.Context, machine string) (string, s
 	return d.ID, d.Name, true
 }
 func (p channelPorts) MainSetting(ctx context.Context) string { return p.s.settings(ctx).Main }
-func (p channelPorts) ConversationLabel(sess proto.Session, main string) string {
-	return conversationName(sess, main)
+func (p channelPorts) ConversationLabel(ctx context.Context, sess proto.Session, main string) string {
+	return p.s.conversationDisplayName(ctx, sess, p.s.settings(ctx))
 }
 func (p channelPorts) ThreadSessionGet(ctx context.Context, machine, session string) (proto.Session, bool, error) {
 	var res struct {
@@ -584,7 +585,13 @@ func (d channelData) Conversations(ctx context.Context) ([]proto.Session, string
 	return d.s.conversations(ctx, false, "")
 }
 func (d channelData) ConversationName(sess proto.Session, main string) string {
-	return conversationName(sess, main)
+	return d.ConversationNames([]proto.Session{sess}, main)[sess.SessionID]
+}
+func (d channelData) ConversationNames(sessions []proto.Session, main string) map[string]string {
+	ctx := d.s.runCtx()
+	titles, _ := d.s.titles.Snapshot()
+	titles = titlebook.WithLiveSessions(titles, sessions)
+	return botcard.DisplayNames(d.s.directionSessionNames(ctx, d.s.settings(ctx), titles), sessions, func(sess proto.Session) string { return conversationName(sess, main) })
 }
 func (d channelData) Devices(ctx context.Context) []Device { return d.s.devices(ctx) }
 func (d channelData) Device(ctx context.Context, id string) (Device, bool) {

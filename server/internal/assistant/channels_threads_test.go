@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/channelpace"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	channelbook "github.com/nwverse/persona/server/internal/assistant/conversation/channels"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -35,9 +36,7 @@ func TestChannelThreadsGetConversationsOfTheirOwn(t *testing.T) {
 
 	// Raw JSON, as the extension sends it: a host that drops the field would send this to the main chat.
 	var m channel.Message
-	if err := json.Unmarshal([]byte(`{"id":"om_1","text":"first topic","thread":"chat_a:om_1"}`), &m); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, json.Unmarshal([]byte(`{"id":"om_1","text":"first topic","thread":"chat_a:om_1"}`), &m))
 	forward(m)
 	if n := f.sent(); n != 1 {
 		t.Fatalf("a thread's first message started %d conversations, want 1", n)
@@ -52,6 +51,29 @@ func TestChannelThreadsGetConversationsOfTheirOwn(t *testing.T) {
 	if rt, err := s.channelTarget(ctx, "examplechat"); err != nil || !rt.main || rt.session.SessionID != "m1" {
 		t.Fatalf("a thread moved the channel's target: %+v %v", rt, err)
 	}
+	direction := proto.Session{MachineID: "server", SessionID: "direction-1", Assistant: true, Title: "Old child topic"}
+	f.setSessions("server", proto.Session{MachineID: "server", SessionID: "m1", Assistant: true}, direction)
+	setSettings(t, s, func(cfg *Settings) { cfg.Leaders = []string{direction.SessionID} })
+	setDirections(t, s, map[string]*directionowner.Direction{direction.SessionID: {Name: "Searchable direction"}})
+	label, batch := (channelPorts{s}).ConversationLabel(ctx, direction, "m1"), (channelData{s}).ConversationNames([]proto.Session{direction}, "m1")[direction.SessionID]
+	if label != "Searchable direction" || batch != label || s.conversationTitle(ctx, "server", direction.SessionID) != label {
+		t.Fatalf("channel label=%q batch=%q", label, batch)
+	}
+	fallback := proto.Session{MachineID: "server", SessionID: "direction-2", Assistant: true, Title: "0102 | topic | Live child topic"}
+	setSettings(t, s, func(cfg *Settings) { cfg.Leaders = []string{direction.SessionID, fallback.SessionID} })
+	setDirections(t, s, map[string]*directionowner.Direction{direction.SessionID: {Name: "Searchable direction"}, fallback.SessionID: {}})
+	label = (channelPorts{s}).ConversationLabel(ctx, fallback, "m1")
+	batch = (channelData{s}).ConversationNames([]proto.Session{fallback}, "m1")[fallback.SessionID]
+	if label != batch || label != "Live child topic" {
+		t.Fatalf("live fallback label=%q batch=%q", label, batch)
+	}
+	target := channel.Target{Kind: channel.TargetConversation, MachineID: "server", SessionID: direction.SessionID}
+	mustDo(t, s.channels().Update(ctx, channel.View{ID: "examplechat"}, channelbook.NewChange(&target, nil)))
+	if rt, err := s.channelTarget(ctx, "examplechat"); err != nil || rt.label != "Searchable direction" {
+		t.Fatalf("direction target=%+v %v", rt, err)
+	}
+	target.Kind = channel.TargetMain
+	mustDo(t, s.channels().Update(ctx, channel.View{ID: "examplechat"}, channelbook.NewChange(&target, nil)))
 
 	f.setSessions("server", proto.Session{SessionID: "m1", MachineID: "server", Assistant: true},
 		proto.Session{SessionID: first, MachineID: "server", Assistant: true})
@@ -106,9 +128,7 @@ func TestChannelReplyUnbindDuringLookup(t *testing.T) {
 	store := &memStore{}
 	anchor := assistantwire.ChannelAnchor{Contribution: "examplechat", ReplyTo: "old", Sequence: 1}
 	state := storedChannels{ChannelAnchor: channel.Anchors(nil).With("server", "m1", anchor)}
-	if err := store.PutSetting(t.Context(), channelbook.StateKey, state); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, store.PutSetting(t.Context(), channelbook.StateKey, state))
 	service, hub, _ := admissionChannelService(t, true, store)
 	service.channels().ForgetList()
 	hub.answerAppBlocking(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
@@ -198,9 +218,7 @@ func TestChannelReplyUsesLatestConversationAnchor(t *testing.T) {
 	if result.IsError || len(attempts) != 1 || attempts[0].ReplyTo != "latest" || attempts[0].Text != "Final result" {
 		t.Fatalf("reply to latest message: %+v, sends: %+v", result, attempts)
 	}
-	if err := service.ChannelUnbound(ctx, ChannelUnbound{Channel: "examplechat"}); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, service.ChannelUnbound(ctx, ChannelUnbound{Channel: "examplechat"}))
 	checkDiscovery(false)
 	if after, _ := service.mcpChanges.Snapshot(); after == listed {
 		t.Fatal("unbinding the last channel did not refresh tool discovery")
@@ -213,9 +231,7 @@ func TestChannelReplyUsesLatestConversationAnchor(t *testing.T) {
 // Without capabilities.threads the key means nothing: the message goes to the channel's target as before.
 func TestChannelThreadIgnoredWithoutCapability(t *testing.T) {
 	s, f, _ := threadsChannelService(t, false)
-	if err := s.channelForward(context.Background(), "examplechat", channel.Message{ID: "om_1", Text: "hi", Thread: "chat_a:om_1"}); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.channelForward(context.Background(), "examplechat", channel.Message{ID: "om_1", Text: "hi", Thread: "chat_a:om_1"}))
 	if n := f.sent(); n != 0 || lastSendOnceSession(f) != "m1" || boundThread(s, "chat_a:om_1") != "" {
 		t.Fatalf("%d starts, sent to %q, bound %q: want the main chat and no binding", n, lastSendOnceSession(f), boundThread(s, "chat_a:om_1"))
 	}
@@ -225,9 +241,7 @@ func TestChannelThreadIgnoredWithoutCapability(t *testing.T) {
 func TestChannelThreadWhoseConversationIsGoneStartsAnew(t *testing.T) {
 	s, f, _ := threadsChannelService(t, true)
 	s.seedThreadBinding("examplechat", "chat_a:om_1", "server", "deleted")
-	if err := s.channelForward(context.Background(), "examplechat", channel.Message{ID: "om_2", Text: "hi", Thread: "chat_a:om_1"}); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.channelForward(context.Background(), "examplechat", channel.Message{ID: "om_2", Text: "hi", Thread: "chat_a:om_1"}))
 	if got := boundThread(s, "chat_a:om_1"); f.sent() != 1 || got == "" || got == "deleted" {
 		t.Fatalf("%d starts, bound to %q: want a new conversation", f.sent(), got)
 	}
@@ -365,12 +379,8 @@ func TestLarkxBareDMDifferentChatsRouteIndependently(t *testing.T) {
 	s, f := larkxCrossChatService(t, true)
 	msgD := channel.Message{ID: larkxInboundD, Text: "总结昨天的信息"}
 	msgE := channel.Message{ID: larkxInboundE, Text: "总结这个feature-map quick start 是做什么的"}
-	if err := s.channelForward(t.Context(), "larkx", msgD); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.channelForward(t.Context(), "larkx", msgE); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.channelForward(t.Context(), "larkx", msgD))
+	mustDo(t, s.channelForward(t.Context(), "larkx", msgE))
 
 	runs := s.channels().Runs("larkx")
 	if len(runs) != 2 {
@@ -447,12 +457,8 @@ func TestLarkxBareDMRealProjectionOrder(t *testing.T) {
 	s, f := larkxCrossChatService(t, true)
 	msgD := channel.Message{ID: larkxInboundD, Text: "总结昨天的信息"}
 	msgE := channel.Message{ID: larkxInboundE, Text: "总结这个feature-map quick start 是做什么的"}
-	if err := s.channelForward(t.Context(), "larkx", msgD); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.channelForward(t.Context(), "larkx", msgE); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.channelForward(t.Context(), "larkx", msgD))
+	mustDo(t, s.channelForward(t.Context(), "larkx", msgE))
 	if runs := s.channels().Runs("larkx"); len(runs) != 2 {
 		t.Fatalf("real-shape messages were folded: %+v", runs)
 	}
@@ -493,12 +499,8 @@ func TestLarkxBareDMRealProjectionOrder(t *testing.T) {
 func TestLarkxBareDMSameDestinationFolds(t *testing.T) {
 	t.Run("legacy non-thread channel folds bare messages", func(t *testing.T) {
 		s, _, _ := threadsChannelService(t, false)
-		if err := s.channelForward(t.Context(), "examplechat", channel.Message{ID: "m1", Text: "first"}); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.channelForward(t.Context(), "examplechat", channel.Message{ID: "m2", Text: "second"}); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.channelForward(t.Context(), "examplechat", channel.Message{ID: "m1", Text: "first"}))
+		mustDo(t, s.channelForward(t.Context(), "examplechat", channel.Message{ID: "m2", Text: "second"}))
 		runs := s.channels().Runs("examplechat")
 		if len(runs) != 1 {
 			t.Fatalf("same destination must fold, got %d runs: %+v", len(runs), runs)
@@ -522,12 +524,8 @@ func TestLarkxBareDMSameDestinationFolds(t *testing.T) {
 		msg := func(id string) channel.Message {
 			return channel.Message{ID: id, Text: id, Thread: "chat:root"}
 		}
-		if err := s.channelForward(t.Context(), "examplechat", msg("t1")); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.channelForward(t.Context(), "examplechat", msg("t2")); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, s.channelForward(t.Context(), "examplechat", msg("t1")))
+		mustDo(t, s.channelForward(t.Context(), "examplechat", msg("t2")))
 		runs := s.channels().Runs("examplechat")
 		if len(runs) != 1 {
 			t.Fatalf("shared thread must fold, got %d runs: %+v", len(runs), runs)

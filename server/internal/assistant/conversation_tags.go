@@ -235,7 +235,7 @@ func (s *Service) toolConversationTagsSet(ctx context.Context, self string, args
 				return "", "", "", err
 			}
 			target = c
-			return c.MachineID, c.SessionID, conversationName(c, s.settings(ctx).Main), nil
+			return c.MachineID, c.SessionID, s.conversationDisplayName(ctx, c, s.settings(ctx)), nil
 		},
 		func(machine, sid, name string, project json.RawMessage) (string, error) {
 			return s.convProjects.Tool(ctx, convProjectHost{s}, machine, sid, project, func(p string) error {

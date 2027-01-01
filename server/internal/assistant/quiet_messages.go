@@ -335,7 +335,7 @@ func (s *Service) sweepKeptRelays(ctx context.Context, now time.Time) {
 	}
 	title := func(to string) string {
 		if c, ok := s.session(ctx, s.directionMachine(ctx, st, to), to); ok {
-			return conversationName(c, st.Main)
+			return s.conversationDisplayName(ctx, c, st)
 		}
 		return ""
 	}

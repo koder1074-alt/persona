@@ -275,10 +275,11 @@ var fallbackText = strings.NewReplacer("`", "", "*", "", "_", "", "[", "", "]", 
 // list as plain text: the card goes with it as fallback, so a refused card still shows every conversation.
 func (s core) conversationsCard(ctx context.Context) (*botcard.Card, string) {
 	list, main := botcard.RecentConversations(ctx, s.h)
+	names := botcard.ConversationNames(s.h, list, main)
 	st, _ := s.feishuStatusKept(ctx)
 	web := strings.TrimRight(st.PublicURL, "/")
 	return botcard.CommandConversations(s.botLang(ctx), list, main,
-		func(sess proto.Session) string { return s.h.ConversationName(sess, main) },
+		func(sess proto.Session) string { return names[sess.SessionID] },
 		func(sess proto.Session) botcard.Button {
 			return s.h.OpenLinkButton(ctx, s.h.SessionLink(web, sess.MachineID, sess.SessionID, sess.Assistant))
 		})

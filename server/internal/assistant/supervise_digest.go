@@ -1693,33 +1693,25 @@ func sortEntries(list []prompts.SuperviseEntry) []prompts.SuperviseEntry {
 	return supervisequeue.SortEntries(list)
 }
 
-// originDisplayName returns the human-readable title of conversation id (live session title, direction name, saved
-// title, or short id fallback).
 func (s *Service) originDisplayName(ctx context.Context, cfg Settings, id string) string {
 	if id == "" {
 		return ""
 	}
 	machine := s.directionMachine(ctx, cfg, id)
 	c, ok := s.session(ctx, machine, id)
-	if ok {
-		if title := strings.TrimSpace(c.Title); title != "" {
-			return title
-		}
+	if name := s.activeDirectionName(ctx, cfg, id, c.Title); name != "" {
+		return name
 	}
-	if d := s.directions().Of(id); d != nil {
-		if name := strings.TrimSpace(d.Name); name != "" {
-			return name
-		}
+	if title := strings.TrimSpace(c.Title); ok && title != "" {
+		return title
 	}
 	if titles, ok := s.titles.Snapshot(); ok {
 		if title := strings.TrimSpace(titles[id].Title()); title != "" {
 			return title
 		}
 	}
-	if ok {
-		if name := strings.TrimSpace(conversationName(c, cfg.Main)); name != "" {
-			return name
-		}
+	if name := strings.TrimSpace(conversationName(c, cfg.Main)); ok && name != "" {
+		return name
 	}
 	return short(id)
 }

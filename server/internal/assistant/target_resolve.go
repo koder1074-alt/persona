@@ -103,7 +103,7 @@ func (s *Service) resolveBotTarget(ctx context.Context, t botTarget) (resolvedTa
 		sess, _ := s.session(ctx, d.ID, sid)
 		sess.SessionID, sess.MachineID = sid, d.ID
 		r.session = sess
-		r.label = conversationName(sess, cfg.Main)
+		r.label = s.conversationDisplayName(ctx, sess, cfg)
 		return r, nil
 	}
 }

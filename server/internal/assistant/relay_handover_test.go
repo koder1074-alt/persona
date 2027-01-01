@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/relay"
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
 	"github.com/nwverse/persona/server/internal/assistant/relayfold/quoteverify"
@@ -72,11 +73,12 @@ func TestHandoverEntriesAreMadeForQuotedSendsWithALead(t *testing.T) {
 	for _, id := range []string{d.mainID, d.leaderID, d.bgID, d.patrolID, d.sideID} {
 		c := d.idle(id)
 		if id == d.leaderID {
-			c.Title = "Export lead"
+			c.Title = "Old child topic"
 		}
 		titled = append(titled, c)
 	}
 	d.f.setSessions("server", titled...)
+	setDirections(t, d.s, map[string]*directionowner.Direction{d.leaderID: {Name: "Export lead"}})
 	mainTitle := conversationName(d.idle(d.mainID), d.mainID)
 	d.f.setItems(ownerItem("m-owner", quotedWords))
 	d.send(t, d.mainID, d.leaderID, `"text":"take this one: the export fix","quote":"latest"`)
@@ -629,9 +631,7 @@ func TestHandoversAreKeptLikeTheQuotes(t *testing.T) {
 			hid := fmt.Sprintf("handover_%02d", i)
 			m[hid] = relayfold.Handover{ID: hid, From: "conv1", To: "lead1", State: relayfold.HandoverDelivered, At: now.Add(-age), ChangedAt: now.Add(-age)}
 		}
-		if err := store.PutSetting(ctx, relayfold.HandoversKey, m); err != nil {
-			t.Fatal(err)
-		}
+		mustDo(t, store.PutSetting(ctx, relayfold.HandoversKey, m))
 		again, _ := newQuietServiceOn(t, store)
 		setSettings(t, again, func(v *Settings) { v.Leaders = []string{"lead1"} })
 		newest, done := again.handovers.For("conv1", "lead1", "Lead", quote.Conversation, quote.MessageID)

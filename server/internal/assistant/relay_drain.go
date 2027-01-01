@@ -677,7 +677,7 @@ func (s *Service) sweepRelayQueueAlerts(ctx context.Context, now time.Time) {
 		}
 		name, running, starting, offline := short(a.To), false, false, false
 		if c, ok := s.session(ctx, machine, a.To); ok {
-			name = conversationName(c, here.Main)
+			name = s.conversationDisplayName(ctx, c, here)
 			running, starting, offline = c.Status == proto.StatusWorking, c.Starting, c.Status == proto.StatusOffline
 		} else if machine != "" && s.a2aHop.A2ATargetMachineOffline(ctx, a2ahop.Ref{Machine: machine, Session: a.To}) {
 			offline = true

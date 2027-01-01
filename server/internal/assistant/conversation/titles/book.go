@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const (
@@ -81,6 +82,22 @@ func (v View) Title() string { return v.title }
 
 // MachineID is the computer the title record belongs to.
 func (v View) MachineID() string { return v.machineID }
+
+// LiveView names a session row before its stored title snapshot is available.
+func LiveView(title string) View { return View{title: title} }
+
+// WithLiveSessions fills missing display titles from live session rows.
+func WithLiveSessions(views map[string]View, sessions []proto.Session) map[string]View {
+	if views == nil {
+		views = map[string]View{}
+	}
+	for _, sess := range sessions {
+		if views[sess.SessionID].Title() == "" {
+			views[sess.SessionID] = LiveView(sess.Title)
+		}
+	}
+	return views
+}
 
 // Turn is an in-flight naming run and the record it started from; it is an opaque token for Finish and Commit.
 type Turn struct {

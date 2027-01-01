@@ -32,6 +32,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	kitoutcome "github.com/nwverse/persona/server/internal/domainkit/outcome" // the package's tests declare an outcome
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -562,6 +563,9 @@ func conversationName(c proto.Session, main string) string {
 	}
 	return "新对话"
 }
+func (s *Service) conversationDisplayName(ctx context.Context, c proto.Session, cfg Settings) string {
+	return cmp.Or(s.activeDirectionName(ctx, cfg, c.SessionID, c.Title), conversationName(c, cfg.Main))
+}
 
 // Former chats may have been renamed or resumed. Use replacement order and
 func (s *Service) formerMainList(ctx context.Context, self string, list []proto.Session, limit int) (string, error) {
@@ -613,6 +617,9 @@ func (s *Service) toolConversationsList(ctx context.Context, self string, args j
 	}
 	sort.SliceStable(list, func(i, j int) bool { return list[i].UpdatedAt.After(list[j].UpdatedAt) })
 	q := strings.ToLower(strings.TrimSpace(a.Query))
+	titles, _ := s.titles.Snapshot()
+	directionNames := s.directionSessionNames(ctx, s.settings(ctx), titles)
+	names := botcard.DisplayNames(directionNames, list, func(c proto.Session) string { return conversationName(c, main) })
 	tag := strings.TrimSpace(a.Tag)
 	loc := s.location(ctx)
 	var b strings.Builder
@@ -622,7 +629,7 @@ func (s *Service) toolConversationsList(ctx context.Context, self string, args j
 		if c.SessionID != self && s.isAside(ctx, c.SessionID) {
 			continue // a side chat folds under its conversation and takes no messages (aside_policy.go)
 		}
-		name := conversationName(c, main)
+		name := names[c.SessionID]
 		if q != "" && !strings.Contains(strings.ToLower(name+"\n"+c.LastText), q) {
 			continue
 		}
@@ -722,7 +729,7 @@ func (s *Service) toolConversationRead(ctx context.Context, self string, args js
 	if err != nil {
 		return "", err
 	}
-	head := fmt.Sprintf("「%s」 %s (%s)", conversationName(c, s.settings(ctx).Main), c.SessionID, stateNames[c.State]) +
+	head := fmt.Sprintf("「%s」 %s (%s)", s.conversationDisplayName(ctx, c, s.settings(ctx)), c.SessionID, stateNames[c.State]) +
 		s.logicalHistory().ConversationExecutionView(c.MachineID, c.SessionID, c, false).ReadHeaderSuffix(c.State)
 	return readTranscriptText(ctx, notice+head, s.logicalHistory().ReadLink(ctx, c.SessionID, a.Query), items, a.transcriptReadOptions) + segments, nil
 }
@@ -771,7 +778,7 @@ func (s *Service) toolConversationRename(ctx context.Context, self string, args 
 		started = time.Now()
 	}
 	title := titlebook.Day(started, s.location(ctx)) + " | " + a.Kind + " | " + topic
-	if err := s.confirmCrossSpaceMutation(ctx, self, c, "conversation_rename", title, "rename "+conversationName(c, s.settings(ctx).Main)+" to "+title, args, "nothing changed"); err != nil {
+	if err := s.confirmCrossSpaceMutation(ctx, self, c, "conversation_rename", title, "rename "+s.conversationDisplayName(ctx, c, s.settings(ctx))+" to "+title, args, "nothing changed"); err != nil {
 		return "", err
 	}
 	who := titleByAssistant
@@ -807,7 +814,7 @@ func (s *Service) toolConversationArchive(ctx context.Context, self string, args
 		}
 		return "", err
 	}
-	name := conversationName(c, s.settings(ctx).Main)
+	name := s.conversationDisplayName(ctx, c, s.settings(ctx))
 	action := map[bool]string{true: "archive", false: "unarchive"}[on]
 	if err := s.confirmCrossSpaceMutation(ctx, self, c, "conversation_"+action, "", action+" "+name, args, "nothing changed"); err != nil {
 		return "", err
@@ -1009,7 +1016,9 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if err := s.dispatchSendGuard(ctx, self, c.MachineID, c.SessionID, a.Text); err != nil {
 		return "", err
 	}
-	if err := s.confirmCrossSpaceMutation(ctx, self, c, "conversation_send", a.Text, conversationName(c, s.settings(ctx).Main)+"\n\n"+a.Text, args, "nothing was sent"); err != nil {
+	cfg := s.settings(ctx)
+	name := s.conversationDisplayName(ctx, c, cfg)
+	if err := s.confirmCrossSpaceMutation(ctx, self, c, "conversation_send", a.Text, name+"\n\n"+a.Text, args, "nothing was sent"); err != nil {
 		return "", err
 	}
 	// Authority checks above use the source; relay identity must retain the actual side sender.
@@ -1032,7 +1041,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 		}
 		s.relays.ReportSpawn(self, c.SessionID) // a quiet report still answers the conversation that opened this one
 		s.publish(ctx)                          // the receiver shows it waiting above its composer
-		return fmt.Sprintf("Kept for %q without waking it (%d kept there): it goes in with the next message that conversation gets for anything else. No reply will come from it; no need to send it again.", conversationName(c, s.settings(ctx).Main), n), nil
+		return fmt.Sprintf("Kept for %q without waking it (%d kept there): it goes in with the next message that conversation gets for anything else. No reply will come from it; no need to send it again.", name, n), nil
 	}
 	if mode == keptwatch.WakeByDeadline {
 		now := time.Now().UTC() // quiet deadline: kept DeferredWake+WakeAt with a durable wait; natural wake cancels it
@@ -1043,13 +1052,12 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 		s.scheduleDeferredWake(ctx, self, c.SessionID, c.MachineID, wakeAt, now)
 		s.relays.ReportSpawn(self, c.SessionID)
 		s.publish(ctx)
-		return keptwatch.KeptDeadlineAnswer(conversationName(c, s.settings(ctx).Main), n, wakeAt, s.location(ctx), now), nil
+		return keptwatch.KeptDeadlineAnswer(name, n, wakeAt, s.location(ctx), now), nil
 	}
 	quote, err := s.resolveQuote(ctx, self, a.Quote) // before ReserveSend: a refused quote uses up no rate
 	if err != nil {
 		return "", err
 	}
-	cfg := s.settings(ctx)
 	route := s.relayRouteFor(ctx, self)
 	normPriority, effectiveUrgent, effectiveInterject, err := relaypriority.ValidateRelay(a.Priority, a.Interrupt, quote != nil, route.FromMain, cfg.UrgentRelay)
 	if err != nil {
@@ -1066,7 +1074,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 			due := s.scheduleDeferredWake(ctx, self, c.SessionID, c.MachineID, time.Time{}, fanoutAt)
 			s.relays.ReportSpawn(self, c.SessionID)
 			s.publish(ctx)
-			return keptwatch.KeptAnswer(conversationName(c, cfg.Main), n, due.Sub(fanoutAt)), nil
+			return keptwatch.KeptAnswer(name, n, due.Sub(fanoutAt)), nil
 		}
 		defer func() {
 			if !fanoutAccepted {
@@ -1094,7 +1102,6 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if quote != nil {
 		s.keepQuote(ctx, self, *quote) // before it goes in: the receiver may hand out work in the turn it starts
 	}
-	name := conversationName(c, cfg.Main)
 	var forget, release func()
 	msg.Handover, forget = s.handoverFor(ctx, self, c.SessionID, name, quote)
 	defer forget()
@@ -1194,7 +1201,7 @@ func (s *Service) relayFrom(ctx context.Context, self string) (string, error) {
 	}
 	name := "另一段对话"
 	if c, err := s.assistantConversation(ctx, self); err == nil {
-		name = conversationName(c, s.settings(ctx).Main)
+		name = s.conversationDisplayName(ctx, c, s.settings(ctx))
 	}
 	return name, nil
 }

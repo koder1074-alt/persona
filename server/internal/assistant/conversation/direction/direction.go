@@ -1,13 +1,23 @@
 package direction
 
 import (
+	"cmp"
 	"errors"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
+
+// StoreOf returns an opened knowledge store without dereferencing a missing engine.
+func StoreOf(engine *kb.Engine) *kb.Store {
+	if engine != nil {
+		return engine.Store
+	}
+	return nil
+}
 
 // Who filed a direction.
 const (
@@ -92,6 +102,44 @@ func (d *Direction) ShownName(title string, projects map[string]string, known bo
 		return d.Told.Name
 	}
 	return convpins.DirectionName(d.Name, title, projects[d.Project])
+}
+
+func (d *Direction) NamesConversation() bool { return d != nil && d.Outside == nil && d.EndedAt == nil }
+
+// DisplayNames resolves current conversation leaders, optionally including ended records for task attribution.
+type projectStore interface {
+	Project(string) (*kb.Project, bool)
+}
+
+func DisplayNames(all map[string]Direction, leaders []string, main string, includeEnded bool, title func(string) string, available bool, projectsStore projectStore, live string) map[string]string {
+	records := make(map[string]Direction, len(leaders))
+	for _, id := range leaders {
+		d := all[id]
+		if !includeEnded && !d.NamesConversation() {
+			continue
+		}
+		records[id] = d
+	}
+	if includeEnded {
+		for id, d := range all {
+			records[id] = d
+		}
+	}
+	delete(records, "")
+	delete(records, main)
+	projects, names := map[string]string{}, make(map[string]string, len(records))
+	for id, d := range records {
+		if available && d.Name == "" && d.Project != "" {
+			if _, known := projects[d.Project]; !known && projectsStore != nil {
+				projects[d.Project] = "" // negative cache: one lookup per missing project
+				if p, ok := projectsStore.Project(d.Project); ok {
+					projects[d.Project] = p.Name
+				}
+			}
+		}
+		names[id] = d.ShownName(cmp.Or(title(id), live), projects, available)
+	}
+	return names
 }
 
 // copied is d as a caller gets it: nothing in it is shared with the record.

@@ -60,7 +60,7 @@ type RoutePort interface {
 	// MainSetting is the configured main conversation id.
 	MainSetting(ctx context.Context) string
 	// ConversationLabel renders a conversation's label for its main setting.
-	ConversationLabel(sess proto.Session, main string) string
+	ConversationLabel(ctx context.Context, sess proto.Session, main string) string
 	// ThreadSessionGet asks the hub for one thread-bound session; ok is the hub's own ok flag.
 	ThreadSessionGet(ctx context.Context, machine, session string) (sess proto.Session, ok bool, err error)
 	// ThreadBinding returns the active thread binding's machine/session for the ref.
@@ -138,7 +138,7 @@ func resolveTarget(ctx context.Context, p RoutePort, id string, t channel.Target
 		}
 		sess.SessionID, sess.MachineID = t.SessionID, dID
 		main := p.MainSetting(ctx)
-		return NewTarget(dID, dName, p.ConversationLabel(sess, main), sess, t.SessionID == main, false), nil
+		return NewTarget(dID, dName, p.ConversationLabel(ctx, sess, main), sess, t.SessionID == main, false), nil
 	}
 	return p.MainTarget(ctx)
 }
@@ -179,7 +179,7 @@ func Route(ctx context.Context, p RoutePort, b Binding, v channel.View, m channe
 			if ok {
 				sess.SessionID, sess.MachineID = session, dID
 				main := p.MainSetting(ctx)
-				return NewTarget(dID, dName, p.ConversationLabel(sess, main), sess, session == main, false), nil
+				return NewTarget(dID, dName, p.ConversationLabel(ctx, sess, main), sess, session == main, false), nil
 			}
 		}
 	}

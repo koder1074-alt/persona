@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -84,6 +85,8 @@ func TestSnapshotTasksLooksUpEachOriginOnce(t *testing.T) {
 	d.setSessions("mac", append(d.machines["mac"].sessions,
 		proto.Session{SessionID: "c1", Agent: "claude", Cwd: m.AssistantCwd(), Title: "First chat"},
 		proto.Session{SessionID: "c2", Agent: "claude", Cwd: m.AssistantCwd(), Title: "Second chat"}))
+	setSettings(t, s, func(v *Settings) { v.Main, v.Leaders = "main", []string{"c1"} })
+	setDirections(t, s, map[string]*directionowner.Direction{"c1": {Name: "Canonical origin"}})
 	counted := &lookupDevs{fleetDevs: d, looked: map[string]int{}}
 	s.devs = counted
 	tasks := s.snapshotTasks(context.Background(), "")
@@ -91,7 +94,7 @@ func TestSnapshotTasksLooksUpEachOriginOnce(t *testing.T) {
 		t.Fatalf("%d tasks, want 31", len(tasks))
 	}
 	for _, task := range tasks {
-		id, title := "c1", "First chat"
+		id, title := "c1", "Canonical origin"
 		if task.ID == "other" {
 			id, title = "c2", "Second chat"
 		}
