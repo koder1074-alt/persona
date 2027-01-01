@@ -138,7 +138,7 @@ func currentTurnEvidenceItems(items []proto.Item, boundary transcript.TurnResume
 		continuationID := transcript.AutoResumeClientIDPrefix + t.ClaimToken
 		for i, it := range items {
 			if it.Role == "user" && it.ClientMsgID == continuationID {
-				return subsequentTurnSegment(items, i+1)
+				return subsequentTurnSegment(items, i+1, it)
 			}
 		}
 		return nil
@@ -158,19 +158,55 @@ func currentTurnEvidenceItems(items []proto.Item, boundary transcript.TurnResume
 	if start == 0 {
 		return boundary.OwnerItems(items)
 	}
-	return subsequentTurnSegment(items, start)
+	return subsequentTurnSegment(items, start, items[start-1])
 }
 
-func subsequentTurnSegment(items []proto.Item, start int) []proto.Item {
+func subsequentTurnSegment(items []proto.Item, start int, owner proto.Item) []proto.Item {
 	var out []proto.Item
+	inOwnerOpening := true
 	for _, it := range items[start:] {
 		if it.Role == "user" && it.ToolUseID == "" &&
 			(it.Kind == proto.KindText || it.Kind == proto.KindImage) {
+			if inOwnerOpening && isSameOwnerPromptPart(owner, it) {
+				continue
+			}
+			inOwnerOpening = false
 			break
 		}
+		inOwnerOpening = false
 		out = append(out, it)
 	}
 	return out
+}
+
+// isSameOwnerPromptPart is the local equivalent of transcript's unexported
+// multipart-opening predicate. The transcript package stays frozen; only the
+// narrow delivery/ID/sequence check needed to scope restart evidence lives here.
+func isSameOwnerPromptPart(owner, it proto.Item) bool {
+	if it.Queued != owner.Queued || it.Withdrawn || it.Wake || it.From != "" || it.Injected != nil ||
+		prompts.ItemSource(it) != nil || prompts.ParseInjected(it.Text) != nil {
+		return false
+	}
+	if owner.ClientMsgID != "" && it.ClientMsgID != owner.ClientMsgID &&
+		!(it.Kind == proto.KindImage && it.ClientMsgID == "") {
+		return false
+	}
+	ownerPrefix := settledInputPrefix(owner.ID)
+	itemPrefix := settledInputPrefix(it.ID)
+	if ownerPrefix != "" && itemPrefix != "" && ownerPrefix != itemPrefix {
+		return false
+	}
+	if owner.Seq > 0 || it.Seq > 0 {
+		return it.Seq > 0 && it.Seq == owner.Seq
+	}
+	return ownerPrefix != "" && ownerPrefix == itemPrefix && it.ID != owner.ID
+}
+
+func settledInputPrefix(id string) string {
+	if i := strings.LastIndexByte(id, '#'); i > 0 {
+		return id[:i]
+	}
+	return ""
 }
 
 // turnResumeLoop is active-only and deliberately slow: a live model request is
@@ -485,7 +521,12 @@ func (c *Component) reconcile(ctx context.Context, t db.TurnExecution, end *prot
 		// A done or idle row lists no stop cause, so the first list after a restart cannot tell the restart from a
 		// stop. The node's own record can. A restart, or no answer yet, is left to the startup sweep.
 		raw, err := c.host.ReadOnlyPhysical(ctx, active.MachineID, "assistant.execution", map[string]any{"session_id": active.SessionID})
-		if err != nil || json.Unmarshal(raw, &execution) != nil || execution.State == proto.ExecutionUnknown || execution.StopCause == proto.StopRestart {
+		if err == nil && json.Unmarshal(raw, &execution) == nil {
+			executionKnown = true
+		}
+		if err != nil || !executionKnown || execution.State == proto.ExecutionUnknown ||
+			(execution.StopCause == proto.StopRestart &&
+				!transcript.IsSystemTurnID(t.ClientMsgID) && t.State != db.TurnResuming) {
 			return
 		}
 	}

@@ -606,22 +606,24 @@ func (s *fakeTurnStore) Setting(_ context.Context, _ string, _ any) (bool, error
 
 type fakeTurnHost struct {
 	platform.Base
-	store          *fakeTurnStore
-	execution      proto.AssistantExecution
-	executionErr   error
-	items          []proto.Item
-	fullItems      map[string]proto.Item
-	historyRow     proto.Session
-	historyOK      bool
-	adopted        bool
-	queuedFor      int
-	sentMethods    []string
-	sentParams     []map[string]any
-	sendErr        error
-	appCalls       int
-	appMethods     []string
-	appParams      []map[string]any
-	restartNotices []db.TurnExecution
+	store            *fakeTurnStore
+	execution        proto.AssistantExecution
+	executionErr     error
+	executionErrOnce error
+	executionCalls   int
+	items            []proto.Item
+	fullItems        map[string]proto.Item
+	historyRow       proto.Session
+	historyOK        bool
+	adopted          bool
+	queuedFor        int
+	sentMethods      []string
+	sentParams       []map[string]any
+	sendErr          error
+	appCalls         int
+	appMethods       []string
+	appParams        []map[string]any
+	restartNotices   []db.TurnExecution
 }
 
 func (h *fakeTurnHost) Store() platform.Store               { return h.store }
@@ -655,8 +657,12 @@ func (h *fakeTurnHost) AdoptOrdinary(_ context.Context, machine, id string, row 
 func (h *fakeTurnHost) ReadOnlyPhysical(_ context.Context, _, method string, params any) (json.RawMessage, error) {
 	switch method {
 	case "assistant.execution":
+		h.executionCalls++
 		if h.executionErr != nil {
 			return nil, h.executionErr
+		}
+		if h.executionErrOnce != nil && h.executionCalls == 1 {
+			return nil, h.executionErrOnce
 		}
 		return json.Marshal(h.execution)
 	case assistantwire.DeviceSessionItems:

@@ -302,6 +302,69 @@ func TestSettleLedgerEarlyRestartNoticeDoesNotOverrideLaterStop(t *testing.T) {
 	}
 }
 
+func TestSettleLedgerMultipartOwnerOpeningKeepsTrailingRestartEvidence(t *testing.T) {
+	h, key, _, items := systemRelayFixture(t, "relay-multipart-opening")
+	imagePart := proto.Item{
+		ID: "u#1", Seq: 20, Role: "user", Kind: proto.KindImage,
+		Text: "image part", TS: time.Now().Add(-2 * time.Minute),
+	}
+	items = append([]proto.Item{items[0], imagePart}, items[1:]...)
+	items = append(items, proto.Item{
+		ID: "restart", Seq: 23, Role: "system", Kind: proto.KindNotice,
+		Text: "[Notice] All your subagents and background tasks have been stopped due to server restart.",
+	})
+	h.fh.execution = proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "agy"}
+	h.fh.historyOK = true
+	h.fh.historyRow = proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusInterrupted}
+	h.fh.items = items
+	comp := New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 }))
+
+	comp.SettleLedger(context.Background(), "m1", h.fh.historyRow)
+	if row := h.fs.rows[key]; row.State != db.TurnResuming || len(h.fh.sentMethods) != 1 {
+		t.Fatalf("row=%+v sends=%d, want resuming/1", row, len(h.fh.sentMethods))
+	}
+}
+
+func TestSettleLedgerSecondExecutionProbeSetsKnownForRestartEvidence(t *testing.T) {
+	h, key, sess, items := systemRelayFixture(t, "relay-second-execution-probe")
+	now := time.Now()
+	items = append(items,
+		proto.Item{ID: "interrupt", Seq: 23, Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice, TS: now},
+		proto.Item{ID: "restart", Seq: 24, Role: "system", Kind: proto.KindNotice,
+			Text: "[Notice] All your subagents and background tasks have been stopped due to server restart.", TS: now},
+	)
+	h.fh.executionErrOnce = errors.New("first execution probe failed")
+	h.fh.execution = proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "agy"}
+	h.fh.historyOK = true
+	h.fh.historyRow = sess
+	h.fh.items = items
+	comp := New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 }))
+
+	comp.SettleLedger(context.Background(), "m1", sess)
+	if row := h.fs.rows[key]; row.State != db.TurnResuming || len(h.fh.sentMethods) != 1 {
+		t.Fatalf("row=%+v sends=%d, want resuming/1", row, len(h.fh.sentMethods))
+	}
+}
+
+func TestSettleLedgerOwnerStopRestartProbeLeavesRowForStartupSweep(t *testing.T) {
+	h := newResumeHarness()
+	h.fh.items = append(rapidEligibleItems(rapidOwnerID), proto.Item{
+		ID: "interrupt", Seq: 13, Role: "system", Kind: proto.KindNotice,
+		Text: transcript.InterruptedNotice,
+	})
+	h.fh.execution = proto.AssistantExecution{
+		State: proto.ExecutionStopped, Source: "runtime", Harness: "agy",
+		StopCause: proto.StopRestart,
+	}
+	end := proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusInterrupted}
+
+	h.comp.SettleLedger(context.Background(), "m1", end)
+
+	if row := h.row(); row.State == db.TurnCancelled || len(h.fh.sentMethods) != 0 {
+		t.Fatalf("owner row=%+v sends=%d, want uncancelled pending/0", row, len(h.fh.sentMethods))
+	}
+}
+
 func TestSettleLedgerCachedRestartCauseDoesNotResumeLiveExecution(t *testing.T) {
 	h, key, sess, items := systemRelayFixture(t, "relay-live-cached-stop")
 	h.fh.historyOK = true
