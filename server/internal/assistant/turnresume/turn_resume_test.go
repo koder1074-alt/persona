@@ -519,8 +519,8 @@ func (s *fakeTurnStore) InterruptedTurns(ctx context.Context, started time.Time,
 	}
 	rows = slices.DeleteFunc(rows, func(t db.TurnExecution) bool {
 		ownedResuming := t.State == db.TurnResuming && t.ClaimToken != ""
-		ownedRefused := t.State == db.TurnRecoverable && t.Reason == db.TurnResumeRefused
-		if !t.CreatedAt.Before(started) && !ownedResuming && !ownedRefused {
+		ownedRecoverable := t.State == db.TurnRecoverable
+		if !t.CreatedAt.Before(started) && !ownedResuming && !ownedRecoverable {
 			return true
 		}
 		return after.ClientMsgID != "" && key(t, after) <= 0

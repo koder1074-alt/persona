@@ -366,18 +366,19 @@ func (d *DB) RecoverableTurns(ctx context.Context, machine, session string, limi
 	return out, rows.Err()
 }
 
-// InterruptedTurns returns one page of the unfinished turns recorded before started, oldest
-// update first, continuing after the row the previous page ended with (zero starts over).
+// InterruptedTurns returns one page of unfinished turns recorded before started, plus
+// current-process rows that have been checkpointed as recoverable or carry an active resume
+// claim. Oldest update first, continuing after the previous page (zero starts over).
 // Paging lets a scan pass rows it cannot settle yet instead of reading them every time.
 func (d *DB) InterruptedTurns(ctx context.Context, started time.Time, after TurnExecution, limit int) ([]TurnExecution, error) {
 	rows, err := d.pool.Query(ctx, `SELECT `+turnExecutionColumns+` FROM conversation_turn_executions
 	 WHERE state IN ('pending','running','recoverable','resuming')
 	   AND (created_at < $1
 	        OR (state='resuming' AND claim_token <> '')
-	        OR (state='recoverable' AND reason=$7))
+	        OR state='recoverable')
 	   AND (updated_at,logical_machine,logical_session,client_msg_id) > ($2::timestamptz,$3::text,$4::text,$5::text)
 	 ORDER BY updated_at,logical_machine,logical_session,client_msg_id LIMIT $6`,
-		started, after.UpdatedAt, after.Machine, after.Session, after.ClientMsgID, limit, TurnResumeRefused)
+		started, after.UpdatedAt, after.Machine, after.Session, after.ClientMsgID, limit)
 	if err != nil {
 		return nil, err
 	}

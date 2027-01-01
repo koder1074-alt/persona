@@ -478,9 +478,10 @@ func (c *Component) reconcile(ctx context.Context, t db.TurnExecution, end *prot
 	}
 	// Recompute evidence after fetching the transcript: a trailing runtime
 	// restart notice can sit after the InterruptedNotice that ended the first
-	// assessment. Refused current-process rows use the same transcript proof.
+	// assessment. Current-process recoverable rows, including checkpoints whose
+	// claim was deferred, use the same transcript proof.
 	evidenceScope := (endEvent && (transcript.IsSystemTurnID(t.ClientMsgID) || t.State == db.TurnResuming)) ||
-		(!endEvent && t.State == db.TurnRecoverable && t.Reason == db.TurnResumeRefused)
+		(!endEvent && t.State == db.TurnRecoverable)
 	if evidenceScope {
 		evidenceItems := currentTurnEvidenceItems(pageItems, boundary, t)
 		restartEvidence = sameProcessRestartEvidence(end, row, listed, execution, executionKnown, evidenceItems)

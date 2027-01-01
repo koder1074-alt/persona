@@ -322,6 +322,41 @@ func TestSweepRetriesCurrentProcessRefusedSystemTurnAfterRestartNotice(t *testin
 	}
 }
 
+func TestSweepRetriesCheckpointedRecoverableSystemTurnAfterDeferredClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		claimErr  error
+		claimWait string
+	}{
+		{name: "approval pending", claimWait: db.TurnClaimApproval},
+		{name: "transient claim error", claimErr: errors.New("database unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, key, _, items := systemRelayFixture(t, "relay-checkpoint-"+tc.name)
+			h.fh.execution = proto.AssistantExecution{
+				State: proto.ExecutionStopped, Source: "runtime", Harness: "agy", StopCause: proto.StopRestart,
+			}
+			h.fh.items = items
+			h.led.claimErr = tc.claimErr
+			h.led.claimReason = tc.claimWait
+			comp := New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 }))
+
+			comp.RecoverOne(context.Background(), *h.fs.rows[key])
+			row := h.fs.rows[key]
+			if row.State != db.TurnRecoverable || row.Reason != "" || row.ClaimToken != "" || len(h.fh.sentMethods) != 0 {
+				t.Fatalf("deferred claim row=%+v sends=%d, want recoverable/empty/0", row, len(h.fh.sentMethods))
+			}
+
+			New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 })).
+				Sweep(context.Background(), time.Now().Add(-time.Hour))
+			row = h.fs.rows[key]
+			if row.State != db.TurnResuming || len(h.fh.sentMethods) != 1 {
+				t.Fatalf("sweep retry row=%+v sends=%d, want resuming/1", row, len(h.fh.sentMethods))
+			}
+		})
+	}
+}
+
 // A manager-initiated cross-conversation relay can be killed by a node/runtime
 // restart while the Hub keeps running. Its ledger row was created after the
 // Hub started, so the startup sweep does not own it; the end-event settlement

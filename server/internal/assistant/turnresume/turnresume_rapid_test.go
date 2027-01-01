@@ -152,6 +152,8 @@ type rapidFenceLedger struct {
 
 	checkOverride *bool
 	checkErr      error
+	claimErr      error
+	claimReason   string
 
 	channelRaw json.RawMessage
 	settingErr error
@@ -183,6 +185,16 @@ func (l *rapidFenceLedger) ClaimTurnResume(ctx context.Context, f db.TurnResumeF
 	r := l.rows[f.ClientMsgID]
 	if r == nil {
 		return &db.TurnResumeClaim{Reason: db.TurnClaimNotReady}, nil
+	}
+	if l.claimErr != nil {
+		err := l.claimErr
+		l.claimErr = nil
+		return nil, err
+	}
+	if l.claimReason != "" {
+		reason := l.claimReason
+		l.claimReason = ""
+		return &db.TurnResumeClaim{Turn: r, Reason: reason}, nil
 	}
 	replace := f.PreviousClaimToken != "" && r.State == db.TurnResuming && r.ClaimToken == f.PreviousClaimToken && r.ResumeClaims() < db.MaxResumeClaims
 	if !replace && (r.State == db.TurnResuming || r.ResumeSpent()) {
