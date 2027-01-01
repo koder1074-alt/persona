@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/availability"
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/relay"
@@ -36,6 +37,7 @@ import (
 	kitoutcome "github.com/nwverse/persona/server/internal/domainkit/outcome" // the package's tests declare an outcome
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -902,18 +904,40 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		return "", err
 	}
 	event := s.conversationOpeningEvent(sctx, msg)
+	openingID, forgetOpening := "", func() {}
+	machine := s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID))
+	legacySessions, legacyComplete := []proto.Session(nil), false
+	if quote != nil && !a.Task && (s.isMain(ctx, self) || s.supervisionRoleOf(ctx, self).IsLeader()) &&
+		!s.nodeAnnounced(machine, nodeproto.StartSessionID) {
+		existing, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, machine)
+		legacySessions, legacyComplete = existing, complete && listErr == nil
+	}
+	if quote != nil && !a.Task {
+		openingID, forgetOpening = s.handoverFor(ctx, self, "", "", quote, true)
+	}
+	startID := ""
+	if openingID != "" && s.nodeAnnounced(machine, nodeproto.StartSessionID) {
+		startID = newStartSessionID()
+		s.handovers.BindOpening(openingID, startID, "")
+	} else if openingID != "" {
+		s.handovers.NoteOpeningSessions(openingID, legacySessions, legacyComplete)
+	}
+	defer forgetOpening()
 	c, err := s.startSystemEvent(sctx, targetMachine, event, func(machine, body string) (proto.Session, error) {
 		delivery := msg
 		delivery.Text, speed = body, s.models().AssistantStartSpeedOf(sctx, cmp.Or(machine, s.settings(sctx).MachineID), preset)
 		params := StartParams{Task: a.Task, TaskText: a.Text, Text: prompts.MessageSourceText(relayText(delivery, words), msg.Source()), MachineID: machine, Space: space, Origin: conversationhistory.OriginSpawned, OriginRef: self, Launcher: preset.Launcher, Model: preset.Model, Effort: preset.Effort, ServiceTier: speed.ServiceTier(), RequireLauncher: a.Tier != "", Visitor: requestrole.NotOwner(ctx), DMVisitor: requestrole.Visitor(ctx)}
+		params.NewSessionID = startID
 		if a.Task {
 			return s.startUserWith(sctx, params, s.startSignedIn)
 		}
 		return s.startSignedIn(sctx, params)
 	})
 	if err != nil && c.SessionID == "" {
+		s.handovers.SettleOpening(openingID, startID, "", "", err != nil && !callerror.StartNotSent(err))
 		return "", err
 	}
+	s.handovers.SettleOpening(openingID, startID, c.SessionID, conversationName(c, s.settings(ctx).Main), false)
 	started = true
 	pin := ""
 	if a.Pin {
@@ -1016,6 +1040,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if toSource {
 		self = side.session
 	}
+	s.handovers.ResolveOpening(s.startingAssistants.SpawnedRef(s.canonical(cmp.Or(toolCallerMachine(ctx), s.settings(ctx).MachineID)), self), self)
 	openHandover := s.handovers.HasOpen(self, c.SessionID, s.relays.HandoverMarks)
 	from, err := s.relayFrom(ctx, self)
 	if err != nil {

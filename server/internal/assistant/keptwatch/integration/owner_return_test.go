@@ -1,0 +1,381 @@
+package integration_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
+	"github.com/nwverse/persona/server/internal/assistant/relayfold"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+)
+
+const ownerReturnWords = "Please investigate the synthetic delivery failure"
+
+type halfStartedStore struct {
+	*instrumentedLaterStore
+	bindErr error
+}
+
+func (s *halfStartedStore) ReserveSystemEventLaunch(context.Context, string, string, []byte) error {
+	return nil
+}
+
+func (s *halfStartedStore) BindSystemEventLaunch(context.Context, string, string, string) error {
+	return s.bindErr
+}
+
+func (s *halfStartedStore) PutSystemEventPayload(context.Context, string, string, string, []byte) error {
+	return nil
+}
+
+func (s *halfStartedStore) SystemEventPayloadPage(context.Context, string, string, string, int, int) ([]byte, error) {
+	return nil, nil
+}
+
+func newOwnerReturnService(t *testing.T, ids ...string) (*assistant.Service, *quietTestHub, *instrumentedLaterStore) {
+	t.Helper()
+	st := newInstrumentedLaterStore()
+	if err := st.PutSetting(t.Context(), "assistant", map[string]any{
+		"machine_id": "server", "main": "main", "main_background_holds_turn": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sessions := []proto.Session{deadlineIdleSession("main")}
+	for _, id := range ids {
+		sessions = append(sessions, deadlineIdleSession(id))
+	}
+	svc, hub := newTestService(st, sessions...)
+	hub.setItems("main", proto.Item{ID: "owner-1", Seq: 1, Role: "user", Kind: proto.KindText,
+		Text: ownerReturnWords, ClientMsgID: "owner-1", TS: time.Now().UTC()})
+	return svc, hub, st
+}
+
+func findOwnerHandover(st *instrumentedLaterStore, from, to string) (relayfold.Handover, bool) {
+	var book map[string]relayfold.Handover
+	if _, err := st.Setting(context.Background(), relayfold.HandoversKey, &book); err != nil {
+		return relayfold.Handover{}, false
+	}
+	for _, h := range book {
+		if h.From == from && h.To == to {
+			return h, true
+		}
+	}
+	return relayfold.Handover{}, false
+}
+
+func openOwnerHandover(t *testing.T, st *instrumentedLaterStore, from, to string) relayfold.Handover {
+	t.Helper()
+	if h, ok := findOwnerHandover(st, from, to); ok {
+		return h
+	}
+	t.Fatalf("no handover %s -> %s", from, to)
+	return relayfold.Handover{}
+}
+
+func assertNoMainLater(t *testing.T, st *instrumentedLaterStore) {
+	t.Helper()
+	if rows := st.itemsForConv("main"); len(rows) != 0 {
+		t.Errorf("answer was kept for main instead of waking it: %+v", rows)
+	}
+}
+
+func TestQuotedOrdinaryChildAnswerWakesMain(t *testing.T) {
+	oldWindow := keptwatch.Window
+	keptwatch.Window = 10 * time.Minute
+	t.Cleanup(func() { keptwatch.Window = oldWindow })
+
+	for _, way := range []string{"conversation_new", "conversation_send"} {
+		for _, capped := range []bool{false, true} {
+			name := "main_background_hold"
+			if capped {
+				name = "fanout_cap"
+			}
+			t.Run(way+"/"+name, func(t *testing.T) {
+				ids := []string{"child", "other-1", "other-2", "other-3", "other-4"}
+				svc, hub, st := newOwnerReturnService(t, ids...)
+				child := "child"
+				if way == "conversation_new" {
+					res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+						Name: "conversation_new", Arguments: json.RawMessage(`{"text":"take the quoted request","quote":"latest"}`)})
+					if res.IsError || len(res.Content) == 0 {
+						t.Fatalf("conversation_new: %+v", res)
+					}
+					child = startedConvID(t, res.Content[0].Text)
+				} else {
+					deadlineToolSend(t, svc, "main", `{"id":"child","text":"take the quoted request","quote":"latest"}`)
+				}
+				h, found := findOwnerHandover(st, "main", child)
+				if !found {
+					t.Errorf("no opening handover main -> %s", child)
+				} else if h.State != relayfold.HandoverDelivered || h.Conversation != "main" || h.MessageID != "owner-1" {
+					t.Fatalf("opening handover = %+v, want the verified owner request delivered", h)
+				}
+
+				if capped {
+					for _, target := range []string{"other-1", "other-2", "other-3"} {
+						deadlineToolSend(t, svc, child, `{"id":"`+target+`","text":"ordinary fanout","wake":true}`)
+					}
+					if len(deadlineFanoutWaits(t, st)) == 0 {
+						t.Fatal("the child did not reach the ordinary fanout cap")
+					}
+				}
+				waitsBefore := len(deadlineFanoutWaits(t, st))
+				deadlineToolSend(t, svc, child, `{"id":"main","text":"the quoted answer is ready"}`)
+				if got := len(deadlineFanoutWaits(t, st)); got != waitsBefore {
+					t.Errorf("answer added a fanout deferral: waits %d -> %d", waitsBefore, got)
+				}
+				if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "the quoted answer is ready") {
+					t.Errorf("answer did not wake main immediately: %q", hub.lastSent("main"))
+				}
+				assertNoMainLater(t, st)
+				if got, ok := findOwnerHandover(st, "main", child); ok && got.State != relayfold.HandoverAnswered {
+					t.Errorf("answer state = %q, want answered: %+v", got.State, got)
+				}
+
+				if capped {
+					deadlineToolSend(t, svc, child, `{"id":"other-4","text":"ordinary after the answer","wake":true}`)
+					if got := len(deadlineFanoutWaits(t, st)); got != waitsBefore+1 {
+						t.Errorf("fanout exemption leaked after the answer: waits %d, want %d", got, waitsBefore+1)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestOpenOwnerHandoverRejectsQuietAnswerFromOrdinaryChild(t *testing.T) {
+	for _, way := range []string{"conversation_new", "conversation_send"} {
+		t.Run(way, func(t *testing.T) {
+			svc, hub, st := newOwnerReturnService(t, "child")
+			child := "child"
+			if way == "conversation_new" {
+				res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+					Name: "conversation_new", Arguments: json.RawMessage(`{"text":"take the quoted request","quote":"latest"}`)})
+				if res.IsError || len(res.Content) == 0 {
+					t.Fatalf("conversation_new: %+v", res)
+				}
+				child = startedConvID(t, res.Content[0].Text)
+			} else {
+				deadlineToolSend(t, svc, "main", `{"id":"child","text":"take the quoted request","quote":"latest"}`)
+			}
+			h := openOwnerHandover(t, st, "main", child)
+			for _, opts := range []string{`"wake":false`, `"wake_by":"1h"`} {
+				res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: child,
+					Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"quiet answer",` + opts + `}`)})
+				if !res.IsError || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "owner's request") {
+					t.Fatalf("%s accepted a quiet answer: %+v", opts, res)
+				}
+				if hubSendCount(hub, "main") != 0 {
+					t.Fatalf("%s woke main after rejection", opts)
+				}
+				assertNoMainLater(t, st)
+				if got := openOwnerHandover(t, st, "main", child); got.State != h.State || got.AnswerAt != h.AnswerAt {
+					t.Fatalf("%s changed the handover: %+v", opts, got)
+				}
+			}
+		})
+	}
+}
+
+func TestUnquotedOrdinaryChildAnswerStillHoldsForMain(t *testing.T) {
+	svc, hub, st := newOwnerReturnService(t, "child")
+	out := deadlineToolSend(t, svc, "child", `{"id":"main","text":"routine background result"}`)
+	if !strings.Contains(out, "Kept for") {
+		t.Fatalf("unquoted reply was not held as background: %q", out)
+	}
+	if hubSendCount(hub, "main") != 0 {
+		t.Fatal("unquoted ordinary reply woke main")
+	}
+	rows := st.itemsForConv("main")
+	if len(rows) != 1 || !strings.Contains(string(rows[0].Payload), "routine background result") {
+		t.Fatalf("ordinary reply was not preserved in relay_later: %+v", rows)
+	}
+	var book map[string]relayfold.Handover
+	if _, err := st.Setting(context.Background(), relayfold.HandoversKey, &book); err != nil {
+		t.Fatal(err)
+	}
+	if len(book) != 0 {
+		t.Fatalf("unquoted ordinary reply created a handover: %+v", book)
+	}
+}
+
+func TestFailedQuotedConversationNewLeavesNoHandover(t *testing.T) {
+	svc, hub, st := newOwnerReturnService(t)
+	hub.failStart = &rpc.Error{Code: devicewire.CodeMachineOffline, Message: "offline"}
+	res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"take the quoted request","quote":"latest"}`)})
+	if !res.IsError {
+		t.Fatalf("failed start returned success: %+v", res)
+	}
+	var book map[string]relayfold.Handover
+	if _, err := st.Setting(t.Context(), relayfold.HandoversKey, &book); err != nil {
+		t.Fatal(err)
+	}
+	if len(book) != 0 {
+		t.Fatalf("failed start left handover records: %+v", book)
+	}
+}
+
+func TestHalfSuccessfulConversationNewKeepsHandover(t *testing.T) {
+	base := newInstrumentedLaterStore()
+	if err := base.PutSetting(t.Context(), "assistant", map[string]any{
+		"machine_id": "server", "main": "main", "main_background_holds_turn": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.PutSetting(t.Context(), "assistant.tool_visibility", map[string]any{
+		"roles": map[string]any{"ordinary": map[string]any{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := &halfStartedStore{instrumentedLaterStore: base, bindErr: errors.New("synthetic event bind failure")}
+	svc, hub := newTestService(st, deadlineIdleSession("main"))
+	hub.setItems("main", proto.Item{ID: "owner-1", Seq: 1, Role: "user", Kind: proto.KindText,
+		Text: ownerReturnWords, ClientMsgID: "owner-1", TS: time.Now().UTC()})
+	args, err := json.Marshal(map[string]string{"text": strings.Repeat("quoted opening ", 1200), "quote": "latest"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: args})
+	if !res.IsError || !strings.Contains(res.Content[0].Text, "system event is unavailable") {
+		t.Fatalf("half-successful start did not report the event failure: %+v", res)
+	}
+	h := openOwnerHandover(t, base, "main", "child-1")
+	if h.State != relayfold.HandoverDelivered {
+		t.Fatalf("half-successful start handover = %+v, want delivered", h)
+	}
+	deadlineToolSend(t, svc, "child-1", `{"id":"main","text":"answer after half success"}`)
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "answer after half success") {
+		t.Fatalf("answer after half success was held: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, base)
+}
+
+func TestEarlyAnswerBeforeConversationNewStartReturns(t *testing.T) {
+	svc, hub, st := newOwnerReturnService(t)
+	gate := &startGate{entered: make(chan struct{}), release: make(chan struct{})}
+	hub.startGate = gate
+	type startResult struct {
+		id  string
+		res proto.ToolResult
+	}
+	returned := make(chan startResult, 1)
+	go func() {
+		res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+			Name: "conversation_new", Arguments: json.RawMessage(`{"text":"take the quoted request","quote":"latest"}`)})
+		id := ""
+		if !res.IsError && len(res.Content) > 0 {
+			id = startedConvID(t, res.Content[0].Text)
+		}
+		returned <- startResult{id: id, res: res}
+	}()
+	<-gate.entered
+	hub.mu.Lock()
+	hub.sessions = append(hub.sessions, deadlineIdleSession("child-1"))
+	hub.mu.Unlock()
+
+	quiet := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "child-1",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"too early to be quiet","wake":false}`)})
+	if !quiet.IsError || !strings.Contains(quiet.Content[0].Text, "owner's request") {
+		t.Fatalf("early quiet answer was not rejected: %+v", quiet)
+	}
+	answer := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "child-1",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"early answer"}`)})
+	if answer.IsError {
+		t.Fatalf("early answer: %s", answer.Content[0].Text)
+	}
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "early answer") {
+		t.Fatalf("early answer was not delivered immediately: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, st)
+
+	close(gate.release)
+	start := <-returned
+	if start.res.IsError || start.id != "child-1" {
+		t.Fatalf("start result = %+v, id %q", start.res, start.id)
+	}
+	h := openOwnerHandover(t, st, "main", start.id)
+	if h.State != relayfold.HandoverAnswered || h.MessageID != "owner-1" {
+		t.Fatalf("early answer did not settle the opening handover: %+v", h)
+	}
+
+	deadlineToolSend(t, svc, start.id, `{"id":"main","text":"unrelated routine follow-up"}`)
+	var saved struct {
+		Queue map[string][]struct {
+			Answers string `json:"answers"`
+		} `json:"queue"`
+	}
+	if err := json.Unmarshal(st.relaySettingRaw(), &saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range saved.Queue["main"] {
+		if msg.Answers != "" {
+			t.Fatalf("late routine message claimed the old handover: %+v", msg)
+		}
+	}
+}
+
+func TestExistingChildDoesNotClaimANewOpeningDuringStart(t *testing.T) {
+	svc, hub, st := newOwnerReturnService(t, "old-child")
+	gate := &startGate{entered: make(chan struct{}), release: make(chan struct{})}
+	hub.startGate = gate
+	type startResult struct {
+		id  string
+		res proto.ToolResult
+	}
+	returned := make(chan startResult, 1)
+	go func() {
+		res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+			Name: "conversation_new", Arguments: json.RawMessage(`{"text":"take the quoted request","quote":"latest"}`)})
+		id := ""
+		if !res.IsError && len(res.Content) > 0 {
+			id = startedConvID(t, res.Content[0].Text)
+		}
+		returned <- startResult{id: id, res: res}
+	}()
+	<-gate.entered
+
+	quiet := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "old-child",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"old child quiet note","wake":false}`)})
+	if quiet.IsError || !strings.Contains(quiet.Content[0].Text, "Kept for") {
+		t.Fatalf("an existing child was mistaken for the new opening: %+v", quiet)
+	}
+	if hubSendCount(hub, "main") != 0 {
+		t.Fatal("old child's quiet note woke main")
+	}
+
+	close(gate.release)
+	start := <-returned
+	if start.res.IsError || start.id != "child-1" {
+		t.Fatalf("start result = %+v, id %q", start.res, start.id)
+	}
+	h := openOwnerHandover(t, st, "main", start.id)
+	if h.State != relayfold.HandoverDelivered {
+		t.Fatalf("old child's quiet note consumed the new handover: %+v", h)
+	}
+	if _, found := findOwnerHandover(st, "main", "old-child"); found {
+		t.Fatal("the new opening was bound to the old child")
+	}
+}
+
+func startedConvID(t *testing.T, text string) string {
+	t.Helper()
+	const prefix = "Started conversation "
+	rest, ok := strings.CutPrefix(text, prefix)
+	if !ok {
+		t.Fatalf("unexpected conversation_new result %q", text)
+	}
+	id, _, ok := strings.Cut(rest, ";")
+	if !ok || id == "" {
+		t.Fatalf("no conversation id in %q", text)
+	}
+	return id
+}

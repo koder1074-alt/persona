@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const (
@@ -45,6 +47,8 @@ type handover struct {
 	From    string `json:"from"`
 	To      string `json:"to"`
 	ToTitle string `json:"to_title"`
+	// opening is a conversation_new attempt that may answer before its start RPC returns. It lives only in Pending.
+	opening bool
 	// Conversation and MessageID: where the owner wrote the words (the quote's; for a part of a message, that message).
 	Conversation string    `json:"conversation"`
 	MessageID    string    `json:"message_id"`
@@ -76,6 +80,8 @@ type handoverBook struct {
 	Replying   map[string]time.Time
 	replySeq   uint64
 	replyClaim map[string]uint64
+	// openingBaselines keeps legacy-node identity evidence out of the comparable, persisted Handover record.
+	openingBaselines map[string]map[string]struct{}
 
 	deps atomic.Pointer[bookDeps]
 }
@@ -167,9 +173,18 @@ func (b *HandoverBook) SaveLocked(now time.Time) {
 // For starts a hand-over of the quoted owner words from to's conversation. It becomes an entry only once the send is
 // accepted; the returned forget drops it when the send was refused before that.
 func (b *HandoverBook) For(from, to, toTitle, conversation, messageID string) (string, func()) {
+	return b.forAttempt(from, to, toTitle, conversation, messageID, false)
+}
+
+// ForOpening starts a conversation_new attempt whose recipient may answer before the start RPC returns.
+func (b *HandoverBook) ForOpening(from, to, toTitle, conversation, messageID string) (string, func()) {
+	return b.forAttempt(from, to, toTitle, conversation, messageID, true)
+}
+
+func (b *HandoverBook) forAttempt(from, to, toTitle, conversation, messageID string, opening bool) (string, func()) {
 	now := time.Now().UTC()
 	e := Handover{ID: "handover_" + randomID(8), From: from, To: to, ToTitle: toTitle,
-		Conversation: conversation, MessageID: messageID, At: now, ChangedAt: now}
+		Conversation: conversation, MessageID: messageID, At: now, ChangedAt: now, opening: opening}
 	b.Mu.Lock()
 	if b.Pending == nil {
 		b.Pending = map[string]Handover{}
@@ -179,7 +194,88 @@ func (b *HandoverBook) For(from, to, toTitle, conversation, messageID string) (s
 	return e.ID, func() {
 		b.Mu.Lock()
 		delete(b.Pending, e.ID)
+		delete(b.openingBaselines, e.ID)
 		b.Mu.Unlock()
+	}
+}
+
+// BindOpening records the actual recipient of a start that is still pending.
+func (b *HandoverBook) BindOpening(id, to, title string) {
+	if id == "" || to == "" {
+		return
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	if e, ok := b.Pending[id]; ok {
+		e.To, e.ToTitle = to, title
+		b.Pending[id] = e
+	}
+}
+
+// NoteOpeningSessions records the complete session list before a legacy-node start. Incomplete or unreadable lists
+// stay nil so uniqueness of the start alone cannot identify an early sender.
+func (b *HandoverBook) NoteOpeningSessions(id string, sessions []proto.Session, complete bool) {
+	if id == "" {
+		return
+	}
+	var existing map[string]struct{}
+	if complete {
+		existing = make(map[string]struct{}, len(sessions))
+		for _, session := range sessions {
+			existing[session.SessionID] = struct{}{}
+		}
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	if e, ok := b.Pending[id]; ok && e.opening {
+		if b.openingBaselines == nil {
+			b.openingBaselines = map[string]map[string]struct{}{}
+		}
+		b.openingBaselines[id] = existing
+	}
+}
+
+// ResolveOpening binds one unresolved opening from asker to actual when the start catalog uniquely identifies it.
+func (b *HandoverBook) ResolveOpening(asker, actual string) {
+	if asker == "" || actual == "" {
+		return
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	var found string
+	for id, e := range b.Pending {
+		if !e.opening || e.From != asker || e.To != "" && e.To != actual {
+			continue
+		}
+		if e.To == "" {
+			baseline, checked := b.openingBaselines[id]
+			if !checked || baseline == nil {
+				continue
+			}
+			if _, existed := baseline[actual]; existed {
+				continue
+			}
+		}
+		if found != "" {
+			return
+		}
+		found = id
+	}
+	if e, ok := b.Pending[found]; ok {
+		e.To = actual
+		b.Pending[found] = e
+	}
+}
+
+// SettleOpening completes a start with its actual recipient, or retains an uncertain preassigned start as queued.
+func (b *HandoverBook) SettleOpening(id, promised, actual, title string, uncertain bool) {
+	if actual != "" && id != "" {
+		b.BindOpening(id, actual, title)
+		b.Set(id, HandoverDelivered, "", nil)
+		return
+	}
+	if promised != "" && uncertain {
+		b.Set(id, HandoverQueued, "", nil)
 	}
 }
 
@@ -219,8 +315,12 @@ func (b *HandoverBook) ChangeLocked(id string, now time.Time, change func(e *Han
 	if now.Sub(e.At) > HandoverMemory || !change(&e, now) {
 		return false
 	}
+	if e.State != "" {
+		e.opening = false
+	}
 	b.M[id] = e
 	delete(b.Pending, id)
+	delete(b.openingBaselines, id)
 	return true
 }
 
@@ -335,6 +435,11 @@ func (b *HandoverBook) openToAnswerLocked(from, to string, marks handoverMarks) 
 	}
 	now := time.Now().UTC()
 	var open []Handover
+	for _, e := range b.Pending {
+		if e.opening && e.From == to && e.To == from && !ClaimHolds(e, b.Replying[e.ID]) && now.Sub(e.At) <= HandoverMemory {
+			open = append(open, e)
+		}
+	}
 	for _, e := range b.M {
 		if e.From == to && e.To == from && !ClaimHolds(e, b.Replying[e.ID]) && now.Sub(e.At) <= HandoverMemory &&
 			(e.State == HandoverDelivered || e.State == HandoverQueued && e.AnswerAt.IsZero()) {
@@ -393,6 +498,15 @@ func (b *HandoverBook) ToAnswer(from, to string, marks handoverMarks) (string, f
 	claim := b.replySeq
 	b.Replying[id] = time.Now().UTC()
 	b.replyClaim[id] = claim
+	if e, ok := b.Pending[id]; ok && e.opening {
+		if b.Move(&e, HandoverDelivered, "", time.Now().UTC()) {
+			e.opening = false
+			b.M[id] = e
+			delete(b.Pending, id)
+			delete(b.openingBaselines, id)
+			b.SaveLocked(time.Now().UTC())
+		}
+	}
 	return id, func() {
 		b.Mu.Lock()
 		if b.replyClaim[id] == claim {

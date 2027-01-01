@@ -5,6 +5,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // memSettings is a concurrency-safe standalone settings store for the book tests.
@@ -103,6 +105,69 @@ func TestHandoverTransitionsAreIdempotentAndClaimsExpireOnResend(t *testing.T) {
 	}
 	if !ClaimHolds(e, now) {
 		t.Fatal("an answer at the resend time still claims it")
+	}
+}
+
+func TestOpeningHandoverResolvesOnlyUniqueStartAndIsAnsweredOnce(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	first, forgetFirst := b.ForOpening("main", "", "New", "main", "m1")
+	defer forgetFirst()
+	second, forgetSecond := b.ForOpening("main", "", "New", "main", "m2")
+	defer forgetSecond()
+	b.NoteOpeningSessions(first, nil, true)
+	b.NoteOpeningSessions(second, nil, true)
+	b.ResolveOpening("main", "child-1")
+	if got, ok := b.Pending[first]; !ok || got.To != "" {
+		t.Fatalf("ambiguous starts resolved the first record: %+v", got)
+	}
+
+	forgetSecond()
+	b.ResolveOpening("main", "child-1")
+	if got := b.Pending[first]; got.To != "child-1" {
+		t.Fatalf("unique start recipient = %q, want child-1", got.To)
+	}
+	if !b.HasOpen("child-1", "main", nil) {
+		t.Fatal("early answer cannot see the opening handover")
+	}
+	id, release := b.ToAnswer("child-1", "main", nil)
+	defer release()
+	if id != first {
+		t.Fatalf("claimed %q, want %q", id, first)
+	}
+	if _, ok := b.Pending[first]; ok {
+		t.Fatal("claim left the opening pending")
+	}
+	if got := b.M[first]; got.State != HandoverDelivered || !got.AnswerAt.IsZero() {
+		t.Fatalf("early claim did not become delivered before the answer went in: %+v", got)
+	}
+}
+
+func TestOpeningHandoverDoesNotGuessAnExistingOrUnlistedSender(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		existing  []proto.Session
+		complete  bool
+		notLogged bool
+	}{
+		{name: "baseline not recorded", notLogged: true},
+		{name: "already existed before start", existing: []proto.Session{{SessionID: "child-1"}}, complete: true},
+		{name: "incomplete session list", existing: nil, complete: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newTestHandoverBook(newMemSettings())
+			id, forget := b.ForOpening("main", "", "New", "main", "m1")
+			defer forget()
+			if !tc.notLogged {
+				b.NoteOpeningSessions(id, tc.existing, tc.complete)
+			}
+			b.ResolveOpening("main", "child-1")
+			if got := b.Pending[id]; got.To != "" {
+				t.Fatalf("uncertain early recipient was guessed: %+v", got)
+			}
+			if b.HasOpen("child-1", "main", nil) {
+				t.Fatal("uncertain early answer claimed the opening")
+			}
+		})
 	}
 }
 

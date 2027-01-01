@@ -63,9 +63,8 @@ func pendingHandovers(s *Service) int {
 	return len(s.handovers.Pending)
 }
 
-// A quoted conversation_send with a direction's lead on either end is one hand-over: from the main conversation to the
-// lead, and from the lead to the main conversation. A send without a quote, a quoted one between two conversations
-// neither of which is a lead, and one refused at once are none.
+// A quoted conversation_send with main or a direction's lead on either end is one hand-over. A send without a quote,
+// a quoted one between two ordinary conversations, and one refused at once are none.
 func TestHandoverEntriesAreMadeForQuotedSendsWithALead(t *testing.T) {
 	d := newDispatchPolicyHarness(t)
 	var titled []proto.Session // the lead named, so its title and the main conversation's differ from the sender's
@@ -103,13 +102,13 @@ func TestHandoverEntriesAreMadeForQuotedSendsWithALead(t *testing.T) {
 
 	d.f.setItems(ownerItem("m-owner", quotedWords))
 	d.send(t, d.mainID, d.leaderID, `"text":"and the docs, please"`)                // no quote
-	d.send(t, d.mainID, d.sideID, `"text":"look into the export","quote":"latest"`) // no lead on either end
+	d.send(t, d.mainID, d.sideID, `"text":"look into the export","quote":"latest"`) // main asks an ordinary child
 	refuseSendsTo(d.f, d.leaderID, &rpc.Error{Code: "unheard_of", Message: "this conversation will not take it"})
 	if res := d.tool(t, d.mainID, "conversation_send", `{"id":"`+d.leaderID+`","text":"one more","quote":"latest"}`); !res.IsError {
 		t.Fatalf("a refused send went: %s", res.Content[0].Text)
 	}
-	if n := len(handoverList(d.s)); n != 2 || pendingHandovers(d.s) != 0 {
-		t.Fatalf("%d hand-overs and %d pending after sends that are none", n, pendingHandovers(d.s))
+	if n := len(handoverList(d.s)); n != 3 || pendingHandovers(d.s) != 0 {
+		t.Fatalf("%d hand-overs and %d pending; want three delivered and none pending", n, pendingHandovers(d.s))
 	}
 }
 
@@ -599,7 +598,7 @@ func TestHandoversAreKeptLikeTheQuotes(t *testing.T) {
 	s, _ := newQuietServiceOn(t, store)
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead1"} })
 	quote := &quoteverify.Request{BriefRequest: briefs.BriefRequest{Conversation: "conv1", MessageID: "m1", Text: quotedWords}}
-	if id, done := s.handoverFor(context.Background(), "conv1", "conv2", "Research", quote); id != "" {
+	if id, done := s.handoverFor(context.Background(), "ordinary-1", "conv2", "Research", quote); id != "" {
 		done()
 		t.Fatalf("a hand-over between two conversations neither of which is a lead: %s", id)
 	}

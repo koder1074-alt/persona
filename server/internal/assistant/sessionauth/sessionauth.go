@@ -51,17 +51,23 @@ func (b *Starts) Profiles() *sessionprofile.Book { return &b.profiles }
 type StartCatalog struct {
 	space, origin  string
 	owner, outward bool
+	ref            string
 }
 
 // NewStartCatalog records the listing facts known before a conversation starts.
-func NewStartCatalog(space, origin string, owner, outward bool) StartCatalog {
-	return StartCatalog{space: space, origin: origin, owner: owner, outward: outward}
+func NewStartCatalog(space, origin string, owner, outward bool, ref ...string) StartCatalog {
+	c := StartCatalog{space: space, origin: origin, owner: owner, outward: outward}
+	if len(ref) > 0 {
+		c.ref = ref[0]
+	}
+	return c
 }
 
 func (c StartCatalog) Space() string  { return c.space }
 func (c StartCatalog) Origin() string { return c.origin }
 func (c StartCatalog) Owner() bool    { return c.owner }
 func (c StartCatalog) Outward() bool  { return c.outward }
+func (c StartCatalog) Ref() string    { return c.ref }
 
 // trustedNonOutward reports whether this start explicitly identifies an owner or trusted internal
 // origin that may read personal memory before originSet persists its convOrigin record.
@@ -311,6 +317,23 @@ func (b *Starts) HasExact(machine, sessionID string) bool {
 		}
 	}
 	return false
+}
+
+// SpawnedRef returns the parent when sessionID uniquely identifies an in-flight spawned start.
+func (b *Starts) SpawnedRef(machine, sessionID string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	starts := b.starts[machine]
+	var ref string
+	for start := range starts {
+		if start.catalog.origin == "spawned" && (start.session == sessionID || start.session == "" && len(starts) == 1) {
+			if ref != "" && ref != start.catalog.ref {
+				return ""
+			}
+			ref = start.catalog.ref
+		}
+	}
+	return ref
 }
 
 // IsMeetingRoomCwd reports whether cwd is a meeting room conversation's working directory (<state dir>/guest-meeting/<id>).

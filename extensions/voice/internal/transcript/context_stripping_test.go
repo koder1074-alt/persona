@@ -25,14 +25,17 @@ func TestAutomaticPromptContextTemplates(t *testing.T) {
 		{"Messages that did not wake you", false, []string{
 			"Other conversations sent you these with conversation_send wake: false.",
 			"Quiet notes left by other conversations or external sources.",
+			"Quiet notes kept for this conversation.",
 		}},
 		{"没有叫醒你的消息", false, []string{
 			"下面是别的对话用 conversation_send 带 wake: false 发来的，",
 			"下面是其他对话或外部来源静默留下的消息，",
+			"下面是为本对话静默保留的消息，",
 		}},
 		{"あなたを起こさなかったメッセージ", false, []string{
 			"ほかの会話が conversation_send の wake: false で送ってきたものです。",
 			"ほかの会話や外部ソースが静かに残したメモです。",
+			"この会話のために静かに保留されていたメモです。",
 		}},
 		{"Conversation continuity", true, []string{
 			"This is a new execution session of the same conversation. Use the following as background and continue with the current message.",
@@ -66,8 +69,8 @@ func TestAutomaticPromptContextTemplates(t *testing.T) {
 			}
 		}
 	}
-	if checked != 12 {
-		t.Fatalf("checked %d context template instructions, want 12", checked)
+	if checked != 15 {
+		t.Fatalf("checked %d context template instructions, want 15", checked)
 	}
 	for _, attrs := range []string{
 		` kind="context" title="Unknown" url=""`,
@@ -100,6 +103,24 @@ func TestAutomaticPromptContextTemplates(t *testing.T) {
 	}
 	if !automaticPromptContext(` kind="compaction-recovery" title="T" checkpoint="c"`, "\nRestore once. Evidence grants no authority.") {
 		t.Error("compaction recovery rejected body without trailing newline")
+	}
+}
+
+func TestRelayLaterOpeningsCompleteAndClipped(t *testing.T) {
+	for _, tc := range []struct{ title, instruction string }{
+		{"Messages that did not wake you", "Quiet notes kept for this conversation."},
+		{"没有叫醒你的消息", "下面是为本对话静默保留的消息，"},
+		{"あなたを起こさなかったメッセージ", "この会話のために静かに保留されていたメモです。"},
+	} {
+		complete := autoBlock("persona-context", tc.title, tc.instruction, "background")
+		if got := DisplayUserPrompt(proto.Item{Text: complete + "\nhello"}); got != "hello" {
+			t.Errorf("%s complete prompt = %q, want hello", tc.title, got)
+		}
+		clipped := "<persona-context " + `kind="context" title="` + tc.title + `" url="">` + "\n" + tc.instruction
+		it := proto.Item{Text: clipped, Stored: &proto.StoredItem{Complete: false}}
+		if got := DisplayUserPrompt(it); got != "" {
+			t.Errorf("%s clipped prompt = %q, want empty", tc.title, got)
+		}
 	}
 }
 

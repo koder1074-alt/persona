@@ -148,13 +148,16 @@ func automaticPromptContext(attrs, body string) bool {
 	switch title {
 	case "Messages that did not wake you":
 		return strings.HasPrefix(instruction, "Other conversations sent you these with conversation_send wake: false.") ||
-			strings.HasPrefix(instruction, "Quiet notes left by other conversations or external sources.")
+			strings.HasPrefix(instruction, "Quiet notes left by other conversations or external sources.") ||
+			strings.HasPrefix(instruction, "Quiet notes kept for this conversation.")
 	case "没有叫醒你的消息": // i18n-ignore: match the saved relay prompt.
 		return strings.HasPrefix(instruction, "下面是别的对话用 conversation_send 带 wake: false 发来的，") || // i18n-ignore: match the saved relay prompt.
-			strings.HasPrefix(instruction, "下面是其他对话或外部来源静默留下的消息，") // i18n-ignore: match the saved relay prompt.
+			strings.HasPrefix(instruction, "下面是其他对话或外部来源静默留下的消息，") || // i18n-ignore: match the saved relay prompt.
+			strings.HasPrefix(instruction, "下面是为本对话静默保留的消息，") // i18n-ignore: match the current relay prompt.
 	case "あなたを起こさなかったメッセージ": // i18n-ignore: match the saved relay prompt.
 		return strings.HasPrefix(instruction, "ほかの会話が conversation_send の wake: false で送ってきたものです。") || // i18n-ignore: match the saved relay prompt.
-			strings.HasPrefix(instruction, "ほかの会話や外部ソースが静かに残したメモです。") // i18n-ignore: match the saved relay prompt.
+			strings.HasPrefix(instruction, "ほかの会話や外部ソースが静かに残したメモです。") || // i18n-ignore: match the saved relay prompt.
+			strings.HasPrefix(instruction, "この会話のために静かに保留されていたメモです。") // i18n-ignore: match the current relay prompt.
 	case "Conversation continuity":
 		return instruction == "This is a new execution session of the same conversation. Use the following as background and continue with the current message." ||
 			instruction == "This is a new execution session of the same conversation. Use the following as background and continue with the current message. Verify unsupported user waits with todo_list and agents_list before treating them as blocked." ||

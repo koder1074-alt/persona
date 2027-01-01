@@ -62,6 +62,35 @@ My notes have this title too.
 	assertPromptTranscriptText(t, segment+"\n"+markup, markup)
 }
 
+func TestAutomaticPromptContextRelayOpeningCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		language, title, old, current string
+	}{
+		{"English", "Messages that did not wake you",
+			"Other conversations sent you these with conversation_send wake: false.",
+			"Quiet notes kept for this conversation."},
+		{"", "没有叫醒你的消息",
+			"下面是别的对话用 conversation_send 带 wake: false 发来的，",
+			"下面是为本对话静默保留的消息，"},
+		{"日本語", "あなたを起こさなかったメッセージ",
+			"ほかの会話が conversation_send の wake: false で送ってきたものです。",
+			"この会話のために静かに保留されていたメモです。"},
+	} {
+		block := prompts.RenderRelayLater(prompts.RelayLater{Language: tc.language,
+			Items: []prompts.RelayLaterItem{{FromTitle: "Background chat", Text: "A quiet note"}}})
+		for _, opening := range []string{tc.old, tc.current} {
+			start := strings.Index(block, "\n") + 1
+			end := strings.Index(block[start:], "\n") + start
+			saved := block[:start] + opening + block[end:]
+			assertPromptTranscriptText(t, saved+"\nPlease check the invoice.", "Please check the invoice.")
+			linked := strings.Replace(saved, `url=""`, `url="https://example.com/quote"`, 1)
+			if got := Title(linked); got != tc.title {
+				t.Fatalf("%s opening %q changed title to %q", tc.language, opening, got)
+			}
+		}
+	}
+}
+
 // Transcripts saved before #32271 hold the segment handoff's shorter opening line. Both openings are hidden, and the
 // user's own words and cards around either stay.
 func TestAutomaticPromptContextEverySegmentOpening(t *testing.T) {

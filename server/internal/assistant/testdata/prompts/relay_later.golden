@@ -1,5 +1,5 @@
 <persona-context kind="context" title="没有叫醒你的消息" url="">
-下面是别的对话用 conversation_send 带 wake: false 发来的，它们没有单独叫醒你，也不用回复；和后面那条消息一起看。
+下面是为本对话静默保留的消息，它们没有单独叫醒你，也不用回复；请和后面那条消息一起作为背景参考。
 
 来自对话「Research」（conv-example），11-20 10:00：
 Got it, thanks.
