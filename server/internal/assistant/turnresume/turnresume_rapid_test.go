@@ -531,6 +531,166 @@ func TestRapidSweepTimeFences(t *testing.T) {
 	})
 }
 
+// TestRapidSameProcessEligibilityFences generates every durable row shape that
+// the periodic sweep can observe after the current manager started. Ordinary
+// pending/running rows stay unclaimed; recoverable rows and a resuming row with
+// a claim token are observed through the same transcript/claim fence.
+func TestRapidSameProcessEligibilityFences(t *testing.T) {
+	restartText := "[Notice] All your subagents and background tasks have been stopped due to server restart."
+	rapid.Check(t, func(t *rapid.T) {
+		name := rapid.StringMatching(`[a-z0-9]{1,10}`).Draw(t, "name")
+		h, key, _, items := systemRelayFixture(t, "rapid-"+name)
+		h.fh.execution = proto.AssistantExecution{
+			State: proto.ExecutionStopped, Source: "runtime", Harness: "agy", StopCause: proto.StopRestart,
+		}
+		items = append(items, proto.Item{
+			ID: "restart", Seq: 23, Role: "system", Kind: proto.KindNotice, Text: restartText,
+		})
+		h.fh.items = items
+
+		state := rapid.SampledFrom([]string{
+			"pending", "running", "recoverable-empty", "recoverable-refused",
+			"resuming-claimed", "resuming-unclaimed", "resuming-by-claim",
+		}).Draw(t, "state")
+		row := h.fs.rows[key]
+		row.CreatedAt = time.Now().Add(time.Minute)
+		row.UpdatedAt = time.Now().Add(-time.Minute)
+		wantSends := 0
+		switch state {
+		case "pending":
+			row.State = db.TurnPending
+		case "running":
+			row.State = db.TurnRunning
+		case "recoverable-empty":
+			row.State = db.TurnRecoverable
+			row.Reason = ""
+			wantSends = 1
+		case "recoverable-refused":
+			row.State = db.TurnRecoverable
+			row.Reason = db.TurnResumeRefused
+			wantSends = 1
+		case "resuming-claimed":
+			// A claimed continuation is selected by the sweep predicate but
+			// must not be claimed again before the exact continuation settles.
+			row.State = db.TurnResuming
+			row.ClaimToken = "rapid-token"
+			continuationID := transcript.AutoResumeClientIDPrefix + row.ClaimToken
+			h.fh.items = append(h.fh.items, proto.Item{
+				ID: continuationID, Seq: 24, Role: "user", Kind: proto.KindText,
+				ClientMsgID: continuationID, Text: "continue",
+			})
+		case "resuming-unclaimed":
+			row.State = db.TurnResuming
+			row.ClaimToken = ""
+		case "resuming-by-claim":
+			row.State = db.TurnRecoverable
+			row.Reason = ""
+			h.comp.RecoverOne(context.Background(), *row)
+			if row.State != db.TurnResuming || row.ClaimToken == "" || h.sends() != 1 {
+				t.Fatalf("claim setup row=%+v sends=%d", row, h.sends())
+			}
+			continuationID := transcript.AutoResumeClientIDPrefix + row.ClaimToken
+			h.fh.items = append(h.fh.items, proto.Item{
+				ID: continuationID, Seq: 24, Role: "user", Kind: proto.KindText,
+				ClientMsgID: continuationID, Text: "continue",
+			})
+			wantSends = 1
+		}
+
+		rows, err := h.led.InterruptedTurns(context.Background(), time.Now(), db.TurnExecution{}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		selected := false
+		for _, selectedRow := range rows {
+			if selectedRow.ClientMsgID == key {
+				selected = true
+			}
+		}
+		wantSelected := state != "pending" && state != "running" && state != "resuming-unclaimed"
+		if selected != wantSelected {
+			t.Fatalf("state=%s selected=%v want %v rows=%+v", state, selected, wantSelected, rows)
+		}
+
+		h.comp.Sweep(context.Background(), time.Now())
+		if h.sends() > 1 {
+			t.Fatalf("state=%s sent %d continuations, want at most one", state, h.sends())
+		}
+		if h.sends() != wantSends {
+			t.Fatalf("state=%s sends=%d, want %d; row=%+v", state, h.sends(), wantSends, row)
+		}
+	})
+}
+
+// TestRapidSameProcessEndEventEvidenceFences randomizes the transcript tail and
+// execution liveness. Only a trailing restart notice with a known dead process
+// can turn an unknown-stop end event into restart recovery; an early notice
+// followed by later work or interruption remains historical evidence.
+func TestRapidSameProcessEndEventEvidenceFences(t *testing.T) {
+	restartText := "[Notice] All your subagents and background tasks have been stopped due to server restart."
+	rapid.Check(t, func(t *rapid.T) {
+		name := rapid.StringMatching(`[a-z0-9]{1,10}`).Draw(t, "name")
+		now := time.Now()
+		h, key, sess, items := systemRelayFixture(t, "rapid-evidence-"+name)
+		pattern := rapid.SampledFrom([]string{
+			"early-notice-later-interrupt", "early-notice-later-work", "trailing-notice",
+			"interrupt-then-notice", "no-notice", "prior-turn-notice",
+		}).Draw(t, "pattern")
+		live := rapid.Bool().Draw(t, "liveExecution")
+		executionErr := rapid.Bool().Draw(t, "executionErr")
+		if executionErr {
+			h.fh.executionErr = errors.New("execution unavailable")
+		}
+		switch pattern {
+		case "early-notice-later-interrupt":
+			items = append(items, proto.Item{ID: "early", Seq: 23, Role: "system", Kind: proto.KindNotice, Text: restartText, TS: now})
+			items = append(items,
+				proto.Item{ID: "tool2", Seq: 24, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "w2"},
+				proto.Item{ID: "result2", Seq: 25, Role: "user", Kind: proto.KindToolResult, ToolUseID: "w2"},
+				proto.Item{ID: "interrupt", Seq: 26, Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice},
+			)
+			sess.Status = proto.StatusInterrupted
+		case "early-notice-later-work":
+			items = append(items, proto.Item{ID: "early", Seq: 23, Role: "system", Kind: proto.KindNotice, Text: restartText, TS: now})
+			items = append(items,
+				proto.Item{ID: "tool2", Seq: 24, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "w2"},
+				proto.Item{ID: "result2", Seq: 25, Role: "user", Kind: proto.KindToolResult, ToolUseID: "w2"},
+			)
+			sess.Status = proto.StatusDone
+		case "prior-turn-notice":
+			items = append([]proto.Item{{ID: "prior", Seq: 19, Role: "system", Kind: proto.KindNotice, Text: restartText, TS: now}}, items...)
+			sess.Status = proto.StatusDone
+		case "trailing-notice":
+			items = append(items, proto.Item{ID: "restart", Seq: 23, Role: "system", Kind: proto.KindNotice, Text: restartText, TS: now})
+			sess.Status = proto.StatusInterrupted
+		case "interrupt-then-notice":
+			items = append(items,
+				proto.Item{ID: "interrupt", Seq: 23, Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice, TS: now},
+				proto.Item{ID: "restart", Seq: 24, Role: "system", Kind: proto.KindNotice, Text: restartText, TS: now},
+			)
+			sess.Status = proto.StatusInterrupted
+		}
+		if live && !executionErr {
+			h.fh.execution = proto.AssistantExecution{State: proto.ExecutionRunning, Source: "native"}
+		} else if !executionErr {
+			h.fh.execution = proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "agy"}
+		}
+		h.fh.historyOK = true
+		h.fh.historyRow = sess
+		h.fh.items = items
+		h.comp.SettleLedger(context.Background(), "m1", sess)
+
+		wantSend := !live && !executionErr && (pattern == "trailing-notice" || pattern == "interrupt-then-notice")
+		wantSends := 0
+		if wantSend {
+			wantSends = 1
+		}
+		if h.sends() != wantSends {
+			t.Fatalf("pattern=%s live=%v sends=%d want %d; row=%+v", pattern, live, h.sends(), wantSends, h.fs.rows[key])
+		}
+	})
+}
+
 // ---------- CheckAllowed fence ----------
 
 // TestRapidCheckAllowedContract checks the node pre-write fence over malformed

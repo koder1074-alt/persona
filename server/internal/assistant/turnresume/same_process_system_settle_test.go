@@ -74,7 +74,9 @@ func deliverSystemContinuation(h *resumeHarness, key string) {
 	h.fs.rows[key].UpdatedAt = time.Now().Add(-time.Minute)
 }
 
-func systemRelayFixture(t *testing.T, name string) (*resumeHarness, string, proto.Session, []proto.Item) {
+type testHelper interface{ Helper() }
+
+func systemRelayFixture(t testHelper, name string) (*resumeHarness, string, proto.Session, []proto.Item) {
 	t.Helper()
 	now := time.Now()
 	text := prompts.RelayMessageText(
@@ -247,6 +249,56 @@ func TestSettleLedgerRestartNoticeAfterNewUserInputIsNotEvidence(t *testing.T) {
 
 	if row := h.fs.rows[key]; row.State != db.TurnCancelled || len(h.fh.sentMethods) != 0 {
 		t.Fatalf("row=%+v sends=%d, want cancelled/0", row, len(h.fh.sentMethods))
+	}
+}
+
+func TestSettleLedgerEarlyRestartNoticeDoesNotOverrideLaterStop(t *testing.T) {
+	restartNotice := proto.Item{
+		ID: "early-restart", Seq: 23, Role: "system", Kind: proto.KindNotice,
+		Text: "[Notice] All your subagents and background tasks have been stopped due to server restart.",
+	}
+	for _, tc := range []struct {
+		name string
+		tail []proto.Item
+		sess proto.Session
+	}{
+		{
+			name: "later independent interruption",
+			tail: []proto.Item{
+				{ID: "tool", Seq: 24, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "work-2", ToolName: "Read"},
+				{ID: "result", Seq: 25, Role: "user", Kind: proto.KindToolResult, ToolUseID: "work-2", Text: "done"},
+				{ID: "interrupt", Seq: 26, Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice},
+			},
+			sess: proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusInterrupted},
+		},
+		{
+			name: "later tool work without interruption",
+			tail: []proto.Item{
+				{ID: "tool", Seq: 24, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "work-2", ToolName: "Read"},
+				{ID: "result", Seq: 25, Role: "user", Kind: proto.KindToolResult, ToolUseID: "work-2", Text: "done"},
+			},
+			sess: proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusDone},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, key, _, items := systemRelayFixture(t, "relay-early-notice-"+tc.name)
+			items = append(items, restartNotice)
+			items = append(items, tc.tail...)
+			h.fh.execution = proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "agy"}
+			h.fh.historyOK = true
+			h.fh.historyRow = tc.sess
+			h.fh.items = items
+			comp := New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 }))
+
+			comp.SettleLedger(context.Background(), "m1", tc.sess)
+			wantState := db.TurnCancelled
+			if tc.name == "later tool work without interruption" {
+				wantState = db.TurnPending
+			}
+			if row := h.fs.rows[key]; row.State != wantState || len(h.fh.sentMethods) != 0 {
+				t.Fatalf("row=%+v sends=%d, want %s/0", row, len(h.fh.sentMethods), wantState)
+			}
+		})
 	}
 }
 

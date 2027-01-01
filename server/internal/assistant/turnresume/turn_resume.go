@@ -105,13 +105,26 @@ func sameProcessRestartEvidence(end *proto.Session, row proto.Session, listed bo
 	if executionKnown && execution.StopCause == proto.StopRestart && !continuationProcessLive(execution.State) {
 		return true
 	}
-	for _, it := range items {
-		if transcript.IsServerRestartNotice(it) {
-			return true
-		}
+	if hasTrailingServerRestartNotice(items) {
+		return true
 	}
 	if end != nil && turnrecovery.CleanWorkerProcessExit(*end) {
 		return true
+	}
+	return false
+}
+
+// hasTrailingServerRestartNotice accepts only a restart notice at the end of
+// the current segment. Compaction metadata may follow it; any later turn
+// activity or interruption proves the earlier notice belongs to an older
+// segment and must not justify rewriting a later stop as a restart.
+func hasTrailingServerRestartNotice(items []proto.Item) bool {
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		if meta, _ := transcript.IsCompactionMetaItem(it); meta {
+			continue
+		}
+		return transcript.IsServerRestartNotice(it)
 	}
 	return false
 }
