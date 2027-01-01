@@ -1,9 +1,17 @@
 package keptwatch
 
 import (
+	"context"
+
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
+	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// WithConversationOpening carries an internal handover ID through start authorization, never the wire params.
+func WithConversationOpening(ctx context.Context, id string) context.Context {
+	return sessionauth.WithStartOpening(ctx, id)
+}
 
 // CompleteSessions returns a usable baseline only when the node supplied a complete list successfully.
 func CompleteSessions(sessions []proto.Session, complete bool, err error) ([]proto.Session, bool) {
@@ -30,19 +38,43 @@ func BeginOpening(book *relayfold.HandoverBook, id string, preassigned bool, ses
 
 // FailedStart applies uncertain old-node recovery and reports whether the caller must retain the opening.
 func FailedStart(book *relayfold.HandoverBook, id, startID string, complete bool, completed func(string) bool, uncertain bool, observe func() ([]proto.Session, bool)) (retain bool) {
-	if startID != "" || !uncertain || !complete || !book.KeepLegacyUncertain(id) {
+	if startID != "" || !uncertain || !book.KeepLegacyUncertain(id) {
 		return false
 	}
-	if observed, ok := observe(); ok {
-		book.RecoverLegacyUncertainStart(id, observed, true, completed)
+	if complete && book.LegacyUncertain(id) {
+		if observed, ok := observe(); ok {
+			book.RecoverLegacyUncertainStart(id, observed, true, completed)
+		}
 	}
 	return true
 }
 
 // ResolveLegacyOpening associates a sender only when it is not a separately completed start.
-func ResolveLegacyOpening(book *relayfold.HandoverBook, asker, target, actual string, completed func(string) bool) {
+func ResolveLegacyOpening(book *relayfold.HandoverBook, asker, openingID, target, actual string, blocked bool, completed func(string) bool) {
+	if blocked {
+		return
+	}
+	if openingID != "" {
+		if book.OpeningPending(openingID) {
+			book.ResolveOpeningID(openingID, asker, actual, completed)
+		}
+		return
+	}
 	if asker == "" {
 		asker = book.LegacyUncertainAsker(target, actual)
 	}
 	book.ResolveOpening(asker, actual, completed)
+}
+
+// ResolveSpawnedOpening correlates an early sender with its actual in-flight start before legacy fallback.
+func ResolveSpawnedOpening(book *relayfold.HandoverBook, starts *sessionauth.Starts, machine, target, actual string, completed func(string) bool) {
+	asker, openingID, blocked := starts.SpawnedOpening(machine, actual)
+	ResolveLegacyOpening(book, asker, openingID, target, actual, blocked, completed)
+}
+
+// DropAmbiguousLaterStart clears old unresolved recovery when a later start without an opening has an uncertain outcome.
+func DropAmbiguousLaterStart(book *relayfold.HandoverBook, asker string, hasOpening, uncertain, preassigned bool) {
+	if !hasOpening && uncertain && !preassigned {
+		book.DropLegacyUncertain(asker)
+	}
 }

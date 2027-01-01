@@ -838,7 +838,7 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 	}()
 	origin := origins.New(machine, p.Origin, p.OriginRef).OpenedBy(p.OpenedBy).HeldBy(p.Visitor, p.DMVisitor)
 	ownerStart := origin.Is(conversationhistory.OriginUser) && p.OpenedBy == "" && p.GuestTools == nil && !p.Visitor && p.DMVisitor == ""
-	catalog := sessionauth.NewStartCatalog(p.Space, origin.Kind(), ownerStart, outwardOrigin(origin) || p.Visitor || p.DMVisitor != "" || p.GuestTools != nil, origin.Ref())
+	catalog := sessionauth.NewStartCatalog(p.Space, origin.Kind(), ownerStart, outwardOrigin(origin) || p.Visitor || p.DMVisitor != "" || p.GuestTools != nil, origin.Ref()).WithOpening(sessionauth.StartOpening(ctx))
 	defer s.startingAssistants.Begin(s.canonical(machine), p.NewSessionID, catalog)()
 	defer s.startingAssistants.Profiles().BeginStart(s.canonical(machine), p.NewSessionID, spec)()
 	ctx = sessionprofile.WithStartSpec(ctx, spec)

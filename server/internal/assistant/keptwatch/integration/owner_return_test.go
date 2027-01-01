@@ -336,6 +336,92 @@ func TestEarlyAnswerBeforeConversationNewStartReturns(t *testing.T) {
 	}
 }
 
+func TestEarlyQuietBoundOpeningSurvivesUncertainStartFailure(t *testing.T) {
+	svc, hub, st := newOwnerReturnService(t)
+	gate := &startGate{entered: make(chan struct{}), release: make(chan struct{})}
+	hub.startGate = gate
+	returned := make(chan proto.ToolResult, 1)
+	go func() {
+		returned <- svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+			Name: "conversation_new", Arguments: json.RawMessage(`{"text":"take the quoted request","quote":"latest"}`)})
+	}()
+	<-gate.entered
+	hub.mu.Lock()
+	hub.sessions = append(hub.sessions, deadlineIdleSession("child-early"))
+	hub.mu.Unlock()
+
+	quiet := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "child-early",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"early quiet attempt","wake":false}`)})
+	if !quiet.IsError || !strings.Contains(quiet.Content[0].Text, "owner's request") {
+		t.Fatalf("early quiet answer was not rejected: %+v", quiet)
+	}
+	hub.failStart = context.DeadlineExceeded
+	close(gate.release)
+	if res := <-returned; !res.IsError {
+		t.Fatalf("uncertain start unexpectedly succeeded: %+v", res)
+	}
+	h := openOwnerHandover(t, st, "main", "child-early")
+	if h.State != relayfold.HandoverQueued || h.Code != relayfold.HandoverStartUncertain {
+		t.Fatalf("bound opening after uncertain failure = %+v", h)
+	}
+
+	deadlineToolSend(t, svc, "child-early", `{"id":"main","text":"answer after uncertain failure"}`)
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "answer after uncertain failure") {
+		t.Fatalf("answer after uncertain failure was held: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, st)
+	if h = openOwnerHandover(t, st, "main", "child-early"); h.State != relayfold.HandoverAnswered {
+		t.Fatalf("answer did not settle opening: %+v", h)
+	}
+}
+
+func TestLaterUnquotedSpawnCannotClaimRetainedOpening(t *testing.T) {
+	svc, hub, _ := newOwnerReturnService(t)
+	hub.failStart = context.DeadlineExceeded
+	first := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"quoted request","quote":"latest"}`)})
+	if !first.IsError {
+		t.Fatalf("initial uncertain start unexpectedly succeeded: %+v", first)
+	}
+	hub.failStart = nil
+
+	gate := &startGate{entered: make(chan struct{}), release: make(chan struct{})}
+	hub.startGate = gate
+	returned := make(chan proto.ToolResult, 1)
+	go func() {
+		returned <- svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+			Name: "conversation_new", Arguments: json.RawMessage(`{"text":"unrelated later spawn"}`)})
+	}()
+	<-gate.entered
+	hub.mu.Lock()
+	hub.sessions = append(hub.sessions, deadlineIdleSession("child-later"))
+	hub.mu.Unlock()
+
+	quiet := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "child-later",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"unrelated quiet note","wake":false}`)})
+	if quiet.IsError || !strings.Contains(quiet.Content[0].Text, "Kept for") {
+		t.Fatalf("later spawn claimed the old opening: %+v", quiet)
+	}
+	if hubSendCount(hub, "main") != 0 {
+		t.Fatal("unrelated quiet note woke main")
+	}
+
+	hub.failStart = context.DeadlineExceeded
+	close(gate.release)
+	<-returned
+	hub.mu.Lock()
+	hub.sessions = append(hub.sessions, deadlineIdleSession("child-late"))
+	hub.mu.Unlock()
+	late := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "child-late",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"late ambiguous answer","wake":false}`)})
+	if late.IsError || !strings.Contains(late.Content[0].Text, "Kept for") {
+		t.Fatalf("ambiguous old recovery survived the later uncertain start: %+v", late)
+	}
+	if hubSendCount(hub, "main") != 0 {
+		t.Fatal("ambiguous late message woke main")
+	}
+}
+
 func TestExistingChildDoesNotClaimANewOpeningDuringStart(t *testing.T) {
 	svc, hub, st := newOwnerReturnService(t, "old-child")
 	gate := &startGate{entered: make(chan struct{}), release: make(chan struct{})}

@@ -192,6 +192,13 @@ func (m *openingRapidSM) SettleLegacyUncertain(t *rapid.T) {
 	}
 }
 
+func (m *openingRapidSM) SettleBoundLegacyUncertain(t *rapid.T) {
+	if r := m.pickRecord(t); r != nil && !r.preassigned {
+		m.b.BindOpening(r.id, r.actual, "Child")
+		m.b.KeepLegacyUncertain(r.id)
+	}
+}
+
 func (m *openingRapidSM) CompleteSiblingStart(t *rapid.T) {
 	if r := m.pickRecord(t); r != nil {
 		r.completed = true
@@ -448,6 +455,50 @@ func TestLegacyOpeningCandidateSkipsEmptyAndPreassignedSessions(t *testing.T) {
 	}, func(string) bool { return false })
 	if got != "child-new" {
 		t.Fatalf("candidate = %q, want the sole unbound nonempty session", got)
+	}
+}
+
+func TestKeepLegacyUncertainPreservesAnAlreadyBoundOpening(t *testing.T) {
+	st := newMemSettings()
+	b := newTestHandoverBook(st)
+	id, forget := b.ForOpening("main", "child-early", "Child", "main", "m1")
+	defer forget()
+	b.BindOpening(id, "child-early", "Child")
+
+	if !b.KeepLegacyUncertain(id) {
+		t.Fatal("bound opening was discarded after an uncertain start")
+	}
+	e, ok := b.Entry(id)
+	if !ok || e.State != HandoverQueued || e.Code != HandoverStartUncertain || e.To != "child-early" {
+		t.Fatalf("bound uncertain opening = %+v, ok=%v", e, ok)
+	}
+	if b.LegacyUncertain(id) {
+		t.Fatal("persisted bound opening retained an unresolved baseline")
+	}
+	if !b.HasOpen("child-early", "main", nil) {
+		t.Fatal("bound uncertain opening cannot accept the child's answer")
+	}
+	if claimed, release := b.ToAnswer("child-early", "main", nil); claimed != id {
+		release()
+		t.Fatalf("claim = %q, want %q", claimed, id)
+	}
+}
+
+func TestResolveOpeningIDDoesNotBypassAmbiguityWhenAnotherOpeningIsPending(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	older, forgetOlder := b.ForOpening("main", "", "Old", "main", "m-old")
+	defer forgetOlder()
+	b.NoteOpeningSessions(older, nil, true)
+	if !b.KeepLegacyUncertain(older) {
+		t.Fatal("retain older uncertain opening")
+	}
+	newer, forgetNewer := b.ForOpening("main", "", "New", "main", "m-new")
+	defer forgetNewer()
+	b.NoteOpeningSessions(newer, nil, true)
+
+	b.ResolveOpeningID(newer, "main", "child-ambiguous")
+	if b.Pending[older].To != "" || b.Pending[newer].To != "" {
+		t.Fatalf("ResolveOpeningID bound while another opening was pending: older=%+v newer=%+v", b.Pending[older], b.Pending[newer])
 	}
 }
 

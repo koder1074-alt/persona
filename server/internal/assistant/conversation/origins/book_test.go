@@ -117,6 +117,35 @@ func chat(id, title string) proto.Session {
 	return proto.Session{SessionID: id, Title: title, Assistant: true}
 }
 
+func TestCompletedStartOnlyExcludesStartAuthoredOrUnreadableRecords(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		row  [2]string
+		read bool
+		want bool
+	}{
+		{name: "start", row: [2]string{"start", "spawned"}, read: true, want: true},
+		{name: "backfill is only a guess", row: [2]string{"backfill", "spawned"}, read: true, want: false},
+		{name: "absent", read: true, want: false},
+		{name: "unreadable", read: false, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &host{}
+			if tc.row[0] != "" {
+				h = stored(t, map[string][2]string{"child": tc.row})
+			}
+			h.fail(!tc.read, false)
+			if got := origins.CompletedStart(origins.NewBook(h), t.Context(), "child"); got != tc.want {
+				t.Fatalf("CompletedStart = %t, want %t", got, tc.want)
+			}
+		})
+	}
+	var nilBook *origins.Book
+	if !origins.CompletedStart(nilBook, t.Context(), "child") {
+		t.Fatal("a nil book must fail closed")
+	}
+}
+
 // A backfill whose save fails puts back all it changed: what it judged again, what it took off, what it found new,
 // and that it looked at them. The next one finds the same.
 func TestFailedBackfillSaveIsPutBack(t *testing.T) {

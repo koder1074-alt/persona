@@ -253,8 +253,29 @@ func (b *HandoverBook) KeepLegacyUncertain(id string) bool {
 	b.Mu.Lock()
 	defer b.Mu.Unlock()
 	e, ok := b.Pending[id]
-	if !ok || !e.opening || e.To != "" {
+	if !ok || !e.opening {
 		return false
+	}
+	if e.To != "" {
+		now := time.Now().UTC()
+		promoted := false
+		if b.LoadLocked(context.Background()) {
+			if b.ChangeLocked(id, now, func(e *Handover, now time.Time) bool {
+				return b.Move(e, HandoverQueued, HandoverStartUncertain, now)
+			}) {
+				b.SaveLocked(now)
+				promoted = true
+			}
+		}
+		if !promoted {
+			if b.openingBaselines == nil {
+				b.openingBaselines = map[string]openingBaseline{}
+			}
+			baseline := b.openingBaselines[id]
+			baseline.uncertain = true
+			b.openingBaselines[id] = baseline
+		}
+		return true
 	}
 	baseline, checked := b.openingBaselines[id]
 	if !checked || !baseline.known || baseline.existing == nil {
@@ -284,6 +305,27 @@ func (b *HandoverBook) LegacyUncertain(id string) bool {
 	return b.openingBaselines[id].uncertain
 }
 
+// OpeningPending reports whether an exact in-flight start still owns this unresolved opening.
+func (b *HandoverBook) OpeningPending(id string) bool {
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	e, ok := b.Pending[id]
+	return ok && e.opening
+}
+
+// DropLegacyUncertain removes an unresolved recovery attempt when a later ambiguous start makes identity unsafe.
+// Persisted, already-bound uncertain handovers remain valid and are not deleted.
+func (b *HandoverBook) DropLegacyUncertain(asker string) {
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	for id, e := range b.Pending {
+		if e.opening && e.From == asker && e.To == "" && b.openingBaselines[id].uncertain {
+			delete(b.Pending, id)
+			delete(b.openingBaselines, id)
+		}
+	}
+}
+
 // LegacyUncertainAsker returns the unique asker with a retained opening that this sender may answer.
 func (b *HandoverBook) LegacyUncertainAsker(target, actual string) string {
 	b.Mu.Lock()
@@ -305,6 +347,15 @@ func (b *HandoverBook) LegacyUncertainAsker(target, actual string) string {
 
 // ResolveOpening binds one unresolved opening from asker to actual when the start catalog uniquely identifies it.
 func (b *HandoverBook) ResolveOpening(asker, actual string, exclude ...func(string) bool) {
+	b.resolveOpening(asker, actual, "", exclude...)
+}
+
+// ResolveOpeningID resolves the exact opening associated with the current spawned start.
+func (b *HandoverBook) ResolveOpeningID(id, asker, actual string, exclude ...func(string) bool) {
+	b.resolveOpening(asker, actual, id, exclude...)
+}
+
+func (b *HandoverBook) resolveOpening(asker, actual, onlyID string, exclude ...func(string) bool) {
 	if asker == "" || actual == "" {
 		return
 	}
@@ -322,7 +373,7 @@ func (b *HandoverBook) ResolveOpening(asker, actual string, exclude ...func(stri
 	}
 	var found string
 	for id, e := range b.Pending {
-		if !e.opening || e.From != asker || e.To != "" {
+		if !e.opening || e.From != asker || e.To != "" || onlyID != "" && id != onlyID {
 			continue
 		}
 		baseline, checked := b.openingBaselines[id]

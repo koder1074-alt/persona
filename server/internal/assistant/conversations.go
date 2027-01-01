@@ -905,17 +905,17 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		return "", err
 	}
 	event := s.conversationOpeningEvent(sctx, msg)
-	openingID, forgetOpening := "", func() {}
+	openingID, forgetOpening, target := "", func() {}, s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID))
 	var legacySessions []proto.Session
-	legacyComplete := false
-	if quote != nil && !a.Task && (s.isMain(ctx, self) || s.supervisionRoleOf(ctx, self).IsLeader()) && !s.nodeAnnounced(s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID)), nodeproto.StartSessionID) {
-		existing, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID)))
+	legacyComplete, preassigned := false, s.nodeAnnounced(target, nodeproto.StartSessionID)
+	if quote != nil && !a.Task && (s.isMain(ctx, self) || s.supervisionRoleOf(ctx, self).IsLeader()) && !preassigned {
+		existing, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, target)
 		legacySessions, legacyComplete = keptwatch.CompleteSessions(existing, complete, listErr)
 	}
 	if quote != nil && !a.Task {
 		openingID, forgetOpening = s.handoverFor(ctx, self, "", "", quote, true)
 	}
-	startID := keptwatch.BeginOpening(&s.handovers, openingID, s.nodeAnnounced(s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID)), nodeproto.StartSessionID), legacySessions, legacyComplete, newStartSessionID)
+	startID := keptwatch.BeginOpening(&s.handovers, openingID, preassigned, legacySessions, legacyComplete, newStartSessionID)
 	defer func() { forgetOpening() }()
 	c, err := s.startSystemEvent(sctx, targetMachine, event, func(machine, body string) (proto.Session, error) {
 		delivery := msg
@@ -925,12 +925,13 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		if a.Task {
 			return s.startUserWith(sctx, params, s.startSignedIn)
 		}
-		return s.startSignedIn(sctx, params)
+		return s.startSignedIn(keptwatch.WithConversationOpening(sctx, openingID), params)
 	})
 	if err != nil && c.SessionID == "" {
 		uncertain := !callerror.StartNotSent(err)
+		keptwatch.DropAmbiguousLaterStart(&s.handovers, self, openingID != "", uncertain, preassigned)
 		if keptwatch.FailedStart(&s.handovers, openingID, startID, legacyComplete, func(id string) bool { return origins.CompletedStart(s.origins(), ctx, id) }, uncertain, func() ([]proto.Session, bool) {
-			observed, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID)))
+			observed, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, target)
 			return observed, listErr == nil && complete
 		}) {
 			forgetOpening = func() {}
@@ -1041,8 +1042,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if toSource {
 		self = side.session
 	}
-	asker := s.startingAssistants.SpawnedRef(s.canonical(cmp.Or(toolCallerMachine(ctx), s.settings(ctx).MachineID)), self)
-	keptwatch.ResolveLegacyOpening(&s.handovers, asker, c.SessionID, self, func(id string) bool { return origins.CompletedStart(s.origins(), ctx, id) })
+	keptwatch.ResolveSpawnedOpening(&s.handovers, &s.startingAssistants, s.canonical(cmp.Or(toolCallerMachine(ctx), s.settings(ctx).MachineID)), c.SessionID, self, func(id string) bool { return origins.CompletedStart(s.origins(), ctx, id) })
 	openHandover := s.handovers.HasOpen(self, c.SessionID, s.relays.HandoverMarks)
 	from, err := s.relayFrom(ctx, self)
 	if err != nil {

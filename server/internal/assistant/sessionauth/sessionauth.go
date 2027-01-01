@@ -51,7 +51,20 @@ func (b *Starts) Profiles() *sessionprofile.Book { return &b.profiles }
 type StartCatalog struct {
 	space, origin  string
 	owner, outward bool
-	ref            string
+	ref, opening   string
+}
+
+type startOpeningKey struct{}
+
+// WithStartOpening carries an internal handover ID through start authorization, never the wire params.
+func WithStartOpening(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, startOpeningKey{}, id)
+}
+
+// StartOpening returns the quoted-opening ID associated with this start attempt.
+func StartOpening(ctx context.Context) string {
+	id, _ := ctx.Value(startOpeningKey{}).(string)
+	return id
 }
 
 // NewStartCatalog records the listing facts known before a conversation starts.
@@ -63,11 +76,18 @@ func NewStartCatalog(space, origin string, owner, outward bool, ref ...string) S
 	return c
 }
 
-func (c StartCatalog) Space() string  { return c.space }
-func (c StartCatalog) Origin() string { return c.origin }
-func (c StartCatalog) Owner() bool    { return c.owner }
-func (c StartCatalog) Outward() bool  { return c.outward }
-func (c StartCatalog) Ref() string    { return c.ref }
+func (c StartCatalog) Space() string   { return c.space }
+func (c StartCatalog) Origin() string  { return c.origin }
+func (c StartCatalog) Owner() bool     { return c.owner }
+func (c StartCatalog) Outward() bool   { return c.outward }
+func (c StartCatalog) Ref() string     { return c.ref }
+func (c StartCatalog) Opening() string { return c.opening }
+
+// WithOpening associates an internal quoted-conversation opening with this start without changing the wire params.
+func (c StartCatalog) WithOpening(id string) StartCatalog {
+	c.opening = id
+	return c
+}
 
 // trustedNonOutward reports whether this start explicitly identifies an owner or trusted internal
 // origin that may read personal memory before originSet persists its convOrigin record.
@@ -319,21 +339,49 @@ func (b *Starts) HasExact(machine, sessionID string) bool {
 	return false
 }
 
-// SpawnedRef returns the parent when sessionID uniquely identifies an in-flight spawned start.
-func (b *Starts) SpawnedRef(machine, sessionID string) string {
+// SpawnedOpening identifies the quoted-opening attempt behind a sender. blocked prevents an unrelated concurrent or
+// later spawn from falling back to an older unresolved opening. With no active start, retained late recovery may run.
+func (b *Starts) SpawnedOpening(machine, sessionID string) (ref, openingID string, blocked bool) {
+	if b == nil || machine == "" || sessionID == "" {
+		return "", "", false
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	starts := b.starts[machine]
-	var ref string
+	if len(starts) == 0 {
+		return "", "", false
+	}
+	type match struct{ ref, opening string }
+	var exact []match
 	for start := range starts {
-		if start.catalog.origin == "spawned" && (start.session == sessionID || start.session == "" && len(starts) == 1) {
-			if ref != "" && ref != start.catalog.ref {
-				return ""
+		if start.session == sessionID {
+			if start.catalog.origin != "spawned" {
+				return "", "", true
 			}
-			ref = start.catalog.ref
+			exact = append(exact, match{start.catalog.ref, start.catalog.opening})
 		}
 	}
-	return ref
+	if len(exact) > 0 {
+		if len(exact) != 1 {
+			return "", "", true
+		}
+		return exact[0].ref, exact[0].opening, exact[0].opening == ""
+	}
+	var legacy *pendingStart
+	legacyCount := 0
+	for start := range starts {
+		if start.session == "" {
+			legacy = start
+			legacyCount++
+		}
+	}
+	if legacyCount == 0 {
+		return "", "", false
+	}
+	if legacyCount != 1 || len(starts) != 1 || legacy.catalog.origin != "spawned" {
+		return "", "", true
+	}
+	return legacy.catalog.ref, legacy.catalog.opening, legacy.catalog.opening == ""
 }
 
 // IsMeetingRoomCwd reports whether cwd is a meeting room conversation's working directory (<state dir>/guest-meeting/<id>).

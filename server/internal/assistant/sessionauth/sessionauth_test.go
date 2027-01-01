@@ -101,6 +101,70 @@ func TestStartsCatalog(t *testing.T) {
 	check("owner-id", empty, false, false)
 }
 
+func TestSpawnedOpeningCorrelatesTheActualStart(t *testing.T) {
+	spawned := func(opening string) sessionauth.StartCatalog {
+		c := sessionauth.NewStartCatalog("", "spawned", false, false, "main")
+		return c.WithOpening(opening)
+	}
+	t.Run("exact opening", func(t *testing.T) {
+		var starts sessionauth.Starts
+		done := starts.Begin("mac", "child", spawned("handover-1"))
+		defer done()
+		ref, opening, blocked := starts.SpawnedOpening("mac", "child")
+		if ref != "main" || opening != "handover-1" || blocked {
+			t.Fatalf("got (%q, %q, %t)", ref, opening, blocked)
+		}
+	})
+	t.Run("exact later unquoted start blocks fallback", func(t *testing.T) {
+		var starts sessionauth.Starts
+		done := starts.Begin("mac", "child", spawned(""))
+		defer done()
+		if ref, opening, blocked := starts.SpawnedOpening("mac", "child"); ref != "main" || opening != "" || !blocked {
+			t.Fatalf("got (%q, %q, %t), want parent and blocked fallback", ref, opening, blocked)
+		}
+	})
+	t.Run("multiple unmatched starts are ambiguous", func(t *testing.T) {
+		var starts sessionauth.Starts
+		first := starts.Begin("mac", "", spawned("handover-1"))
+		defer first()
+		second := starts.Begin("mac", "", spawned(""))
+		defer second()
+		if _, _, blocked := starts.SpawnedOpening("mac", "runtime-child"); !blocked {
+			t.Fatal("ambiguous starts allowed legacy opening fallback")
+		}
+	})
+	t.Run("sole legacy start identifies its opening", func(t *testing.T) {
+		var starts sessionauth.Starts
+		done := starts.Begin("mac", "", spawned("handover-1"))
+		defer done()
+		if ref, opening, blocked := starts.SpawnedOpening("mac", "runtime-child"); ref != "main" || opening != "handover-1" || blocked {
+			t.Fatalf("got (%q, %q, %t)", ref, opening, blocked)
+		}
+	})
+	t.Run("sole legacy unquoted start blocks fallback", func(t *testing.T) {
+		var starts sessionauth.Starts
+		done := starts.Begin("mac", "", spawned(""))
+		defer done()
+		if ref, opening, blocked := starts.SpawnedOpening("mac", "runtime-child"); ref != "main" || opening != "" || !blocked {
+			t.Fatalf("got (%q, %q, %t), want blocked unquoted legacy start", ref, opening, blocked)
+		}
+	})
+	t.Run("unrelated preassigned starts permit retained late recovery", func(t *testing.T) {
+		var starts sessionauth.Starts
+		done := starts.Begin("mac", "other-child", spawned("handover-2"))
+		defer done()
+		if ref, opening, blocked := starts.SpawnedOpening("mac", "late-legacy-child"); ref != "" || opening != "" || blocked {
+			t.Fatalf("got (%q, %q, %t), want non-blocking fallback", ref, opening, blocked)
+		}
+	})
+	t.Run("no active start permits retained late recovery", func(t *testing.T) {
+		var starts sessionauth.Starts
+		if ref, opening, blocked := starts.SpawnedOpening("mac", "child"); ref != "" || opening != "" || blocked {
+			t.Fatalf("got (%q, %q, %t)", ref, opening, blocked)
+		}
+	})
+}
+
 func TestIsGuestCwd(t *testing.T) {
 	cases := []struct {
 		name, cwd, home, dataDir string
