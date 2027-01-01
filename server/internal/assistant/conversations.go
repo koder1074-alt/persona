@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/origins"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/relay"
 	titlebook "github.com/nwverse/persona/server/internal/assistant/conversation/titles"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
@@ -905,24 +906,17 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 	}
 	event := s.conversationOpeningEvent(sctx, msg)
 	openingID, forgetOpening := "", func() {}
-	machine := s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID))
-	legacySessions, legacyComplete := []proto.Session(nil), false
-	if quote != nil && !a.Task && (s.isMain(ctx, self) || s.supervisionRoleOf(ctx, self).IsLeader()) &&
-		!s.nodeAnnounced(machine, nodeproto.StartSessionID) {
-		existing, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, machine)
-		legacySessions, legacyComplete = existing, complete && listErr == nil
+	var legacySessions []proto.Session
+	legacyComplete := false
+	if quote != nil && !a.Task && (s.isMain(ctx, self) || s.supervisionRoleOf(ctx, self).IsLeader()) && !s.nodeAnnounced(s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID)), nodeproto.StartSessionID) {
+		existing, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID)))
+		legacySessions, legacyComplete = keptwatch.CompleteSessions(existing, complete, listErr)
 	}
 	if quote != nil && !a.Task {
 		openingID, forgetOpening = s.handoverFor(ctx, self, "", "", quote, true)
 	}
-	startID := ""
-	if openingID != "" && s.nodeAnnounced(machine, nodeproto.StartSessionID) {
-		startID = newStartSessionID()
-		s.handovers.BindOpening(openingID, startID, "")
-	} else if openingID != "" {
-		s.handovers.NoteOpeningSessions(openingID, legacySessions, legacyComplete)
-	}
-	defer forgetOpening()
+	startID := keptwatch.BeginOpening(&s.handovers, openingID, s.nodeAnnounced(s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID)), nodeproto.StartSessionID), legacySessions, legacyComplete, newStartSessionID)
+	defer func() { forgetOpening() }()
 	c, err := s.startSystemEvent(sctx, targetMachine, event, func(machine, body string) (proto.Session, error) {
 		delivery := msg
 		delivery.Text, speed = body, s.models().AssistantStartSpeedOf(sctx, cmp.Or(machine, s.settings(sctx).MachineID), preset)
@@ -934,7 +928,14 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		return s.startSignedIn(sctx, params)
 	})
 	if err != nil && c.SessionID == "" {
-		s.handovers.SettleOpening(openingID, startID, "", "", err != nil && !callerror.StartNotSent(err))
+		uncertain := !callerror.StartNotSent(err)
+		if keptwatch.FailedStart(&s.handovers, openingID, startID, legacyComplete, func(id string) bool { return origins.CompletedStart(s.origins(), ctx, id) }, uncertain, func() ([]proto.Session, bool) {
+			observed, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID)))
+			return observed, listErr == nil && complete
+		}) {
+			forgetOpening = func() {}
+		}
+		s.handovers.SettleOpening(openingID, startID, "", "", uncertain)
 		return "", err
 	}
 	s.handovers.SettleOpening(openingID, startID, c.SessionID, conversationName(c, s.settings(ctx).Main), false)
@@ -1040,7 +1041,8 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if toSource {
 		self = side.session
 	}
-	s.handovers.ResolveOpening(s.startingAssistants.SpawnedRef(s.canonical(cmp.Or(toolCallerMachine(ctx), s.settings(ctx).MachineID)), self), self)
+	asker := s.startingAssistants.SpawnedRef(s.canonical(cmp.Or(toolCallerMachine(ctx), s.settings(ctx).MachineID)), self)
+	keptwatch.ResolveLegacyOpening(&s.handovers, asker, c.SessionID, self, func(id string) bool { return origins.CompletedStart(s.origins(), ctx, id) })
 	openHandover := s.handovers.HasOpen(self, c.SessionID, s.relays.HandoverMarks)
 	from, err := s.relayFrom(ctx, self)
 	if err != nil {

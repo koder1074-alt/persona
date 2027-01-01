@@ -9,11 +9,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/briefs"
 )
 
-// A lead receiving quoted owner words holds writable task_plan user_requested until the owner speaks there (#11699).
-// ReserveHandover saves before dispatch, including doubt/restart; undo only clears a definitely untaken first try, and the mark persists after the lead role ends. Only task_plan reads it.
-// Unquoted messages, answers, untried queues, non-leads and main are exempt; read-only/trusted kinds, orchestration and scheduled rounds still start. Delivered owner words stay verified; other report/follow-up turns retain trust only for a kind its started plan already ran, and new places wait for Start (#12953).
+// A lead receiving quoted owner words holds writable task_plan user_requested until the owner speaks there (#11699). ReserveHandover saves before dispatch including doubt/restart; undo clears only a definitely untaken first try, and the mark persists after the role ends. Only task_plan reads it.
+// Unquoted messages, answers, untried queues, non-leads and main are exempt; read-only/trusted kinds, orchestration and scheduled rounds start. Delivered owner words stay verified; other turns retain trust only for a kind its started plan ran, and new places wait for Start (#12953).
 
-// handoverFor starts a quoted owner-word hand-over when main or a direction lead is either end; opening is for conversation_new before dispatch.
 func (s *Service) handoverFor(ctx context.Context, from, to, toTitle string, quote *quoteverify.Request, opening ...bool) (string, func()) {
 	if quote == nil || !s.isMain(ctx, from) && !s.isMain(ctx, to) && !s.supervisionRoleOf(ctx, from).IsLeader() && !s.supervisionRoleOf(ctx, to).IsLeader() {
 		return "", func() {}

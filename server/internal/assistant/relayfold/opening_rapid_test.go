@@ -18,6 +18,7 @@ type openingRapidRecord struct {
 	forget      func()
 	answered    bool
 	gone        bool
+	completed   bool
 }
 
 type openingRapidSM struct {
@@ -96,7 +97,14 @@ func (m *openingRapidSM) Resolve(t *rapid.T) {
 	m.b.Mu.Unlock()
 	if len(pending) > 0 {
 		r := pending[rapid.IntRange(0, len(pending)-1).Draw(t, "pending record")]
-		m.b.ResolveOpening(r.asker, r.actual)
+		m.b.ResolveOpening(r.asker, r.actual, func(id string) bool {
+			for _, candidate := range m.records {
+				if candidate.actual == id && candidate.completed {
+					return true
+				}
+			}
+			return false
+		})
 	}
 }
 
@@ -178,6 +186,18 @@ func (m *openingRapidSM) SettleUncertain(t *rapid.T) {
 	}
 }
 
+func (m *openingRapidSM) SettleLegacyUncertain(t *rapid.T) {
+	if r := m.pickRecord(t); r != nil && !r.preassigned {
+		m.b.KeepLegacyUncertain(r.id)
+	}
+}
+
+func (m *openingRapidSM) CompleteSiblingStart(t *rapid.T) {
+	if r := m.pickRecord(t); r != nil {
+		r.completed = true
+	}
+}
+
 func (m *openingRapidSM) ConfirmFailed(t *rapid.T) {
 	r := m.pickRecord(t)
 	if r == nil {
@@ -212,6 +232,7 @@ func (m *openingRapidSM) Check(t *rapid.T) {
 	t.Helper()
 	m.b.Mu.Lock()
 	defer m.b.Mu.Unlock()
+	bound := map[string]string{}
 	for _, r := range m.records {
 		if r.gone {
 			if _, ok := m.b.Pending[r.id]; ok {
@@ -227,12 +248,18 @@ func (m *openingRapidSM) Check(t *rapid.T) {
 			if e.To != "" && e.To != r.actual {
 				t.Fatalf("%s bound unexpected recipient %q, want %q", r.id, e.To, r.actual)
 			}
+			if e.To != "" {
+				if owner := bound[e.To]; !r.preassigned && owner != "" && owner != r.id {
+					t.Fatalf("recipient %s bound to both %s and %s", e.To, owner, r.id)
+				}
+				bound[e.To] = r.id
+			}
 			if e.To != "" && !r.preassigned {
 				baseline, checked := m.b.openingBaselines[r.id]
-				if !checked || baseline == nil {
+				if !checked || !baseline.known || baseline.existing == nil {
 					t.Fatalf("%s resolved without a complete baseline", r.id)
 				}
-				if _, existed := baseline[r.actual]; existed {
+				if _, existed := baseline.existing[r.actual]; existed {
 					t.Fatalf("%s resolved an ID that existed before the start", r.id)
 				}
 			}
@@ -325,6 +352,102 @@ func TestResolveOpeningDoesNotUseAPreassignedSiblingAsEvidence(t *testing.T) {
 	}
 	if got := b.Pending[preassigned]; got.To != "child-preassigned" {
 		t.Fatalf("preassigned sibling changed: %+v", got)
+	}
+}
+
+func TestLegacyUncertainOpeningWaitsForANewUnownedChild(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	id, forget := b.ForOpening("main", "", "New", "main", "m1")
+	defer forget()
+	if b.KeepLegacyUncertain(id) {
+		t.Fatal("uncertain opening without a complete baseline was retained")
+	}
+	b.NoteOpeningSessions(id, []proto.Session{{SessionID: "old-child"}}, true)
+	if !b.KeepLegacyUncertain(id) || !b.LegacyUncertain(id) {
+		t.Fatal("complete-baseline uncertain opening was not retained")
+	}
+	b.ResolveOpening("main", "old-child")
+	if got := b.Pending[id]; got.To != "" {
+		t.Fatalf("baseline member claimed uncertain opening: %+v", got)
+	}
+	b.ResolveOpening("main", "completed-sibling", func(string) bool { return true })
+	if got := b.Pending[id]; got.To != "" {
+		t.Fatalf("completed sibling claimed uncertain opening: %+v", got)
+	}
+	b.ResolveOpening("main", "new-child", func(string) bool { return false })
+	if got := b.Pending[id]; got.To != "new-child" {
+		t.Fatalf("new unowned child did not resolve uncertain opening: %+v", got)
+	}
+}
+
+func TestExpiredUncertainOpeningIsPrunedBeforeAnotherLegacyStart(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	expired, forget := b.ForOpening("main", "", "New", "main", "m-old")
+	defer forget()
+	b.NoteOpeningSessions(expired, nil, true)
+	if !b.KeepLegacyUncertain(expired) {
+		t.Fatal("retain uncertain opening")
+	}
+	b.Mu.Lock()
+	e := b.Pending[expired]
+	e.At = time.Now().UTC().Add(-HandoverMemory - time.Minute)
+	b.Pending[expired] = e
+	b.Mu.Unlock()
+
+	fresh, forgetFresh := b.ForOpening("main", "", "New", "main", "m-new")
+	defer forgetFresh()
+	if _, ok := b.Pending[expired]; ok {
+		t.Fatal("expired uncertain opening remained pending")
+	}
+	if _, ok := b.openingBaselines[expired]; ok {
+		t.Fatal("expired uncertain baseline remained cached")
+	}
+	b.NoteOpeningSessions(fresh, nil, true)
+	b.ResolveOpening("main", "child-new")
+	if got := b.Pending[fresh]; got.To != "child-new" {
+		t.Fatalf("expired opening blocked the new legacy start: %+v", got)
+	}
+}
+
+func TestLegacyUncertainAskerFiltersByTarget(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	mainID, forgetMain := b.ForOpening("main", "", "New", "main", "m-main")
+	defer forgetMain()
+	leadID, forgetLead := b.ForOpening("lead", "", "New", "lead", "m-lead")
+	defer forgetLead()
+	for _, id := range []string{mainID, leadID} {
+		b.NoteOpeningSessions(id, nil, true)
+		if !b.KeepLegacyUncertain(id) {
+			t.Fatalf("retain %s", id)
+		}
+	}
+	if got := b.LegacyUncertainAsker("other", "child-main"); got != "" {
+		t.Fatalf("another conversation's send selected %q", got)
+	}
+	if got := b.LegacyUncertainAsker("main", "child-main"); got != "main" {
+		t.Fatalf("main target asker = %q, want main", got)
+	}
+	if got := b.LegacyUncertainAsker("lead", "child-lead"); got != "lead" {
+		t.Fatalf("lead target asker = %q, want lead", got)
+	}
+}
+
+func TestLegacyOpeningCandidateSkipsEmptyAndPreassignedSessions(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	id, forget := b.ForOpening("main", "", "New", "main", "m-legacy")
+	defer forget()
+	b.NoteOpeningSessions(id, nil, true)
+	other, forgetOther := b.ForOpening("lead", "child-given", "Child", "lead", "m-other")
+	defer forgetOther()
+	b.BindOpening(other, "child-given", "Child")
+
+	got := b.LegacyOpeningCandidate(id, []proto.Session{
+		{SessionID: ""},
+		{SessionID: "child-given"},
+		{SessionID: "child-new"},
+	}, func(string) bool { return false })
+	if got != "child-new" {
+		t.Fatalf("candidate = %q, want the sole unbound nonempty session", got)
 	}
 }
 

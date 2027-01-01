@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/origins"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -68,6 +69,18 @@ func findOwnerHandover(st *instrumentedLaterStore, from, to string) (relayfold.H
 		}
 	}
 	return relayfold.Handover{}, false
+}
+
+func seedUncertainHandover(t *testing.T, st *instrumentedLaterStore, from, to string) string {
+	t.Helper()
+	book := &relayfold.HandoverBook{}
+	book.Bind(func() relayfold.HandoverStore { return st }, nil)
+	id, forget := book.For(from, to, "Child", from, "owner-1")
+	defer forget()
+	if !book.Set(id, relayfold.HandoverQueued, relayfold.HandoverStartUncertain, nil) {
+		t.Fatal("seed uncertain handover")
+	}
+	return id
 }
 
 func openOwnerHandover(t *testing.T, st *instrumentedLaterStore, from, to string) relayfold.Handover {
@@ -401,6 +414,43 @@ func TestUncertainPreassignedStartAnswerWakesMain(t *testing.T) {
 		if msg.Answers != "" {
 			t.Fatalf("routine message claimed answered opening: %+v", msg)
 		}
+	}
+}
+
+func TestCompletedSiblingDoesNotClaimRetainedLegacyOpening(t *testing.T) {
+	svc, hub, st := newOwnerReturnService(t, "child-a", "child-b")
+	id := seedUncertainHandover(t, st, "main", "child-a")
+	st.seedRawSetting(origins.Key, []byte(`{"child-b":{"machine_id":"server","origin":"spawned","ref":"main","by":"start"}}`))
+
+	out := deadlineToolSend(t, svc, "child-b", `{"id":"main","text":"completed sibling routine","wake":false}`)
+	if !strings.Contains(out, "Kept for") {
+		t.Fatalf("completed sibling was treated as the legacy child: %q", out)
+	}
+	if hubSendCount(hub, "main") != 0 {
+		t.Fatal("quiet sibling message woke main")
+	}
+
+	deadlineToolSend(t, svc, "child-a", `{"id":"main","text":"answer from the actual legacy child"}`)
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "answer from the actual legacy child") {
+		t.Fatalf("actual child answer was held: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, st)
+	if h := openOwnerHandover(t, st, "main", "child-a"); h.State != relayfold.HandoverAnswered {
+		t.Fatalf("actual child did not settle %s: %+v", id, h)
+	}
+}
+
+func TestPersistedLegacyUncertainOpeningAnswersOnLateChildMessage(t *testing.T) {
+	svc, hub, st := newOwnerReturnService(t, "child-late")
+	id := seedUncertainHandover(t, st, "main", "child-late")
+
+	deadlineToolSend(t, svc, "child-late", `{"id":"main","text":"late answer from an uncertain old-node start"}`)
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "late answer from an uncertain old-node start") {
+		t.Fatalf("late answer was held: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, st)
+	if h := openOwnerHandover(t, st, "main", "child-late"); h.ID != id || h.State != relayfold.HandoverAnswered {
+		t.Fatalf("late answer did not settle %s: %+v", id, h)
 	}
 }
 

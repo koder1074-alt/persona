@@ -84,9 +84,15 @@ type handoverBook struct {
 	replySeq   uint64
 	replyClaim map[string]uint64
 	// openingBaselines keeps legacy-node identity evidence out of the comparable, persisted Handover record.
-	openingBaselines map[string]map[string]struct{}
+	openingBaselines map[string]openingBaseline
 
 	deps atomic.Pointer[bookDeps]
+}
+
+type openingBaseline struct {
+	existing  map[string]struct{}
+	known     bool
+	uncertain bool
 }
 
 // bookDeps is immutable after publication; store itself reads the Service's current store on every load.
@@ -181,6 +187,9 @@ func (b *HandoverBook) For(from, to, toTitle, conversation, messageID string) (s
 
 // ForOpening starts a conversation_new attempt whose recipient may answer before the start RPC returns.
 func (b *HandoverBook) ForOpening(from, to, toTitle, conversation, messageID string) (string, func()) {
+	b.Mu.Lock()
+	b.pruneExpiredOpeningsLocked(time.Now().UTC())
+	b.Mu.Unlock()
 	return b.forAttempt(from, to, toTitle, conversation, messageID, true)
 }
 
@@ -232,19 +241,76 @@ func (b *HandoverBook) NoteOpeningSessions(id string, sessions []proto.Session, 
 	defer b.Mu.Unlock()
 	if e, ok := b.Pending[id]; ok && e.opening {
 		if b.openingBaselines == nil {
-			b.openingBaselines = map[string]map[string]struct{}{}
+			b.openingBaselines = map[string]openingBaseline{}
 		}
-		b.openingBaselines[id] = existing
+		b.openingBaselines[id] = openingBaseline{existing: existing, known: true}
 	}
 }
 
+// KeepLegacyUncertain retains an unresolved old-node start whose outcome is unknown. Its complete baseline is the
+// only evidence that a later sender may be the child; no recipient ID is guessed at settlement time.
+func (b *HandoverBook) KeepLegacyUncertain(id string) bool {
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	e, ok := b.Pending[id]
+	if !ok || !e.opening || e.To != "" {
+		return false
+	}
+	baseline, checked := b.openingBaselines[id]
+	if !checked || !baseline.known || baseline.existing == nil {
+		return false
+	}
+	baseline.uncertain = true
+	b.openingBaselines[id] = baseline
+	return true
+}
+
+// pruneExpiredOpeningsLocked drops unresolved old-node attempts whose child never became visible. Without this a
+// failed start that was never sent could keep the per-asker opening count above one and block later attempts forever.
+func (b *HandoverBook) pruneExpiredOpeningsLocked(now time.Time) {
+	for id, e := range b.Pending {
+		baseline, checked := b.openingBaselines[id]
+		if e.opening && checked && baseline.uncertain && now.Sub(e.At) > HandoverMemory {
+			delete(b.Pending, id)
+			delete(b.openingBaselines, id)
+		}
+	}
+}
+
+// LegacyUncertain reports whether id is a retained uncertain old-node opening.
+func (b *HandoverBook) LegacyUncertain(id string) bool {
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	return b.openingBaselines[id].uncertain
+}
+
+// LegacyUncertainAsker returns the unique asker with a retained opening that this sender may answer.
+func (b *HandoverBook) LegacyUncertainAsker(target, actual string) string {
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	b.pruneExpiredOpeningsLocked(time.Now().UTC())
+	asker := ""
+	for id, e := range b.Pending {
+		if e.opening && e.From == target && e.To == "" && b.openingBaselines[id].uncertain {
+			if _, existed := b.openingBaselines[id].existing[actual]; !existed {
+				if asker != "" && asker != e.From {
+					return ""
+				}
+				asker = e.From
+			}
+		}
+	}
+	return asker
+}
+
 // ResolveOpening binds one unresolved opening from asker to actual when the start catalog uniquely identifies it.
-func (b *HandoverBook) ResolveOpening(asker, actual string) {
+func (b *HandoverBook) ResolveOpening(asker, actual string, exclude ...func(string) bool) {
 	if asker == "" || actual == "" {
 		return
 	}
 	b.Mu.Lock()
 	defer b.Mu.Unlock()
+	b.pruneExpiredOpeningsLocked(time.Now().UTC())
 	openings := 0
 	for _, e := range b.Pending {
 		if e.opening && e.From == asker {
@@ -259,14 +325,25 @@ func (b *HandoverBook) ResolveOpening(asker, actual string) {
 		if !e.opening || e.From != asker || e.To != "" {
 			continue
 		}
-		if e.To == "" {
-			baseline, checked := b.openingBaselines[id]
-			if !checked || baseline == nil {
-				continue
+		baseline, checked := b.openingBaselines[id]
+		if !checked || !baseline.known || baseline.existing == nil {
+			continue
+		}
+		if _, existed := baseline.existing[actual]; existed {
+			continue
+		}
+		if len(exclude) > 0 && exclude[0] != nil && exclude[0](actual) {
+			continue
+		}
+		claimedByOther := false
+		for otherID, other := range b.Pending {
+			if otherID != id && other.To == actual {
+				claimedByOther = true
+				break
 			}
-			if _, existed := baseline[actual]; existed {
-				continue
-			}
+		}
+		if claimedByOther {
+			continue
 		}
 		found = id
 	}
@@ -286,6 +363,63 @@ func (b *HandoverBook) SettleOpening(id, promised, actual, title string, uncerta
 	if promised != "" && uncertain {
 		b.Set(id, HandoverQueued, HandoverStartUncertain, nil)
 	}
+}
+
+// SettleLegacyOpening binds a newly observed old-node child and persists it as an uncertain-start request.
+func (b *HandoverBook) SettleLegacyOpening(id, actual, title string) bool {
+	if actual == "" || !b.KeepLegacyUncertain(id) {
+		return false
+	}
+	b.BindOpening(id, actual, title)
+	return b.Set(id, HandoverQueued, HandoverStartUncertain, nil)
+}
+
+// RecoverLegacyUncertainStart performs the old-node failure settlement in one step. It retains an unresolved opening
+// when the baseline is complete, and binds the unique newly observed child that has no completed-start origin.
+func (b *HandoverBook) RecoverLegacyUncertainStart(id string, observed []proto.Session, complete bool, completed func(string) bool) (retained bool) {
+	if !b.KeepLegacyUncertain(id) {
+		return false
+	}
+	if complete {
+		if candidate := b.LegacyOpeningCandidate(id, observed, completed); candidate != "" {
+			b.SettleLegacyOpening(id, candidate, "")
+		}
+	}
+	return true
+}
+
+// LegacyOpeningCandidate returns the sole observed session absent from the baseline and not already owned by a
+// completed start. An empty result is ambiguous or not yet visible and must remain unresolved.
+func (b *HandoverBook) LegacyOpeningCandidate(id string, observed []proto.Session, completed func(string) bool) string {
+	b.Mu.Lock()
+	baseline := b.openingBaselines[id]
+	claimed := map[string]struct{}{}
+	for otherID, other := range b.Pending {
+		if otherID != id && other.To != "" {
+			claimed[other.To] = struct{}{}
+		}
+	}
+	b.Mu.Unlock()
+	if !baseline.known || baseline.existing == nil {
+		return ""
+	}
+	candidate := ""
+	for _, row := range observed {
+		if row.SessionID == "" {
+			continue
+		}
+		if _, reserved := claimed[row.SessionID]; reserved {
+			continue
+		}
+		if _, existed := baseline.existing[row.SessionID]; existed || completed != nil && completed(row.SessionID) {
+			continue
+		}
+		if candidate != "" {
+			return ""
+		}
+		candidate = row.SessionID
+	}
+	return candidate
 }
 
 func randomID(n int) string {
@@ -450,6 +584,7 @@ func (b *HandoverBook) openToAnswerLocked(from, to string, marks handoverMarks) 
 		return ""
 	}
 	now := time.Now().UTC()
+	b.pruneExpiredOpeningsLocked(now)
 	var open []Handover
 	for _, e := range b.Pending {
 		if e.opening && e.From == to && e.To == from && !ClaimHolds(e, b.Replying[e.ID]) && now.Sub(e.At) <= HandoverMemory {
