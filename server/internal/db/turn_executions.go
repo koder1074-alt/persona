@@ -371,7 +371,8 @@ func (d *DB) RecoverableTurns(ctx context.Context, machine, session string, limi
 // Paging lets a scan pass rows it cannot settle yet instead of reading them every time.
 func (d *DB) InterruptedTurns(ctx context.Context, started time.Time, after TurnExecution, limit int) ([]TurnExecution, error) {
 	rows, err := d.pool.Query(ctx, `SELECT `+turnExecutionColumns+` FROM conversation_turn_executions
-	 WHERE state IN ('pending','running','recoverable','resuming') AND created_at < $1
+	 WHERE state IN ('pending','running','recoverable','resuming')
+	   AND (created_at < $1 OR (state='resuming' AND claim_token <> ''))
 	   AND (updated_at,logical_machine,logical_session,client_msg_id) > ($2::timestamptz,$3::text,$4::text,$5::text)
 	 ORDER BY updated_at,logical_machine,logical_session,client_msg_id LIMIT $6`,
 		started, after.UpdatedAt, after.Machine, after.Session, after.ClientMsgID, limit)

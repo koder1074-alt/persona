@@ -70,6 +70,7 @@ type edges struct {
 	FinishRestart               func(context.Context, db.TurnExecution, string, string) (bool, error)
 	ReplyAttempted              func(context.Context, db.TurnExecution) (bool, error)
 	SystemTurnDone              func(context.Context, string, string, string)
+	QueuedFor                   func(string) int
 }
 
 // Option sets one injected root edge.
@@ -116,6 +117,10 @@ func WithSystemTurnDone(f func(context.Context, string, string, string)) Option 
 	return func(e *edges) { e.SystemTurnDone = f }
 }
 
+func WithQueuedFor(f func(string) int) Option {
+	return func(e *edges) { e.QueuedFor = f }
+}
+
 type funcHost struct {
 	platform.Base
 	e edges
@@ -160,6 +165,7 @@ type Component struct {
 	finishRestart        func(context.Context, db.TurnExecution, string, string) (bool, error)
 	replyAttempted       func(context.Context, db.TurnExecution) (bool, error)
 	systemTurnDone       func(context.Context, string, string, string)
+	queuedFor            func(string) int
 	scanned              db.TurnExecution // the last row of the sweep's previous page
 }
 
@@ -181,6 +187,7 @@ func New(h Host, opts ...Option) *Component {
 		finishRestart:        e.FinishRestart,
 		replyAttempted:       e.ReplyAttempted,
 		systemTurnDone:       e.SystemTurnDone,
+		queuedFor:            e.QueuedFor,
 	}
 }
 

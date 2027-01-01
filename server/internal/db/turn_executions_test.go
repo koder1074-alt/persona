@@ -318,6 +318,32 @@ func TestInterruptedTurnsPagesUnfinishedRowsBeforeStart(t *testing.T) {
 	}
 }
 
+// A continuation claimed by the current Hub incarnation must still be observed
+// by the periodic sweep after it is interrupted again. The time fence applies
+// only to unclaimed rows; claim_token identifies the live recovery state.
+func TestInterruptedTurnsIncludesCurrentProcessClaimedResumingRow(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	turn, fence := turnResumeTestRow(t, d, "owner-current-resume")
+	claim, err := d.ClaimTurnResume(ctx, fence, "token-current", time.Minute)
+	if err != nil || claim == nil || claim.Reason != TurnClaimOK {
+		t.Fatalf("claim: %+v err=%v", claim, err)
+	}
+	rows, err := d.InterruptedTurns(ctx, time.Now().Add(time.Hour), TurnExecution{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.ClientMsgID == turn.ClientMsgID {
+			if row.State != TurnResuming || row.ClaimToken != "token-current" {
+				t.Fatalf("row=%+v", row)
+			}
+			return
+		}
+	}
+	t.Fatalf("claimed resuming row missing from current-process sweep: %+v", rows)
+}
+
 // A refusal before delivery allows one further claim; the count and the reason are the row's,
 // so any later manager reads the same budget.
 func TestReopenRefusedTurnAllowsOneMoreClaim(t *testing.T) {

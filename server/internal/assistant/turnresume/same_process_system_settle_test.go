@@ -1,0 +1,283 @@
+package turnresume
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
+)
+
+func TestSweepReconcilesCurrentProcessResumingSystemTurnAfterClaimExpiry(t *testing.T) {
+	now := time.Now()
+	relayText := prompts.RelayMessageText(
+		"Continue the handover.",
+		&proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "conv-1", OwnerQuoted: true},
+		"relay-resume-2",
+	)
+	const key = transcript.SystemTurnClientIDPrefix + "relay-resume-2"
+	h := newResumeHarness()
+	delete(h.fs.rows, rapidOwnerID)
+	comp := New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 }))
+	comp.RecordSystem(context.Background(), "m1", "s1", "relay-resume-2", relayText, nil)
+
+	// First end-event settlement claims the continuation.
+	h.fh.historyOK = true
+	h.fh.historyRow = proto.Session{
+		SessionID: "s1", Assistant: true, Status: proto.StatusInterrupted,
+		Capabilities: &proto.SessionCapabilities{StopCause: proto.StopRestart},
+	}
+	h.fh.execution = proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "agy"}
+	h.fh.items = []proto.Item{
+		{ID: "u#0", Seq: 20, Role: "user", Kind: proto.KindText, Text: relayText, TS: now.Add(-2 * time.Minute)},
+		{ID: "a#0", Seq: 21, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "work-1", ToolName: "Read", TS: now.Add(-90 * time.Second)},
+		{ID: "r#0", Seq: 22, Role: "user", Kind: proto.KindToolResult, ToolUseID: "work-1", Text: "done", TS: now.Add(-time.Minute)},
+	}
+	comp.SettleLedger(context.Background(), "m1", h.fh.historyRow)
+	if h.fs.rows[key].State != db.TurnResuming || h.sends() != 1 {
+		t.Fatalf("initial claim: state=%s sends=%d", h.fs.rows[key].State, h.sends())
+	}
+
+	// The continuation prompt is delivered, then the runtime dies again before
+	// any answer. The claim TTL expires while the Hub process never restarted.
+	deliverSystemContinuation(h, key)
+	row := h.fs.rows[key]
+	expired := time.Now().Add(-time.Minute)
+	row.ClaimExpiresAt = &expired
+	row.UpdatedAt = time.Now().Add(-time.Minute)
+	h.fh.execution = proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "agy"}
+	h.fh.items = append(h.fh.items,
+		proto.Item{ID: "cut#0", Seq: 24, Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice, TS: time.Now().Add(-time.Minute)},
+	)
+
+	// Sweep is given the current process start (after the row was created).
+	New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 })).
+		Sweep(context.Background(), time.Now().Add(-time.Hour))
+
+	if got := h.fs.rows[key].State; got != db.TurnNeedsManual {
+		t.Fatalf("resuming row state=%s, want needs_manual after expired claim/gone process", got)
+	}
+}
+
+func deliverSystemContinuation(h *resumeHarness, key string) {
+	send := h.fh.sentParams[h.sends()-1]
+	id := send["client_msg_id"].(string)
+	seq := h.fh.items[len(h.fh.items)-1].Seq + 1
+	h.fh.items = append(h.fh.items, proto.Item{
+		ID: id, Seq: seq, Role: "user", Kind: proto.KindText, ClientMsgID: id, Text: send["text"].(string),
+	})
+	h.fs.rows[key].UpdatedAt = time.Now().Add(-time.Minute)
+}
+
+// A manager-initiated cross-conversation relay can be killed by a node/runtime
+// restart while the Hub keeps running. Its ledger row was created after the
+// Hub started, so the startup sweep does not own it; the end-event settlement
+// must still recover it once, without replaying an answered or silent round.
+func TestSettleLedgerRecoversSameProcessInterruptedSystemRelay(t *testing.T) {
+	h := newResumeHarness()
+	now := time.Now()
+	relayText := prompts.RelayMessageText(
+		"Please continue the handover and report the result.",
+		&proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "conv-1", OwnerQuoted: true},
+		"relay-handover-1",
+	)
+	const key = transcript.SystemTurnClientIDPrefix + "relay-handover-1"
+	// The shared harness records an owner turn; a system send must not supersede it.
+	delete(h.fs.rows, rapidOwnerID)
+	comp := New(h.host, WithFinishRestart(h.fh.FinishRestart))
+	comp.RecordSystem(context.Background(), "m1", "s1", "relay-handover-1", relayText, nil)
+
+	h.fh.historyOK = true
+	h.fh.historyRow = proto.Session{
+		SessionID: "s1", Assistant: true, Status: proto.StatusIdle,
+		Capabilities: &proto.SessionCapabilities{StopCause: proto.StopRestart},
+	}
+	h.fh.execution = proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "agy"}
+	h.fh.items = []proto.Item{
+		{ID: "u-r#0", Seq: 20, Role: "user", Kind: proto.KindText, Text: relayText, TS: now.Add(-2 * time.Minute)},
+		{ID: "a-r#0", Seq: 21, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "work-1", ToolName: "Read", TS: now.Add(-90 * time.Second)},
+		{ID: "r-r#0", Seq: 22, Role: "user", Kind: proto.KindToolResult, ToolUseID: "work-1", Text: "done", TS: now.Add(-time.Minute)},
+	}
+
+	comp.SettleLedger(context.Background(), "m1", h.fh.historyRow)
+
+	row := h.fs.rows[key]
+	if row == nil {
+		t.Fatalf("system relay row %q missing", key)
+	}
+	t.Logf("state=%s reason=%q checkpoint=%d last=%s", row.State, row.Reason, row.CheckpointSeq, row.CheckpointRef)
+	if len(h.fh.sentMethods) != 1 || h.fh.sentMethods[0] != assistantwire.DeviceSessionSendOnce {
+		t.Fatalf("sent methods=%v, want one session.send_once", h.fh.sentMethods)
+	}
+	if row.State != db.TurnResuming || row.AutoResumeCount != 1 {
+		t.Fatalf("state=%q budget=%d, want resuming/1", row.State, row.AutoResumeCount)
+	}
+}
+
+func TestSettleLedgerSameProcessSystemRelayBoundaries(t *testing.T) {
+	now := time.Now()
+	relayText := prompts.RelayMessageText(
+		"Please continue the handover and report the result.",
+		&proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "conv-1", OwnerQuoted: true},
+		"relay-boundary-1",
+	)
+	const key = transcript.SystemTurnClientIDPrefix + "relay-boundary-1"
+
+	toolDone := []proto.Item{
+		{ID: "a-r#0", Seq: 21, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "work-1", ToolName: "Read", TS: now.Add(-90 * time.Second)},
+		{ID: "r-r#0", Seq: 22, Role: "user", Kind: proto.KindToolResult, ToolUseID: "work-1", Text: "done", TS: now.Add(-time.Minute)},
+	}
+
+	for _, tc := range []struct {
+		name      string
+		sess      proto.Session
+		extra     []proto.Item
+		wantState string
+		wantSends int
+	}{
+		{
+			name:      "idle without final text",
+			sess:      proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusIdle},
+			wantState: db.TurnPending, wantSends: 0,
+		},
+		{
+			name:      "idle without restart evidence",
+			sess:      proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusIdle, Capabilities: &proto.SessionCapabilities{}},
+			wantState: db.TurnPending, wantSends: 0,
+		},
+		{
+			name: "successful write without restart evidence",
+			sess: proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusDone},
+			extra: []proto.Item{
+				{ID: "w#0", Seq: 23, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "write-1", ToolName: "Write", TS: now},
+				{ID: "w-r#0", Seq: 24, Role: "user", Kind: proto.KindToolResult, ToolUseID: "write-1", Text: `{"ok":true}`, TS: now},
+			},
+			wantState: db.TurnPending, wantSends: 0,
+		},
+		{
+			name: "successful conversation send without restart evidence",
+			sess: proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusDone},
+			extra: []proto.Item{
+				{ID: "c#0", Seq: 23, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "send-1", ToolName: "mcp__persona__conversation_send", TS: now},
+				{ID: "c-r#0", Seq: 24, Role: "user", Kind: proto.KindToolResult, ToolUseID: "send-1", Text: `{"ok":true}`, TS: now},
+			},
+			wantState: db.TurnPending, wantSends: 0,
+		},
+		{
+			name: "successful external write without restart evidence",
+			sess: proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusDone},
+			extra: []proto.Item{
+				{ID: "x#0", Seq: 23, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "ext-1", ToolName: "mcp__github__create_issue", TS: now},
+				{ID: "x-r#0", Seq: 24, Role: "user", Kind: proto.KindToolResult, ToolUseID: "ext-1", Text: `{"id":1}`, TS: now},
+			},
+			wantState: db.TurnPending, wantSends: 0,
+		},
+		{
+			name:      "done without final text",
+			sess:      proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusDone},
+			wantState: db.TurnPending, wantSends: 0,
+		},
+		{
+			name: "already answered",
+			sess: proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusIdle},
+			extra: []proto.Item{
+				{ID: "a-answer#0", Seq: 23, Role: "assistant", Kind: proto.KindText, Text: "The handover is complete.", TS: now},
+			},
+			wantState: db.TurnDone, wantSends: 0,
+		},
+		{
+			name:      "restart evidence resumes",
+			sess:      proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusInterrupted, Capabilities: &proto.SessionCapabilities{StopCause: proto.StopRestart}},
+			wantState: db.TurnResuming, wantSends: 1,
+		},
+		{
+			name: "agy companion kill evidence resumes",
+			sess: proto.Session{
+				SessionID: "s1", Assistant: true, Status: proto.StatusIdle,
+				TurnError: "agy acp exited (SIGTERM)", TurnErrorKind: proto.TurnErrorStopped,
+			},
+			wantState: db.TurnResuming, wantSends: 1,
+		},
+		{
+			name: "unrelated turn error does not resume",
+			sess: proto.Session{
+				SessionID: "s1", Assistant: true, Status: proto.StatusIdle,
+				TurnError: "API Error: 503 upstream unavailable", TurnErrorKind: proto.TurnErrorTransient,
+			},
+			wantState: db.TurnPending, wantSends: 0,
+		},
+		{
+			name: "silent supervision finish",
+			sess: proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusIdle},
+			extra: []proto.Item{
+				{ID: "fin#0", Seq: 23, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "fin-1", ToolName: "mcp__persona__supervision_finish", TS: now},
+				{ID: "fin-r#0", Seq: 24, Role: "user", Kind: proto.KindToolResult, ToolUseID: "fin-1", Text: `{"visibility":"silent"}`, TS: now},
+			},
+			wantState: db.TurnDone, wantSends: 0,
+		},
+		{
+			name:      "user stop",
+			sess:      proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusIdle, Capabilities: &proto.SessionCapabilities{StopCause: proto.StopUser}},
+			wantState: db.TurnCancelled, wantSends: 0,
+		},
+		{
+			name:      "turn error",
+			sess:      proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusIdle, TurnError: "upstream failed", TurnErrorKind: proto.TurnErrorTransient},
+			wantState: db.TurnPending, wantSends: 0,
+		},
+		{
+			name:      "queued input",
+			sess:      proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusIdle, Queued: []string{"next"}},
+			wantState: db.TurnPending, wantSends: 0,
+		},
+		{
+			name:      "manager relay queue",
+			sess:      proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusIdle},
+			wantState: db.TurnPending, wantSends: 0,
+		},
+		{
+			name:      "background work",
+			sess:      proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusIdle, Background: []proto.BackgroundTask{{}}},
+			wantState: db.TurnPending, wantSends: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newResumeHarness()
+			if tc.name == "manager relay queue" {
+				h.fh.queuedFor = 1
+			}
+			delete(h.fs.rows, rapidOwnerID)
+			comp := New(h.host,
+				WithFinishRestart(h.fh.FinishRestart),
+				WithQueuedFor(func(string) int { return h.fh.queuedFor }),
+			)
+			comp.RecordSystem(context.Background(), "m1", "s1", "relay-boundary-1", relayText, nil)
+
+			h.fh.historyOK = true
+			h.fh.historyRow = tc.sess
+			h.fh.execution = proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "agy"}
+			h.fh.items = append([]proto.Item{
+				{ID: "u-r#0", Seq: 20, Role: "user", Kind: proto.KindText, Text: relayText, TS: now.Add(-2 * time.Minute)},
+			}, append(toolDone, tc.extra...)...)
+
+			comp.SettleLedger(context.Background(), "m1", tc.sess)
+			row := h.fs.rows[key]
+			if row == nil {
+				t.Fatalf("ledger row missing")
+			}
+			if row.State != tc.wantState || len(h.fh.sentMethods) != tc.wantSends {
+				t.Fatalf("state=%s sends=%d, want %s/%d reason=%q", row.State, len(h.fh.sentMethods), tc.wantState, tc.wantSends, row.Reason)
+			}
+
+			// A repeated end event must not send a second continuation.
+			comp.SettleLedger(context.Background(), "m1", tc.sess)
+			if len(h.fh.sentMethods) != tc.wantSends {
+				t.Fatalf("repeated settlement sent %d continuations, want %d", len(h.fh.sentMethods), tc.wantSends)
+			}
+		})
+	}
+}

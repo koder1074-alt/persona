@@ -280,7 +280,7 @@ func (s *Service) turnResumeHost() turnresume.Host {
 		turnresume.WithLogicalChanged(s.logicalHistory().LogicalChanged),
 		turnresume.WithMainRoute(s.mainRouteForResume),
 		turnresume.WithDefaultLauncher(s.assistantDefaultLauncher),
-		turnresume.WithLauncherAgent(func(ctx context.Context, m, l string) string { return s.models().LauncherAgent(ctx, m, l) }),
+		turnresume.WithLauncherAgent(func(ctx context.Context, m, l string) string { return s.models().LauncherAgent(ctx, m, l) }), turnresume.WithQueuedFor(s.relays.QueueCount),
 	)
 }
 

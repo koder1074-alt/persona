@@ -518,7 +518,11 @@ func (s *fakeTurnStore) InterruptedTurns(ctx context.Context, started time.Time,
 		return cmp.Or(a.UpdatedAt.Compare(b.UpdatedAt), cmp.Compare(a.ClientMsgID, b.ClientMsgID))
 	}
 	rows = slices.DeleteFunc(rows, func(t db.TurnExecution) bool {
-		return !t.CreatedAt.Before(started) || after.ClientMsgID != "" && key(t, after) <= 0
+		ownedResuming := t.State == db.TurnResuming && t.ClaimToken != ""
+		if !t.CreatedAt.Before(started) && !ownedResuming {
+			return true
+		}
+		return after.ClientMsgID != "" && key(t, after) <= 0
 	})
 	slices.SortFunc(rows, key)
 	return rows[:min(limit, len(rows))], err
@@ -608,6 +612,7 @@ type fakeTurnHost struct {
 	historyRow     proto.Session
 	historyOK      bool
 	adopted        bool
+	queuedFor      int
 	sentMethods    []string
 	sentParams     []map[string]any
 	sendErr        error

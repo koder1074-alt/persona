@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -38,6 +41,7 @@ const (
 	testMachine = "server"
 	testChat    = "chat"
 	testInput   = "owner-1"
+	systemInput = "sys-turn:relay-1"
 )
 
 // newRecovery records one owner input admitted age before now, for a manager that started at started.
@@ -113,6 +117,7 @@ func (f *recoveryFixture) restart(started time.Time) {
 		turnresume.WithHistorySession(func(context.Context, string, string) (proto.Session, bool) {
 			return proto.Session{SessionID: testChat, Assistant: true, Status: f.status}, f.status != ""
 		}),
+		turnresume.WithQueuedFor(h.QueuedFor),
 		turnresume.WithFinishRestart(RestartNotice(h, nil)),
 		turnresume.WithReplyAttempted(func(ctx context.Context, t db.TurnExecution) (bool, error) {
 			ok, err := attempted(ctx, t)
@@ -141,6 +146,107 @@ func (f *recoveryFixture) ended() {
 }
 
 func (f *recoveryFixture) sweep() { f.turns.Sweep(f.t.Context(), f.started) }
+
+func newSystemRecovery(t *testing.T, started time.Time, items ...proto.Item) *recoveryFixture {
+	t.Helper()
+	base := os.Getenv(dbtest.Env)
+	if base == "" {
+		t.Skip(dbtest.Env + " not set")
+	}
+	ctx := t.Context()
+	url, cleanup, err := dbtest.Own(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cleanup)
+	d, err := db.Open(ctx, url, db.ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	sql, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sql.Close(context.Background()) })
+	f := &recoveryFixture{t: t, d: d, sql: sql, proc: proto.ExecutionStopped, h: &fakeHost{FakeBase: platformtest.NewBase(t)}}
+	f.h.SetStore(d)
+	f.h.SetHello(assistantwire.Hello{Locale: "en"})
+	f.h.page = items
+	if err := d.AdoptConversation(ctx, testMachine, testChat, "segment-1", "claude", "source-one"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordSystemTurnInput(ctx, testMachine, testChat, systemInput, 1, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.status = proto.StatusIdle
+	f.h.HandleCalls(func(_ context.Context, _, method string, _ any) (any, error) {
+		if method == assistantwire.DeviceSessionSendOnce {
+			f.sends++
+		}
+		return nil, nil
+	})
+	f.restart(started)
+	return f
+}
+
+// The same-process runtime kill of a sourced conversation relay must be owned by
+// the turn ledger's end-event settlement. Concurrent end events cannot spend the
+// one-shot resume fence twice, and the ordinary owner-only missing-reply path must
+// not nudge a message-source round.
+func TestSameProcessSystemRelaySettleIsOneShotAndSkipsMissingReply(t *testing.T) {
+	now := time.Now()
+	relayText := prompts.RelayMessageText(
+		"Continue the handover and report back.",
+		&proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "conv-1", OwnerQuoted: true},
+		"relay-1",
+	)
+	items := []proto.Item{
+		{ID: "u-r#0", Seq: 20, Role: "user", Kind: proto.KindText, ClientMsgID: "relay-1", Text: relayText, TS: now.Add(-2 * time.Minute)},
+		{ID: "a-r#0", Seq: 21, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "work-1", ToolName: "Read", TS: now.Add(-90 * time.Second)},
+		{ID: "r-r#0", Seq: 22, Role: "user", Kind: proto.KindToolResult, ToolUseID: "work-1", Text: "done", TS: now.Add(-time.Minute)},
+	}
+	f := newSystemRecovery(t, now.Add(-time.Hour), items...)
+	var sends atomic.Int32
+	f.h.HandleCalls(func(_ context.Context, _, method string, _ any) (any, error) {
+		if method == assistantwire.DeviceSessionSendOnce {
+			sends.Add(1)
+		}
+		return nil, nil
+	})
+
+	sess := proto.Session{
+		SessionID: testChat, Assistant: true, Status: proto.StatusInterrupted,
+		Capabilities: &proto.SessionCapabilities{StopCause: proto.StopRestart},
+	}
+	const attempts = 8
+	var wg sync.WaitGroup
+	for range attempts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f.turns.SettleLedger(context.Background(), testMachine, sess)
+		}()
+	}
+	wg.Wait()
+
+	if got := sends.Load(); got != 1 {
+		t.Errorf("concurrent settlements sent %d continuations, want 1", got)
+	}
+	var state, reason string
+	if err := f.sql.QueryRow(context.Background(), `SELECT state,reason FROM conversation_turn_executions WHERE client_msg_id=$1`, systemInput).Scan(&state, &reason); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("system relay state=%s reason=%q", state, reason)
+	if state != db.TurnResuming {
+		t.Fatalf("ledger state=%s reason=%q, want resuming", state, reason)
+	}
+
+	f.replies.RecoverSettled(context.Background(), testMachine, sess)
+	if f.asks != 0 || len(f.h.feed) != 0 {
+		t.Fatalf("missing-reply path acted on sourced relay: asks=%d notices=%d", f.asks, len(f.h.feed))
+	}
+}
 
 func (f *recoveryFixture) state() (state, reason string, notices int) {
 	f.t.Helper()
