@@ -2,6 +2,7 @@ package turnresume
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -71,6 +72,142 @@ func deliverSystemContinuation(h *resumeHarness, key string) {
 		ID: id, Seq: seq, Role: "user", Kind: proto.KindText, ClientMsgID: id, Text: send["text"].(string),
 	})
 	h.fs.rows[key].UpdatedAt = time.Now().Add(-time.Minute)
+}
+
+func systemRelayFixture(t *testing.T, name string) (*resumeHarness, string, proto.Session, []proto.Item) {
+	t.Helper()
+	now := time.Now()
+	text := prompts.RelayMessageText(
+		"Continue the handover.",
+		&proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "conv-1", OwnerQuoted: true},
+		name,
+	)
+	key := transcript.SystemTurnClientIDPrefix + name
+	h := newResumeHarness()
+	delete(h.fs.rows, rapidOwnerID)
+	comp := New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 }))
+	comp.RecordSystem(context.Background(), "m1", "s1", name, text, nil)
+	sess := proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusDone}
+	items := []proto.Item{
+		{ID: "u#0", Seq: 20, Role: "user", Kind: proto.KindText, Text: text, TS: now.Add(-2 * time.Minute)},
+		{ID: "a#0", Seq: 21, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "work-1", ToolName: "Read", TS: now.Add(-90 * time.Second)},
+		{ID: "r#0", Seq: 22, Role: "user", Kind: proto.KindToolResult, ToolUseID: "work-1", Text: "done", TS: now.Add(-time.Minute)},
+	}
+	return h, key, sess, items
+}
+
+func TestSettleLedgerDoesNotLetLiveExecutionBlockTerminalSettlement(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		execErr   error
+		extra     []proto.Item
+		sess      proto.Session
+		wantState string
+	}{
+		{
+			name:      "answer while native process stays running",
+			extra:     []proto.Item{{ID: "answer", Seq: 23, Role: "assistant", Kind: proto.KindText, Text: "Done.", TS: time.Now()}},
+			wantState: db.TurnDone,
+		},
+		{
+			name: "failure while native process stays running",
+			sess: proto.Session{
+				SessionID: "s1", Assistant: true, Status: proto.StatusIdle,
+				TurnError: "API Error: upstream unavailable", TurnErrorKind: proto.TurnErrorTransient,
+			},
+			extra: []proto.Item{{
+				ID: "error", Seq: 23, Role: "assistant", Kind: proto.KindText, IsError: true,
+				Text: "API Error: upstream unavailable", TS: time.Now(),
+			}},
+			wantState: db.TurnNeedsManual,
+		},
+		{
+			name:      "execution probe failure still settles answer",
+			execErr:   errors.New("execution unavailable"),
+			extra:     []proto.Item{{ID: "answer", Seq: 23, Role: "assistant", Kind: proto.KindText, Text: "Done.", TS: time.Now()}},
+			wantState: db.TurnDone,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, key, sess, items := systemRelayFixture(t, "relay-live-"+tc.name)
+			h.fh.execution = proto.AssistantExecution{State: proto.ExecutionRunning, Source: "native"}
+			h.fh.executionErr = tc.execErr
+			if tc.sess.TurnError != "" {
+				sess = tc.sess
+			}
+			h.fh.historyOK = true
+			h.fh.historyRow = sess
+			h.fh.items = append(items, tc.extra...)
+			comp := New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 }))
+			comp.SettleLedger(context.Background(), "m1", sess)
+			if got := h.fs.rows[key].State; got != tc.wantState || len(h.fh.sentMethods) != 0 {
+				t.Fatalf("state=%s sends=%d, want %s/0 reason=%q", got, len(h.fh.sentMethods), tc.wantState, h.fs.rows[key].Reason)
+			}
+		})
+	}
+}
+
+func TestSettleLedgerResumingContinuationAnswerSettlesWhileProcessRunning(t *testing.T) {
+	h, key, _, items := systemRelayFixture(t, "relay-resume-answer")
+	h.fh.execution = proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "agy"}
+	h.fh.historyOK = true
+	h.fh.historyRow = proto.Session{
+		SessionID: "s1", Assistant: true, Status: proto.StatusInterrupted,
+		Capabilities: &proto.SessionCapabilities{StopCause: proto.StopRestart},
+	}
+	h.fh.items = items
+	comp := New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 }))
+	comp.SettleLedger(context.Background(), "m1", h.fh.historyRow)
+	if h.fs.rows[key].State != db.TurnResuming || h.sends() != 1 {
+		t.Fatalf("initial claim state=%s sends=%d", h.fs.rows[key].State, h.sends())
+	}
+	deliverSystemContinuation(h, key)
+	h.fh.items = append(h.fh.items, proto.Item{
+		ID: "continuation-answer", Seq: 24, Role: "assistant", Kind: proto.KindText, Text: "Finished.", TS: time.Now(),
+	})
+	h.fh.execution = proto.AssistantExecution{State: proto.ExecutionRunning, Source: "native"}
+	end := proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusDone}
+	comp.SettleLedger(context.Background(), "m1", end)
+	if got := h.fs.rows[key].State; got != db.TurnDone || h.sends() != 1 {
+		t.Fatalf("state=%s sends=%d, want done/1", got, h.sends())
+	}
+}
+
+func TestRestartNoticeEvidenceIsScopedToCurrentTurnSegment(t *testing.T) {
+	restartNotice := func(id string, seq int) proto.Item {
+		return proto.Item{
+			ID: id, Seq: seq, Role: "system", Kind: proto.KindNotice,
+			Text: "[Notice] All your subagents and background tasks have been stopped due to server restart.",
+		}
+	}
+	for _, tc := range []struct {
+		name      string
+		noticeSeq int
+		after     bool
+		wantSend  int
+	}{
+		{name: "notice before current input is ignored", noticeSeq: 19, wantSend: 0},
+		{name: "notice after current input is evidence", noticeSeq: 23, after: true, wantSend: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, key, sess, items := systemRelayFixture(t, "relay-notice-"+tc.name)
+			notice := restartNotice("restart-notice", tc.noticeSeq)
+			if tc.after {
+				items = append(items, notice)
+			} else {
+				items = append([]proto.Item{notice}, items...)
+			}
+			h.fh.execution = proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "agy"}
+			h.fh.historyOK = true
+			h.fh.historyRow = sess
+			h.fh.items = items
+			comp := New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 }))
+			comp.SettleLedger(context.Background(), "m1", sess)
+			if len(h.fh.sentMethods) != tc.wantSend {
+				t.Fatalf("sends=%d, want %d; state=%s reason=%q", len(h.fh.sentMethods), tc.wantSend, h.fs.rows[key].State, h.fs.rows[key].Reason)
+			}
+		})
+	}
 }
 
 // A manager-initiated cross-conversation relay can be killed by a node/runtime

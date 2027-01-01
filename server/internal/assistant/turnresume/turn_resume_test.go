@@ -607,6 +607,7 @@ type fakeTurnHost struct {
 	platform.Base
 	store          *fakeTurnStore
 	execution      proto.AssistantExecution
+	executionErr   error
 	items          []proto.Item
 	fullItems      map[string]proto.Item
 	historyRow     proto.Session
@@ -653,6 +654,9 @@ func (h *fakeTurnHost) AdoptOrdinary(_ context.Context, machine, id string, row 
 func (h *fakeTurnHost) ReadOnlyPhysical(_ context.Context, _, method string, params any) (json.RawMessage, error) {
 	switch method {
 	case "assistant.execution":
+		if h.executionErr != nil {
+			return nil, h.executionErr
+		}
 		return json.Marshal(h.execution)
 	case assistantwire.DeviceSessionItems:
 		return json.Marshal(turnResumePage{Items: h.items})

@@ -329,7 +329,9 @@ func TestInterruptedTurnsIncludesCurrentProcessClaimedResumingRow(t *testing.T) 
 	if err != nil || claim == nil || claim.Reason != TurnClaimOK {
 		t.Fatalf("claim: %+v err=%v", claim, err)
 	}
-	rows, err := d.InterruptedTurns(ctx, time.Now().Add(time.Hour), TurnExecution{}, 10)
+	// The row was created after the manager started: the old created_at < started
+	// fence must exclude it, and only the claimed-resuming OR clause can include it.
+	rows, err := d.InterruptedTurns(ctx, time.Now().Add(-time.Hour), TurnExecution{}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

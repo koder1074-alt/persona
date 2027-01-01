@@ -89,18 +89,18 @@ func resumeStallManual(executionState string, sinceUpdate time.Duration) bool {
 // runtimes, a dead execution plus the runtime's server-restart notice is
 // evidence; an agy worker killed by SIGTERM/SIGKILL during a companion upgrade
 // is the direct crash evidence. Unknown or merely idle evidence fails closed.
-func sameProcessRestartEvidence(end *proto.Session, row proto.Session, listed bool, execution proto.AssistantExecution, items []proto.Item) bool {
+func sameProcessRestartEvidence(end *proto.Session, row proto.Session, listed bool, execution proto.AssistantExecution, executionKnown bool, items []proto.Item) bool {
+	if !executionKnown || continuationProcessLive(execution.State) {
+		return false
+	}
 	if end != nil && end.Capabilities != nil && end.Capabilities.StopCause == proto.StopRestart {
 		return true
 	}
 	if listed && row.Capabilities != nil && row.Capabilities.StopCause == proto.StopRestart {
 		return true
 	}
-	if execution.StopCause == proto.StopRestart {
+	if executionKnown && execution.StopCause == proto.StopRestart && !continuationProcessLive(execution.State) {
 		return true
-	}
-	if continuationProcessLive(execution.State) {
-		return false
 	}
 	for _, it := range items {
 		if transcript.IsServerRestartNotice(it) {
@@ -329,6 +329,7 @@ func (c *Component) reconcile(ctx context.Context, t db.TurnExecution, end *prot
 		return
 	}
 	var execution proto.AssistantExecution
+	executionKnown := false
 	if !endEvent {
 		raw, err := c.host.ReadOnlyPhysical(ctx, active.MachineID, "assistant.execution", map[string]any{"session_id": active.SessionID})
 		if err != nil || json.Unmarshal(raw, &execution) != nil || continuationProcessLive(execution.State) {
@@ -349,11 +350,11 @@ func (c *Component) reconcile(ctx context.Context, t db.TurnExecution, end *prot
 	}
 	if endEvent && (transcript.IsSystemTurnID(t.ClientMsgID) || t.State == db.TurnResuming) {
 		raw, err := c.host.ReadOnlyPhysical(ctx, active.MachineID, "assistant.execution", map[string]any{"session_id": active.SessionID})
-		if err != nil || json.Unmarshal(raw, &execution) != nil || continuationProcessLive(execution.State) {
-			return
+		if err == nil && json.Unmarshal(raw, &execution) == nil {
+			executionKnown = true
 		}
 	}
-	restartEvidence := endEvent && sameProcessRestartEvidence(end, row, listed, execution, nil)
+	restartEvidence := endEvent && sameProcessRestartEvidence(end, row, listed, execution, executionKnown, nil)
 	if restartEvidence && cause == proto.StopUnknown {
 		cause = proto.StopRestart
 	}
@@ -425,7 +426,13 @@ func (c *Component) reconcile(ctx context.Context, t db.TurnExecution, end *prot
 	// Recompute evidence after fetching the transcript: a trailing runtime
 	// restart notice is stronger than an idle/done status.
 	if endEvent && (transcript.IsSystemTurnID(t.ClientMsgID) || t.State == db.TurnResuming) {
-		restartEvidence = sameProcessRestartEvidence(end, row, listed, execution, pageItems)
+		var evidenceItems []proto.Item
+		if t.State == db.TurnResuming {
+			evidenceItems = boundary.LaterItems(pageItems)
+		} else {
+			evidenceItems = boundary.OwnerItems(pageItems)
+		}
+		restartEvidence = sameProcessRestartEvidence(end, row, listed, execution, executionKnown, evidenceItems)
 		if restartEvidence && cause == proto.StopUnknown {
 			cause = proto.StopRestart
 			boundary, reason = assess(pageItems)
