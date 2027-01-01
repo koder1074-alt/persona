@@ -7,7 +7,6 @@ import (
 	"errors"
 	titlebook "github.com/nwverse/persona/server/internal/assistant/conversation/titles"
 	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
-	"slices"
 	"time"
 
 	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
@@ -99,7 +98,7 @@ func (s *Service) directionSessionNames(ctx context.Context, cfg Settings, title
 }
 
 func (s *Service) activeDirectionName(ctx context.Context, cfg Settings, id, live string) string {
-	if id == "" || id == cfg.Main || !slices.Contains(cfg.Leaders, id) {
+	if !s.supervisionRoleOf(ctx, id).IsLeader() {
 		return ""
 	}
 	titles, _ := s.titles.Snapshot()

@@ -70,7 +70,11 @@ type lookupDevs struct {
 func (d *lookupDevs) Session(id, session string) (proto.Session, bool) {
 	d.mu.Lock()
 	d.looked[session]++
+	offline := d.looked["offline:"+session] != 0
 	d.mu.Unlock()
+	if offline {
+		return proto.Session{}, false
+	}
 	return d.fleetDevs.Session(id, session)
 }
 
@@ -85,10 +89,16 @@ func TestSnapshotTasksLooksUpEachOriginOnce(t *testing.T) {
 	d.setSessions("mac", append(d.machines["mac"].sessions,
 		proto.Session{SessionID: "c1", Agent: "claude", Cwd: m.AssistantCwd(), Title: "First chat"},
 		proto.Session{SessionID: "c2", Agent: "claude", Cwd: m.AssistantCwd(), Title: "Second chat"}))
-	setSettings(t, s, func(v *Settings) { v.Main, v.Leaders = "main", []string{"c1"} })
-	setDirections(t, s, map[string]*directionowner.Direction{"c1": {Name: "Canonical origin"}})
+	setSettings(t, s, func(v *Settings) { v.Main = "main" })
+	s.setStore(func() Store { return &memStore{} })
 	counted := &lookupDevs{fleetDevs: d, looked: map[string]int{}}
 	s.devs = counted
+	_, err := s.makeDirection(context.Background(), "c1", "", "", "")
+	mustDo(t, err)
+	counted.mu.Lock()
+	clear(counted.looked)
+	counted.mu.Unlock()
+	setDirections(t, s, map[string]*directionowner.Direction{"c1": {Name: "Canonical origin"}})
 	tasks := s.snapshotTasks(context.Background(), "")
 	if len(tasks) != 31 {
 		t.Fatalf("%d tasks, want 31", len(tasks))
@@ -103,9 +113,17 @@ func TestSnapshotTasksLooksUpEachOriginOnce(t *testing.T) {
 		}
 	}
 	counted.mu.Lock()
-	defer counted.mu.Unlock()
 	if one, many := counted.looked["c2"], counted.looked["c1"]; one == 0 || many != one {
 		t.Errorf("looked up %d times for 30 tasks and %d times for one, want the same", many, one)
+	}
+	counted.mu.Unlock()
+	setDirections(t, s, map[string]*directionowner.Direction{"c1": {Name: "Historical origin", EndedAt: new(time.Time)}})
+	s.titleSet("mac", "c1", "Stored old topic", titleByAssistant)
+	counted.mu.Lock()
+	counted.looked["offline:c1"] = 1
+	counted.mu.Unlock()
+	if got := s.originDisplayName(context.Background(), s.settings(context.Background()), "c1"); got != "Historical origin" {
+		t.Fatalf("offline ended origin=%q", got)
 	}
 }
 

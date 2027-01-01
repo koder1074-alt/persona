@@ -39,7 +39,7 @@ func (s core) botCommand(ctx context.Context, f FeishuFeatures, messageID, text,
 		return true, ""
 	}
 	m := &botMessage{s: s, f: f, id: messageID, target: s.botTargetFor(root, parent)}
-	handled, left, err := botcard.RunCommand(ctx, l, f, s.h, m, messageID, text)
+	handled, left, err := botcard.RunCommand(ctx, l, f, s.h.Host, m, messageID, text)
 	if err != nil {
 		s.logf("bots: %s: %v", cmd, err)
 	}
@@ -275,7 +275,7 @@ var fallbackText = strings.NewReplacer("`", "", "*", "", "_", "", "[", "", "]", 
 // list as plain text: the card goes with it as fallback, so a refused card still shows every conversation.
 func (s core) conversationsCard(ctx context.Context) (*botcard.Card, string) {
 	list, main := botcard.RecentConversations(ctx, s.h)
-	names := botcard.ConversationNames(s.h, list, main)
+	names := botcard.ConversationNames(s.h.Host, list, main)
 	st, _ := s.feishuStatusKept(ctx)
 	web := strings.TrimRight(st.PublicURL, "/")
 	return botcard.CommandConversations(s.botLang(ctx), list, main,

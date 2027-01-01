@@ -106,6 +106,14 @@ func (d *Direction) ShownName(title string, projects map[string]string, known bo
 
 func (d *Direction) NamesConversation() bool { return d != nil && d.Outside == nil && d.EndedAt == nil }
 
+// OriginName preserves a stored direction name for historical task origins.
+func (d *Direction) OriginName() string {
+	if d == nil {
+		return ""
+	}
+	return d.Name
+}
+
 // DisplayNames resolves current conversation leaders, optionally including ended records for task attribution.
 type projectStore interface {
 	Project(string) (*kb.Project, bool)

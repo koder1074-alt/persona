@@ -2,6 +2,8 @@ package integration_test
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -20,15 +22,22 @@ func TestConversationToolsUseActiveDirectionNames(t *testing.T) {
 	hub.mu.Lock()
 	hub.sessions["mac"] = append(hub.sessions["mac"], old, endedSession)
 	hub.mu.Unlock()
-	cfg := assistant.Settings{MachineID: "mac", Main: "main-0001", Leaders: []string{old.SessionID}}
+	cfg := assistant.Settings{MachineID: "mac", Main: "main-0001"}
 	now := time.Now()
 	ended := &directionowner.Direction{Name: "Ended canonical", EndedAt: &now}
-	cfg.Leaders = append(cfg.Leaders, "ended")
 	if err := store.PutSetting(ctx, "assistant", cfg); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.PutSetting(ctx, "assistant.directions", map[string]*directionowner.Direction{old.SessionID: {Name: "Searchable direction"}, "ended": ended}); err != nil {
 		t.Fatal(err)
+	}
+	for _, id := range []string{old.SessionID} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/directions/"+id+"/make", nil)
+		rec := httptest.NewRecorder()
+		svc.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("make %s: %d %s", id, rec.Code, rec.Body.String())
+		}
 	}
 	res := callNodeTool(t, ctx, svc, "mac", cfg.Main, true, "conversations_list", json.RawMessage(`{"query":"Searchable direction"}`))
 	if res.IsError || !strings.Contains(res.Content[0].Text, old.SessionID) || !strings.Contains(res.Content[0].Text, "Searchable direction") {
@@ -38,7 +47,7 @@ func TestConversationToolsUseActiveDirectionNames(t *testing.T) {
 	if res.IsError || !strings.Contains(res.Content[0].Text, "「Searchable direction」") {
 		t.Fatalf("read: %+v", res)
 	}
-	res = callNodeTool(t, ctx, svc, "mac", cfg.Main, true, "conversations_list", json.RawMessage(`{"query":"`+ended.Name+`"}`))
+	res = callNodeTool(t, ctx, svc, "mac", cfg.Main, true, "conversations_list", json.RawMessage(`{"query":"Ended canonical"}`))
 	if res.IsError || !strings.Contains(res.Content[0].Text, "No conversation matches") {
 		t.Fatalf("ended canonical search: %+v", res)
 	}

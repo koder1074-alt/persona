@@ -1705,10 +1705,9 @@ func (s *Service) originDisplayName(ctx context.Context, cfg Settings, id string
 	if title := strings.TrimSpace(c.Title); ok && title != "" {
 		return title
 	}
-	if titles, ok := s.titles.Snapshot(); ok {
-		if title := strings.TrimSpace(titles[id].Title()); title != "" {
-			return title
-		}
+	titles, _ := s.titles.Snapshot()
+	if title := cmp.Or(strings.TrimSpace(s.directions().Of(id).OriginName()), strings.TrimSpace(titles[id].Title())); title != "" {
+		return title
 	}
 	if name := strings.TrimSpace(conversationName(c, cfg.Main)); ok && name != "" {
 		return name

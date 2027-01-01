@@ -52,15 +52,17 @@ func TestChannelThreadsGetConversationsOfTheirOwn(t *testing.T) {
 		t.Fatalf("a thread moved the channel's target: %+v %v", rt, err)
 	}
 	direction := proto.Session{MachineID: "server", SessionID: "direction-1", Assistant: true, Title: "Old child topic"}
-	f.setSessions("server", proto.Session{MachineID: "server", SessionID: "m1", Assistant: true}, direction)
-	setSettings(t, s, func(cfg *Settings) { cfg.Leaders = []string{direction.SessionID} })
+	fallback := proto.Session{MachineID: "server", SessionID: "direction-2", Assistant: true, Title: "0102 | topic | Live child topic"}
+	f.setSessions("server", proto.Session{MachineID: "server", SessionID: "m1", Assistant: true}, direction, fallback)
+	_, err := s.makeDirection(ctx, direction.SessionID, "", "", "")
+	mustDo(t, err)
 	setDirections(t, s, map[string]*directionowner.Direction{direction.SessionID: {Name: "Searchable direction"}})
 	label, batch := (channelPorts{s}).ConversationLabel(ctx, direction, "m1"), (channelData{s}).ConversationNames([]proto.Session{direction}, "m1")[direction.SessionID]
 	if label != "Searchable direction" || batch != label || s.conversationTitle(ctx, "server", direction.SessionID) != label {
 		t.Fatalf("channel label=%q batch=%q", label, batch)
 	}
-	fallback := proto.Session{MachineID: "server", SessionID: "direction-2", Assistant: true, Title: "0102 | topic | Live child topic"}
-	setSettings(t, s, func(cfg *Settings) { cfg.Leaders = []string{direction.SessionID, fallback.SessionID} })
+	_, err = s.makeDirection(ctx, fallback.SessionID, "", "", "")
+	mustDo(t, err)
 	setDirections(t, s, map[string]*directionowner.Direction{direction.SessionID: {Name: "Searchable direction"}, fallback.SessionID: {}})
 	label = (channelPorts{s}).ConversationLabel(ctx, fallback, "m1")
 	batch = (channelData{s}).ConversationNames([]proto.Session{fallback}, "m1")[fallback.SessionID]
@@ -116,9 +118,8 @@ func TestChannelReplyCommandRouteNeedsOriginalAnchor(t *testing.T) {
 		t.Fatal("a command route incorrectly established a common topic")
 	}
 	args := fmt.Appendf(nil, `{"text":"Done","anchor":%q}`, channel.AnchorID("examplechat", "first"))
-	if _, err := service.toolChannelReply(t.Context(), "server", session, args); err != nil {
-		t.Fatal(err)
-	}
+	_, err := service.toolChannelReply(t.Context(), "server", session, args)
+	mustDo(t, err)
 	if sent := hub.appParams(AppChannels, ChannelsSend); len(sent) != 1 || sent[0]["reply_to"] != "first" {
 		t.Fatalf("wrong command reply: %+v", sent)
 	}
@@ -190,9 +191,8 @@ func TestChannelReplyUsesLatestConversationAnchor(t *testing.T) {
 		waitAdmissionDrained(t, service)
 		session := boundThread(service, message.Thread)
 		var saved storedChannels
-		if _, err := store.Setting(ctx, channelbook.StateKey, &saved); err != nil {
-			t.Fatal(err)
-		}
+		_, err := store.Setting(ctx, channelbook.StateKey, &saved)
+		mustDo(t, err)
 		anchor, found := saved.ChannelAnchor.Lookup("server", session)
 		if session != "s1" || !found || anchor.Contribution != "examplechat" || anchor.ReplyTo != message.ID || string(anchor.TopicID) != message.TopicID {
 			t.Fatalf("session %q anchor after %q: %+v", session, message.ID, anchor)
@@ -544,16 +544,12 @@ func TestLarkxBareDMSameDestinationFolds(t *testing.T) {
 		if !s.seedThreadBinding("larkx", channelroute.GroupKey("oc_g1"), "server", "m1") {
 			t.Fatal("could not seed group route binding")
 		}
-		if err := s.channelForward(t.Context(), "larkx", channel.Message{
+		mustDo(t, s.channelForward(t.Context(), "larkx", channel.Message{
 			ID: "g1", Text: "first group request", ChatID: "oc_g1", ChatKind: channel.ChatKindGroup, Thread: "oc_g1:g1",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.channelForward(t.Context(), "larkx", channel.Message{
+		}))
+		mustDo(t, s.channelForward(t.Context(), "larkx", channel.Message{
 			ID: "g2", Text: "follow-up group request", ChatID: "oc_g1", ChatKind: channel.ChatKindGroup, Thread: "oc_g1:g2",
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
 		runs := s.channels().Runs("larkx")
 		if len(runs) != 1 {
 			t.Fatalf("same-group top-level follow-up must fold, got %d runs: %+v", len(runs), runs)
@@ -569,11 +565,9 @@ func TestLarkxBareDMSameDestinationFolds(t *testing.T) {
 		if !s.seedThreadBinding("larkx", channelroute.GroupKey("oc_g2"), "server", "m1") {
 			t.Fatal("could not seed second group route binding")
 		}
-		if err := s.channelForward(t.Context(), "larkx", channel.Message{
+		mustDo(t, s.channelForward(t.Context(), "larkx", channel.Message{
 			ID: "g3", Text: "other group request", ChatID: "oc_g2", ChatKind: channel.ChatKindGroup, Thread: "oc_g2:g3",
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
 		if runs := s.channels().Runs("larkx"); len(runs) != 2 {
 			t.Fatalf("different groups must not fold, got %d runs: %+v", len(runs), runs)
 		}

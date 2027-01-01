@@ -47,14 +47,10 @@ func planFirstTask(t *testing.T, s *Service, machine string) PlanTask {
 	res, err := s.toolTaskPlan(context.Background(), "conv9", json.RawMessage(
 		`{"tasks":[{"title":"修 CI","permission":"bypassPermissions","prompt":"修 CI","machine":"`+machine+`","cwd":"~/code/app","launcher":"work",
 		"readonly":false,"user_requested":false,"machine_policy":"flexible","why":"代码在那"}]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	id := regexp.MustCompile(`plan_[0-9a-f]+`).FindString(res)
 	p, err := s.loadPlan(context.Background(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	return p.Tasks[0]
 }
 
@@ -139,9 +135,7 @@ func TestRerouteOfTaskLookup(t *testing.T) {
 	p := &TaskPlan{ID: "plan_lookup", Conversation: "conv1", State: planOpen, CreatedAt: now, UpdatedAt: now,
 		Tasks: []PlanTask{{Title: "t", Machine: "box", TodoID: "todo_1",
 			Reroute: &PlanReroute{FromMachine: "Lab Mac L4", ToMachine: "Build Box", Reason: "not_in_terminal: down"}}}}
-	if err := s.savePlan(ctx, p); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.savePlan(ctx, p))
 	if got := s.rerouteOfTask(ctx, "todo_1", "plan_lookup"); got == nil || got.ToMachine != "Build Box" {
 		t.Fatalf("lookup by todo id returned %+v", got)
 	}
@@ -153,9 +147,7 @@ func TestRerouteOfTaskLookup(t *testing.T) {
 	}
 
 	p.Tasks[0].Reroute = nil
-	if err := s.savePlan(ctx, p); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.savePlan(ctx, p))
 	if got := s.rerouteOfTask(ctx, "todo_1", "plan_lookup"); got != nil {
 		t.Fatalf("a task that never moved must resolve to nil, got %+v", got)
 	}
@@ -184,9 +176,7 @@ func givePlanAReroute(t *testing.T, s *Service, todo Todo) {
 	t.Helper()
 	ctx := context.Background()
 	p, err := s.loadPlan(ctx, todo.PlanID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, err)
 	i := -1
 	for k := range p.Tasks {
 		if p.Tasks[k].TodoID == todo.ID {
@@ -198,9 +188,7 @@ func givePlanAReroute(t *testing.T, s *Service, todo Todo) {
 		t.Fatalf("plan %s has no task for todo %s", todo.PlanID, todo.ID)
 	}
 	p.Tasks[i].Reroute = &PlanReroute{FromMachine: "Lab Mac L4", ToMachine: "Build Box", Reason: "not_in_terminal: down"}
-	if err := s.savePlan(ctx, p); err != nil {
-		t.Fatal(err)
-	}
+	mustDo(t, s.savePlan(ctx, p))
 }
 
 // End to end: a rerouted task's done receipt carries the original machine, the landing machine and the reason.
