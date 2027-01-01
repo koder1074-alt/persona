@@ -346,6 +346,49 @@ func TestInterruptedTurnsIncludesCurrentProcessClaimedResumingRow(t *testing.T) 
 	t.Fatalf("claimed resuming row missing from current-process sweep: %+v", rows)
 }
 
+// A retryable refusal reopens a current-process row as recoverable without a
+// claim token. The sweep must select exactly that refused state, but not a
+// normal pending/running row created after the manager started.
+func TestInterruptedTurnsIncludesCurrentProcessRefusedRow(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	turn, fence := turnResumeTestRow(t, d, "owner-refused")
+	claim, err := d.ClaimTurnResume(ctx, fence, "token-refused", time.Minute)
+	if err != nil || claim == nil || claim.Reason != TurnClaimOK {
+		t.Fatalf("claim: %+v err=%v", claim, err)
+	}
+	if ok, err := d.ReopenRefusedTurn(ctx, *claim.Turn); err != nil || !ok {
+		t.Fatalf("reopen: ok=%v err=%v", ok, err)
+	}
+
+	if err := d.AdoptConversation(ctx, "m", "chat-pending", "segment-pending", "claude", "source-pending"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.RecordOwnerTurnInput(ctx, "m", "chat-pending", "owner-pending", 1, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := d.InterruptedTurns(ctx, time.Now().Add(-time.Hour), TurnExecution{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refused, pending bool
+	for _, row := range rows {
+		switch row.ClientMsgID {
+		case turn.ClientMsgID:
+			refused = true
+			if row.State != TurnRecoverable || row.Reason != TurnResumeRefused || row.ClaimToken != "" {
+				t.Fatalf("refused row=%+v", row)
+			}
+		case "owner-pending":
+			pending = true
+		}
+	}
+	if !refused || pending {
+		t.Fatalf("refused=%v pending=%v, rows=%+v", refused, pending, rows)
+	}
+}
+
 // A refusal before delivery allows one further claim; the count and the reason are the row's,
 // so any later manager reads the same budget.
 func TestReopenRefusedTurnAllowsOneMoreClaim(t *testing.T) {

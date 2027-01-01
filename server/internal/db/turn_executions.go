@@ -372,10 +372,12 @@ func (d *DB) RecoverableTurns(ctx context.Context, machine, session string, limi
 func (d *DB) InterruptedTurns(ctx context.Context, started time.Time, after TurnExecution, limit int) ([]TurnExecution, error) {
 	rows, err := d.pool.Query(ctx, `SELECT `+turnExecutionColumns+` FROM conversation_turn_executions
 	 WHERE state IN ('pending','running','recoverable','resuming')
-	   AND (created_at < $1 OR (state='resuming' AND claim_token <> ''))
+	   AND (created_at < $1
+	        OR (state='resuming' AND claim_token <> '')
+	        OR (state='recoverable' AND reason=$7))
 	   AND (updated_at,logical_machine,logical_session,client_msg_id) > ($2::timestamptz,$3::text,$4::text,$5::text)
 	 ORDER BY updated_at,logical_machine,logical_session,client_msg_id LIMIT $6`,
-		started, after.UpdatedAt, after.Machine, after.Session, after.ClientMsgID, limit)
+		started, after.UpdatedAt, after.Machine, after.Session, after.ClientMsgID, limit, TurnResumeRefused)
 	if err != nil {
 		return nil, err
 	}

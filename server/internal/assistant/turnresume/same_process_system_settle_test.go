@@ -210,6 +210,118 @@ func TestRestartNoticeEvidenceIsScopedToCurrentTurnSegment(t *testing.T) {
 	}
 }
 
+func TestSettleLedgerRestartNoticeAfterInterruptedNoticeRecovers(t *testing.T) {
+	h, key, sess, items := systemRelayFixture(t, "relay-tail-restart")
+	now := time.Now()
+	items = append(items,
+		proto.Item{ID: "interrupt", Seq: 23, Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice, TS: now},
+		proto.Item{ID: "restart", Seq: 24, Role: "system", Kind: proto.KindNotice,
+			Text: "[Notice] All your subagents and background tasks have been stopped due to server restart.", TS: now},
+	)
+	h.fh.execution = proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "agy"}
+	h.fh.historyOK = true
+	h.fh.historyRow = sess
+	h.fh.items = items
+	comp := New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 }))
+	comp.SettleLedger(context.Background(), "m1", sess)
+	if got := h.fs.rows[key].State; got != db.TurnResuming || len(h.fh.sentMethods) != 1 {
+		t.Fatalf("state=%s sends=%d, want resuming/1 reason=%q", got, len(h.fh.sentMethods), h.fs.rows[key].Reason)
+	}
+}
+
+func TestSettleLedgerRestartNoticeAfterNewUserInputIsNotEvidence(t *testing.T) {
+	h, key, sess, items := systemRelayFixture(t, "relay-later-user-restart")
+	now := time.Now()
+	items = append(items,
+		proto.Item{ID: "interrupt", Seq: 23, Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice, TS: now},
+		proto.Item{ID: "new-user", Seq: 24, Role: "user", Kind: proto.KindText, Text: "A new request after the interruption", TS: now},
+		proto.Item{ID: "restart", Seq: 25, Role: "system", Kind: proto.KindNotice,
+			Text: "[Notice] All your subagents and background tasks have been stopped due to server restart.", TS: now},
+	)
+	h.fh.execution = proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "agy"}
+	h.fh.historyOK = true
+	h.fh.historyRow = sess
+	h.fh.items = items
+	comp := New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 }))
+	comp.SettleLedger(context.Background(), "m1", sess)
+
+	if row := h.fs.rows[key]; row.State != db.TurnCancelled || len(h.fh.sentMethods) != 0 {
+		t.Fatalf("row=%+v sends=%d, want cancelled/0", row, len(h.fh.sentMethods))
+	}
+}
+
+func TestSettleLedgerCachedRestartCauseDoesNotResumeLiveExecution(t *testing.T) {
+	h, key, sess, items := systemRelayFixture(t, "relay-live-cached-stop")
+	h.fh.historyOK = true
+	h.fh.historyRow = proto.Session{
+		SessionID: "s1", Assistant: true, Status: proto.StatusIdle,
+		Capabilities: &proto.SessionCapabilities{StopCause: proto.StopRestart},
+	}
+	h.fh.execution = proto.AssistantExecution{State: proto.ExecutionRunning, Source: "native"}
+	h.fh.items = items
+	comp := New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 }))
+	comp.SettleLedger(context.Background(), "m1", sess)
+
+	if row := h.fs.rows[key]; row.State != db.TurnPending || len(h.fh.sentMethods) != 0 {
+		t.Fatalf("row=%+v sends=%d, want pending/0", row, len(h.fh.sentMethods))
+	}
+}
+
+func TestCurrentTurnEvidenceItemsDoesNotInheritOldNoticeBeforeContinuationPrompt(t *testing.T) {
+	oldRestart := proto.Item{
+		ID: "old-restart", Seq: 23, Role: "system", Kind: proto.KindNotice,
+		Text: "[Notice] All your subagents and background tasks have been stopped due to server restart.",
+	}
+	row := db.TurnExecution{State: db.TurnResuming, ClaimToken: "token-1"}
+	continuationID := transcript.AutoResumeClientIDPrefix + "token-1"
+	items := []proto.Item{
+		oldRestart,
+		{ID: continuationID, Seq: 24, Role: "user", Kind: proto.KindText, ClientMsgID: continuationID, Text: "continue"},
+		{ID: "new-restart", Seq: 25, Role: "system", Kind: proto.KindNotice,
+			Text: "[Notice] All your subagents and background tasks have been stopped due to server restart."},
+	}
+
+	got := currentTurnEvidenceItems(items, transcript.TurnResumeBoundary{}, row)
+	if len(got) != 1 || got[0].ID != "new-restart" {
+		t.Fatalf("evidence items=%+v, want only notice after continuation prompt", got)
+	}
+
+	row.ClaimToken = "missing-token"
+	if got := currentTurnEvidenceItems(items, transcript.TurnResumeBoundary{}, row); got != nil {
+		t.Fatalf("evidence items=%+v, want nil when continuation prompt is absent", got)
+	}
+
+	if got := currentTurnEvidenceItems(items, transcript.TurnResumeBoundary{}, db.TurnExecution{}); got != nil {
+		t.Fatalf("evidence items=%+v, want nil for non-resuming turn without owner sequence", got)
+	}
+}
+
+func TestSweepRetriesCurrentProcessRefusedSystemTurnAfterRestartNotice(t *testing.T) {
+	h, key, _, items := systemRelayFixture(t, "relay-refused-restart")
+	now := time.Now()
+	h.fh.execution = proto.AssistantExecution{State: proto.ExecutionStopped, Source: "runtime", Harness: "agy"}
+	h.fh.items = items
+	comp := New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 }))
+	h.fh.sendErr = refusedSend(assistantwire.CodeConversationBusy, `{"delivered":"none","reason":"turn"}`)
+	comp.RecoverOne(context.Background(), *h.fs.rows[key])
+	if row := h.fs.rows[key]; row.State != db.TurnRecoverable || row.Reason != db.TurnResumeRefused || len(h.fh.sentMethods) != 1 {
+		t.Fatalf("refused row=%+v sends=%d", row, len(h.fh.sentMethods))
+	}
+
+	h.fh.sendErr = nil
+	h.fs.rows[key].UpdatedAt = time.Now().Add(-time.Minute)
+	h.fh.items = append(h.fh.items,
+		proto.Item{ID: "interrupt", Seq: 23, Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice, TS: now},
+		proto.Item{ID: "restart", Seq: 24, Role: "system", Kind: proto.KindNotice,
+			Text: "[Notice] All your subagents and background tasks have been stopped due to server restart.", TS: now},
+	)
+	New(h.host, WithFinishRestart(h.fh.FinishRestart), WithQueuedFor(func(string) int { return 0 })).
+		Sweep(context.Background(), time.Now().Add(-time.Hour))
+	if row := h.fs.rows[key]; row.State != db.TurnResuming || len(h.fh.sentMethods) != 2 {
+		t.Fatalf("retry row=%+v sends=%d, want resuming/2", row, len(h.fh.sentMethods))
+	}
+}
+
 // A manager-initiated cross-conversation relay can be killed by a node/runtime
 // restart while the Hub keeps running. Its ledger row was created after the
 // Hub started, so the startup sweep does not own it; the end-event settlement

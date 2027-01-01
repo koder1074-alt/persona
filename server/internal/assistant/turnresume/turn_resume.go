@@ -90,6 +90,9 @@ func resumeStallManual(executionState string, sinceUpdate time.Duration) bool {
 // evidence; an agy worker killed by SIGTERM/SIGKILL during a companion upgrade
 // is the direct crash evidence. Unknown or merely idle evidence fails closed.
 func sameProcessRestartEvidence(end *proto.Session, row proto.Session, listed bool, execution proto.AssistantExecution, executionKnown bool, items []proto.Item) bool {
+	// A cached stop cause is not proof while the physical process is live or
+	// the execution state cannot be read. Fail closed before trusting either
+	// the end event or the session row.
 	if !executionKnown || continuationProcessLive(execution.State) {
 		return false
 	}
@@ -111,6 +114,50 @@ func sameProcessRestartEvidence(end *proto.Session, row proto.Session, listed bo
 		return true
 	}
 	return false
+}
+
+// currentTurnEvidenceItems limits transcript evidence to the turn being settled.
+// The first assessment can stop at an InterruptedNotice before a trailing
+// ServerRestartNotice is seen, while earlier rounds on the same page must not
+// become evidence for the current input.
+func currentTurnEvidenceItems(items []proto.Item, boundary transcript.TurnResumeBoundary, t db.TurnExecution) []proto.Item {
+	if t.State == db.TurnResuming && t.ClaimToken != "" {
+		continuationID := transcript.AutoResumeClientIDPrefix + t.ClaimToken
+		for i, it := range items {
+			if it.Role == "user" && it.ClientMsgID == continuationID {
+				return subsequentTurnSegment(items, i+1)
+			}
+		}
+		return nil
+	}
+
+	ownerSeq := boundary.OwnerSeq()
+	if ownerSeq <= 0 {
+		return nil
+	}
+	var start int
+	for i, it := range items {
+		if it.Seq == ownerSeq {
+			start = i + 1
+			break
+		}
+	}
+	if start == 0 {
+		return boundary.OwnerItems(items)
+	}
+	return subsequentTurnSegment(items, start)
+}
+
+func subsequentTurnSegment(items []proto.Item, start int) []proto.Item {
+	var out []proto.Item
+	for _, it := range items[start:] {
+		if it.Role == "user" && it.ToolUseID == "" &&
+			(it.Kind == proto.KindText || it.Kind == proto.KindImage) {
+			break
+		}
+		out = append(out, it)
+	}
+	return out
 }
 
 // turnResumeLoop is active-only and deliberately slow: a live model request is
@@ -332,7 +379,10 @@ func (c *Component) reconcile(ctx context.Context, t db.TurnExecution, end *prot
 	executionKnown := false
 	if !endEvent {
 		raw, err := c.host.ReadOnlyPhysical(ctx, active.MachineID, "assistant.execution", map[string]any{"session_id": active.SessionID})
-		if err != nil || json.Unmarshal(raw, &execution) != nil || continuationProcessLive(execution.State) {
+		if err == nil && json.Unmarshal(raw, &execution) == nil {
+			executionKnown = true
+		}
+		if err != nil || !executionKnown || continuationProcessLive(execution.State) {
 			return
 		}
 		if execution.State != proto.ExecutionStopped && (execution.State != proto.ExecutionOffline ||
@@ -354,7 +404,10 @@ func (c *Component) reconcile(ctx context.Context, t db.TurnExecution, end *prot
 			executionKnown = true
 		}
 	}
-	restartEvidence := endEvent && sameProcessRestartEvidence(end, row, listed, execution, executionKnown, nil)
+	restartEvidence := false
+	if endEvent {
+		restartEvidence = sameProcessRestartEvidence(end, row, listed, execution, executionKnown, nil)
+	}
 	if restartEvidence && cause == proto.StopUnknown {
 		cause = proto.StopRestart
 	}
@@ -424,16 +477,14 @@ func (c *Component) reconcile(ctx context.Context, t db.TurnExecution, end *prot
 		}
 	}
 	// Recompute evidence after fetching the transcript: a trailing runtime
-	// restart notice is stronger than an idle/done status.
-	if endEvent && (transcript.IsSystemTurnID(t.ClientMsgID) || t.State == db.TurnResuming) {
-		var evidenceItems []proto.Item
-		if t.State == db.TurnResuming {
-			evidenceItems = boundary.LaterItems(pageItems)
-		} else {
-			evidenceItems = boundary.OwnerItems(pageItems)
-		}
+	// restart notice can sit after the InterruptedNotice that ended the first
+	// assessment. Refused current-process rows use the same transcript proof.
+	evidenceScope := (endEvent && (transcript.IsSystemTurnID(t.ClientMsgID) || t.State == db.TurnResuming)) ||
+		(!endEvent && t.State == db.TurnRecoverable && t.Reason == db.TurnResumeRefused)
+	if evidenceScope {
+		evidenceItems := currentTurnEvidenceItems(pageItems, boundary, t)
 		restartEvidence = sameProcessRestartEvidence(end, row, listed, execution, executionKnown, evidenceItems)
-		if restartEvidence && cause == proto.StopUnknown {
+		if restartEvidence && cause != proto.StopRestart {
 			cause = proto.StopRestart
 			boundary, reason = assess(pageItems)
 		}
