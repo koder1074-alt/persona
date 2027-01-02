@@ -10,6 +10,15 @@ import (
 
 type applyBindingHost struct {
 	*healthCleanupHost
+	launcherRecovery map[string]assistantwire.LauncherRecovery
+}
+
+func (h *applyBindingHost) Hello(ctx context.Context) assistantwire.Hello {
+	v := h.healthCleanupHost.Hello(ctx)
+	if h.launcherRecovery != nil {
+		v.Models.LauncherRecovery = h.launcherRecovery
+	}
+	return v
 }
 
 func newApplyBindingHost(t *testing.T) *applyBindingHost {
@@ -311,4 +320,57 @@ func TestApplyModelMeetingRoomDefaultsLowEffortWhenInherited(t *testing.T) {
 	if explicitParams["model"] != "room-model" || explicitParams["effort"] != "medium" {
 		t.Fatalf("explicit meeting.room = %v, want model=room-model effort=medium", explicitParams)
 	}
+}
+
+func TestHonorsPreassignedSessionID(t *testing.T) {
+	ctx := t.Context()
+	t.Run("explicit codex launcher never preassigns", func(t *testing.T) {
+		c := New(newApplyBindingHost(t))
+		if c.HonorsPreassignedSessionID(ctx, "box", "codex", true) {
+			t.Fatal("codex does not honor new_session_id for ordinary conversation_new starts")
+		}
+	})
+	t.Run("explicit required claude launcher preassigns", func(t *testing.T) {
+		c := New(newApplyBindingHost(t))
+		if !c.HonorsPreassignedSessionID(ctx, "box", "claude", true) {
+			t.Fatal("required claude launcher should honor new_session_id")
+		}
+	})
+	t.Run("assistant binding to codex never preassigns", func(t *testing.T) {
+		c := New(newApplyBindingHost(t))
+		if err := c.SaveModelRecord(ctx, "assistant", 0, assistantwire.ModelBinding{Provider: "launcher.codex"}); err != nil {
+			t.Fatalf("SaveModelRecord: %v", err)
+		}
+		if c.HonorsPreassignedSessionID(ctx, "box", "", false) {
+			t.Fatal("codex assistant binding must not preassign")
+		}
+	})
+	t.Run("assistant binding to claude without non-claude fallback preassigns", func(t *testing.T) {
+		c := New(newApplyBindingHost(t))
+		if err := c.SaveModelRecord(ctx, "assistant", 0, assistantwire.ModelBinding{Provider: "launcher.claude"}); err != nil {
+			t.Fatalf("SaveModelRecord: %v", err)
+		}
+		if !c.HonorsPreassignedSessionID(ctx, "box", "", false) {
+			t.Fatal("claude assistant binding without fallback should preassign")
+		}
+	})
+	t.Run("claude with codex recovery fallback never preassigns", func(t *testing.T) {
+		h := newApplyBindingHost(t)
+		h.launcherRecovery = map[string]assistantwire.LauncherRecovery{
+			"box": {Fallbacks: map[string][]string{"claude": {"codex"}}},
+		}
+		c := New(h)
+		if c.HonorsPreassignedSessionID(ctx, "box", "claude", false) {
+			t.Fatal("claude start with codex fallback must not preassign")
+		}
+		if !c.HonorsPreassignedSessionID(ctx, "box", "claude", true) {
+			t.Fatal("required claude launcher skips fallback and should preassign")
+		}
+	})
+	t.Run("unknown empty default does not preassign", func(t *testing.T) {
+		c := New(newApplyBindingHost(t))
+		if c.HonorsPreassignedSessionID(ctx, "box", "", false) {
+			t.Fatal("empty default without known claude engine must fail closed to baseline correlation")
+		}
+	})
 }

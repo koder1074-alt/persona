@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -86,13 +87,13 @@ func (s *Service) startSystemEvent(ctx context.Context, machine string, event sy
 	machine = s.canonical(machine)
 	store, ok := s.store().(systemEventLaunchStore)
 	if !ok || machine == "" {
-		return proto.Session{}, errors.New("cannot retain system event for the new conversation")
+		return proto.Session{}, rpc.NotSent(errors.New("cannot retain system event for the new conversation"))
 	}
 	event.key += "\x00" + randomHex(16)
 	id, summary := textfmt.SummarizeSystemEvent(machine, "", textfmt.NewSystemEvent(event.key, event.title, event.source, event.status, event.link, event.payload, event.excerpt, event.excerptBytes))
 	if err := store.ReserveSystemEventLaunch(ctx, machine, id, []byte(event.payload)); err != nil {
 		s.logf("reserve system event launch %s: %v", id, err)
-		return proto.Session{}, errors.New("system event could not be retained")
+		return proto.Session{}, rpc.NotSent(errors.New("system event could not be retained"))
 	}
 	wait := systemEventLaunchWait{machine: machine, done: make(chan struct{})}
 	s.eventLaunches.Store(id, wait)

@@ -12,7 +12,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/conversation/origins"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
+	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/modapi"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -21,11 +25,12 @@ const ownerReturnWords = "Please investigate the synthetic delivery failure"
 
 type halfStartedStore struct {
 	*instrumentedLaterStore
-	bindErr error
+	reserveErr error
+	bindErr    error
 }
 
 func (s *halfStartedStore) ReserveSystemEventLaunch(context.Context, string, string, []byte) error {
-	return nil
+	return s.reserveErr
 }
 
 func (s *halfStartedStore) BindSystemEventLaunch(context.Context, string, string, string) error {
@@ -537,6 +542,240 @@ func TestPersistedLegacyUncertainOpeningAnswersOnLateChildMessage(t *testing.T) 
 	assertNoMainLater(t, st)
 	if h := openOwnerHandover(t, st, "main", "child-late"); h.ID != id || h.State != relayfold.HandoverAnswered {
 		t.Fatalf("late answer did not settle %s: %+v", id, h)
+	}
+}
+
+type startSessionDevices struct {
+	assistant.Devices
+	hub *quietTestHub
+}
+
+func (d *startSessionDevices) Has(id string) bool         { return id == "server" }
+func (d *startSessionDevices) Canonical(id string) string { return id }
+func (d *startSessionDevices) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
+	return d.hub.DeviceCall(ctx, assistant.DeviceCall{Device: id, Method: method, Params: params})
+}
+func (d *startSessionDevices) List() []devices.Summary {
+	return []devices.Summary{{ID: "server", Name: "server", Home: "/home/test", Online: true, Reachable: true}}
+}
+func (d *startSessionDevices) ConnectedNodeIDs() []string { return []string{"server"} }
+func (d *startSessionDevices) Summary(id string) (devices.Summary, bool) {
+	if id != "server" {
+		return devices.Summary{}, false
+	}
+	return devices.Summary{ID: "server", Name: "server", Home: "/home/test", Online: true, Reachable: true}, true
+}
+func (d *startSessionDevices) Shown(id string) (devices.Shown, bool) {
+	if id != "server" {
+		return devices.Shown{}, false
+	}
+	return devices.Shown{Listed: true}, true
+}
+func (d *startSessionDevices) snapshotLocked() []proto.Session {
+	out := make([]proto.Session, len(d.hub.sessions))
+	for i, s := range d.hub.sessions {
+		if s.Assistant && s.Cwd == "" {
+			s.Cwd = "/home/test/.persona/assistant"
+		}
+		out[i] = s
+	}
+	return out
+}
+func (d *startSessionDevices) Sessions(id string) ([]proto.Session, bool) {
+	if id != "server" {
+		return nil, false
+	}
+	d.hub.mu.Lock()
+	defer d.hub.mu.Unlock()
+	return d.snapshotLocked(), true
+}
+func (d *startSessionDevices) AppendSessions(dst []proto.Session, id string) ([]proto.Session, bool) {
+	if id != "server" {
+		return dst, false
+	}
+	d.hub.mu.Lock()
+	defer d.hub.mu.Unlock()
+	return append(dst, d.snapshotLocked()...), true
+}
+func (d *startSessionDevices) SessionsWhere(id string, keep func(*proto.Session) bool) ([]proto.Session, bool) {
+	if id != "server" {
+		return nil, false
+	}
+	d.hub.mu.Lock()
+	defer d.hub.mu.Unlock()
+	list := d.snapshotLocked()
+	var out []proto.Session
+	for i := range list {
+		if keep(&list[i]) {
+			out = append(out, list[i])
+		}
+	}
+	return out, true
+}
+func (d *startSessionDevices) Session(machine, id string) (proto.Session, bool) {
+	if machine != "server" {
+		return proto.Session{}, false
+	}
+	d.hub.mu.Lock()
+	defer d.hub.mu.Unlock()
+	for _, s := range d.snapshotLocked() {
+		if s.SessionID == id {
+			return s, true
+		}
+	}
+	return proto.Session{}, false
+}
+func (d *startSessionDevices) MachineResources(string) (*proto.Machine, *proto.MetricSample, *bool) {
+	return nil, nil, nil
+}
+func (d *startSessionDevices) HeldMessages(string, i18n.Lang) map[string][]proto.UndeliveredMessage {
+	return nil
+}
+func (d *startSessionDevices) Watched(string, string) bool  { return false }
+func (d *startSessionDevices) ConnectedAt(string) time.Time { return time.Time{} }
+func (d *startSessionDevices) SetKeep(map[string][]string)  {}
+func (d *startSessionDevices) NodeAnnounced(machine, capability string) bool {
+	return machine == "server" && capability == nodeproto.StartSessionID
+}
+
+func TestReserveSystemEventFailureDoesNotRetainOpeningOrBlockNextStart(t *testing.T) {
+	base := newInstrumentedLaterStore()
+	if err := base.PutSetting(t.Context(), "assistant", map[string]any{
+		"machine_id": "server", "main": "main", "main_background_holds_turn": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.PutSetting(t.Context(), "assistant.tool_visibility", map[string]any{
+		"roles": map[string]any{"ordinary": map[string]any{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := &halfStartedStore{instrumentedLaterStore: base, reserveErr: errors.New("spill store unavailable")}
+	svc, hub := newTestService(st, deadlineIdleSession("main"))
+	hub.setItems("main", proto.Item{ID: "owner-1", Seq: 1, Role: "user", Kind: proto.KindText,
+		Text: ownerReturnWords, ClientMsgID: "owner-1", TS: time.Now().UTC()})
+
+	big, _ := json.Marshal(map[string]any{"text": strings.Repeat("quoted opening ", 1200), "quote": "latest"})
+	first := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: big})
+	if !first.IsError || !strings.Contains(first.Content[0].Text, "system event could not be retained") {
+		t.Fatalf("reserve failure unexpectedly returned: %+v", first)
+	}
+
+	// Next quoted start must still correlate its early reply instead of being blocked by a ghost pending opening.
+	st.reserveErr = nil
+	gate := &startGate{entered: make(chan struct{}), release: make(chan struct{})}
+	hub.startGate = gate
+	returned := make(chan proto.ToolResult, 1)
+	go func() {
+		returned <- svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+			Name: "conversation_new", Arguments: json.RawMessage(`{"text":"second quoted request","quote":"latest"}`)})
+	}()
+	<-gate.entered
+	hub.mu.Lock()
+	hub.sessions = append(hub.sessions, deadlineIdleSession("child-1"))
+	hub.mu.Unlock()
+
+	answer := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "child-1",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"early answer after reserve failure"}`)})
+	if answer.IsError {
+		t.Fatalf("early answer: %s", answer.Content[0].Text)
+	}
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "early answer after reserve failure") {
+		t.Fatalf("ghost opening from reserve failure blocked early answer: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, base)
+	close(gate.release)
+	if res := <-returned; res.IsError {
+		t.Fatalf("second start failed: %+v", res)
+	}
+}
+
+func TestModernCodexNodeWithStartSessionIDDoesNotBindMintedID(t *testing.T) {
+	st := newInstrumentedLaterStore()
+	if err := st.PutSetting(t.Context(), "assistant", map[string]any{
+		"machine_id": "server", "main": "main", "main_background_holds_turn": true, "launcher": "codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hub := &quietTestHub{sessions: []proto.Session{deadlineIdleSession("main")}, ignoreNewSessionID: true}
+	hub.setItems("main", proto.Item{ID: "owner-1", Seq: 1, Role: "user", Kind: proto.KindText,
+		Text: ownerReturnWords, ClientMsgID: "owner-1", TS: time.Now().UTC()})
+	devs := &startSessionDevices{hub: hub}
+	svc := assistant.New(assistant.Options{
+		Hub:     hub,
+		Store:   func() assistant.Store { return st },
+		Devices: devs,
+		Modules: []modapi.Module{},
+	})
+
+	// Uncertain RPC failure on a Codex node announcing StartSessionID must recover the real runtime ID, not a minted UUID.
+	hub.failStart = context.DeadlineExceeded
+	res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"quoted codex request","quote":"latest"}`)})
+	if !res.IsError {
+		t.Fatalf("uncertain codex start unexpectedly succeeded: %+v", res)
+	}
+	if hub.lastNewSessionID != "" {
+		t.Fatalf("codex conversation_new sent preassigned new_session_id %q", hub.lastNewSessionID)
+	}
+	hub.failStart = nil
+	hub.mu.Lock()
+	hub.sessions = append(hub.sessions, deadlineIdleSession("codex-thread-1"))
+	hub.mu.Unlock()
+
+	deadlineToolSend(t, svc, "codex-thread-1", `{"id":"main","text":"codex answer after uncertain start"}`)
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "codex answer after uncertain start") {
+		t.Fatalf("real codex child answer was held: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, st)
+	if h := openOwnerHandover(t, st, "main", "codex-thread-1"); h.State != relayfold.HandoverAnswered {
+		t.Fatalf("codex answer did not settle opening: %+v", h)
+	}
+}
+
+func TestLaterUnquotedUncertainStartOnModernNodeClearsRetainedLegacyOpening(t *testing.T) {
+	st := newInstrumentedLaterStore()
+	if err := st.PutSetting(t.Context(), "assistant", map[string]any{
+		"machine_id": "server", "main": "main", "main_background_holds_turn": true, "launcher": "codex",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hub := &quietTestHub{sessions: []proto.Session{deadlineIdleSession("main")}, ignoreNewSessionID: true}
+	hub.setItems("main", proto.Item{ID: "owner-1", Seq: 1, Role: "user", Kind: proto.KindText,
+		Text: ownerReturnWords, ClientMsgID: "owner-1", TS: time.Now().UTC()})
+	devs := &startSessionDevices{hub: hub}
+	svc := assistant.New(assistant.Options{
+		Hub:     hub,
+		Store:   func() assistant.Store { return st },
+		Devices: devs,
+		Modules: []modapi.Module{},
+	})
+
+	// Step 1: retained unresolved uncertain opening from a Codex start on a StartSessionID-announcing node.
+	hub.failStart = context.DeadlineExceeded
+	first := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"quoted request","quote":"latest"}`)})
+	if !first.IsError {
+		t.Fatalf("initial uncertain start unexpectedly succeeded: %+v", first)
+	}
+	// Step 2: later unquoted start on the same modern node also fails uncertainly -> must drop the old unresolved opening.
+	second := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"later unquoted work"}`)})
+	if !second.IsError {
+		t.Fatalf("later uncertain unquoted start unexpectedly succeeded: %+v", second)
+	}
+	hub.failStart = nil
+	hub.mu.Lock()
+	hub.sessions = append(hub.sessions, deadlineIdleSession("unrelated-child"))
+	hub.mu.Unlock()
+
+	out := deadlineToolSend(t, svc, "unrelated-child", `{"id":"main","text":"unrelated routine result"}`)
+	if !strings.Contains(out, "Kept for") {
+		t.Fatalf("unrelated child claimed old opening after modern-node unquoted uncertain start: %q", out)
+	}
+	if hubSendCount(hub, "main") != 0 {
+		t.Fatal("unrelated child woke main")
 	}
 }
 

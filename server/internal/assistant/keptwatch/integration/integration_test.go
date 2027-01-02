@@ -300,14 +300,16 @@ func (s *instrumentedLaterStore) itemsForConv(conv string) []db.RelayLaterRow {
 }
 
 type quietTestHub struct {
-	mu        sync.Mutex
-	sessions  []proto.Session
-	snaps     []assistant.Snapshot
-	sent      map[string][]string
-	items     map[string][]proto.Item
-	starts    int
-	failStart error
-	startGate *startGate
+	mu                 sync.Mutex
+	sessions           []proto.Session
+	snaps              []assistant.Snapshot
+	sent               map[string][]string
+	items              map[string][]proto.Item
+	starts             int
+	failStart          error
+	startGate          *startGate
+	ignoreNewSessionID bool
+	lastNewSessionID   string
 }
 
 type startGate struct {
@@ -360,6 +362,9 @@ func (h *quietTestHub) DeviceCall(_ context.Context, call assistant.DeviceCall) 
 		}
 		_ = json.Unmarshal(call.Params, &in)
 		if call.Method == assistantwire.DeviceAssistantSend && in.SessionID == "" {
+			h.mu.Lock()
+			h.lastNewSessionID = in.NewSessionID
+			h.mu.Unlock()
 			if gate := h.startGate; gate != nil {
 				gate.once.Do(func() { close(gate.entered) })
 				<-gate.release
@@ -367,7 +372,9 @@ func (h *quietTestHub) DeviceCall(_ context.Context, call assistant.DeviceCall) 
 			if h.failStart != nil {
 				return nil, h.failStart
 			}
-			in.SessionID = in.NewSessionID
+			if !h.ignoreNewSessionID {
+				in.SessionID = in.NewSessionID
+			}
 			h.mu.Lock()
 			h.starts++
 			if in.SessionID == "" {

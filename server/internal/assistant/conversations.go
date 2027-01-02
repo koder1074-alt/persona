@@ -905,17 +905,17 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		return "", err
 	}
 	event := s.conversationOpeningEvent(sctx, msg)
-	openingID, forgetOpening, target := "", func() {}, s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID))
-	var legacySessions []proto.Session
-	legacyComplete, preassigned := false, s.nodeAnnounced(target, nodeproto.StartSessionID)
-	if quote != nil && !a.Task && (s.isMain(ctx, self) || s.supervisionRoleOf(ctx, self).IsLeader()) && !preassigned {
-		existing, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, target)
-		legacySessions, legacyComplete = keptwatch.CompleteSessions(existing, complete, listErr)
-	}
+	openingID, startID, forgetOpening, target := "", "", func() {}, s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID))
+	legacyComplete, preassigned := false, s.nodeAnnounced(target, nodeproto.StartSessionID) && (space == "" || preset.Launcher != "") && s.models().HonorsPreassignedSessionID(sctx, target, preset.Launcher, a.Tier != "")
 	if quote != nil && !a.Task {
+		var legacySessions []proto.Session
+		if (s.isMain(ctx, self) || s.supervisionRoleOf(ctx, self).IsLeader()) && !preassigned {
+			existing, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, target)
+			legacySessions, legacyComplete = keptwatch.CompleteSessions(existing, complete, listErr)
+		}
 		openingID, forgetOpening = s.handoverFor(ctx, self, "", "", quote, true)
+		startID = keptwatch.BeginOpening(&s.handovers, openingID, preassigned, legacySessions, legacyComplete, newStartSessionID)
 	}
-	startID := keptwatch.BeginOpening(&s.handovers, openingID, preassigned, legacySessions, legacyComplete, newStartSessionID)
 	defer func() { forgetOpening() }()
 	c, err := s.startSystemEvent(sctx, targetMachine, event, func(machine, body string) (proto.Session, error) {
 		delivery := msg
@@ -928,15 +928,12 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		return s.startSignedIn(keptwatch.WithConversationOpening(sctx, openingID), params)
 	})
 	if err != nil && c.SessionID == "" {
-		uncertain := !callerror.StartNotSent(err)
-		keptwatch.DropAmbiguousLaterStart(&s.handovers, self, openingID != "", uncertain, preassigned)
-		if keptwatch.FailedStart(&s.handovers, openingID, startID, legacyComplete, func(id string) bool { return origins.CompletedStart(s.origins(), ctx, id) }, uncertain, func() ([]proto.Session, bool) {
+		if keptwatch.FailedStart(&s.handovers, self, openingID, startID, legacyComplete, func(id string) bool { return origins.CompletedStart(s.origins(), ctx, id) }, !callerror.StartNotSent(err), func() ([]proto.Session, bool) {
 			observed, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, target)
 			return observed, listErr == nil && complete
 		}) {
 			forgetOpening = func() {}
 		}
-		s.handovers.SettleOpening(openingID, startID, "", "", uncertain)
 		return "", err
 	}
 	s.handovers.SettleOpening(openingID, startID, c.SessionID, conversationName(c, s.settings(ctx).Main), false)

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -121,6 +122,70 @@ func (c *Component) readLauncherAgent(ctx context.Context, machine, name string)
 		}
 	}
 	return ""
+}
+
+// HonorsPreassignedSessionID reports whether a headless assistant start on machine is guaranteed to run on Claude Code,
+// the only runtime that honors new_session_id for ordinary conversation_new starts (node/assistant.go). Any Codex,
+// unknown, external, orchestrator, or non-Claude-fallback start returns false so the caller uses baseline correlation.
+func (c *Component) HonorsPreassignedSessionID(ctx context.Context, machine, launcher string, requireLauncher bool) bool {
+	launcherFromProvider := func(provider string) string {
+		if name, ok := strings.CutPrefix(strings.TrimSpace(provider), "launcher."); ok {
+			return strings.TrimSpace(name)
+		}
+		return ""
+	}
+	name := strings.TrimSpace(launcher)
+	if name == "" {
+		p, err := c.ModelPurposeDef(ctx, "assistant")
+		if err != nil {
+			return false
+		}
+		if machine != "" {
+			p.MachineID = machine
+		}
+		first, record, err := c.resolveModelRecord(ctx, "assistant", nil)
+		if err != nil || !first.Orchestrator.Empty() {
+			return false
+		}
+		b, _, _, err := c.purposeBinding(ctx, "assistant", p, true, false, "")
+		if err != nil || !b.Orchestrator.Empty() {
+			return false
+		}
+		if !requireLauncher {
+			for _, fb := range c.launcherFallbackChain(ctx, p, record) {
+				fbName := launcherFromProvider(fb.Provider)
+				if fbName == "" || c.LauncherAgent(ctx, machine, fbName) != "claude" {
+					return false
+				}
+			}
+		}
+		if strings.TrimSpace(b.Provider) != "" {
+			name = launcherFromProvider(b.Provider)
+			if name == "" {
+				return false
+			}
+		}
+	}
+	if name == "" {
+		d, ok := c.host.Device(ctx, machine)
+		if !ok || d.Engine != "claude" {
+			return false
+		}
+		name = "claude"
+	}
+	if c.LauncherAgent(ctx, machine, name) != "claude" {
+		return false
+	}
+	if requireLauncher {
+		return true
+	}
+	_, fallbacks := c.LauncherRecovery(ctx, machine, name)
+	for _, fb := range fallbacks {
+		if c.LauncherAgent(ctx, machine, fb) != "claude" {
+			return false
+		}
+	}
+	return true
 }
 
 // LauncherRuntimeSource reports the runtime source of launcher name on machine when it is a

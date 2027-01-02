@@ -36,9 +36,22 @@ func BeginOpening(book *relayfold.HandoverBook, id string, preassigned bool, ses
 	return ""
 }
 
-// FailedStart applies uncertain old-node recovery and reports whether the caller must retain the opening.
-func FailedStart(book *relayfold.HandoverBook, id, startID string, complete bool, completed func(string) bool, uncertain bool, observe func() ([]proto.Session, bool)) (retain bool) {
-	if startID != "" || !uncertain || !book.KeepLegacyUncertain(id) {
+// FailedStart settles an opening whose start returned no session ID: an uncertain unquoted start without a preassigned
+// ID clears older unresolved legacy recovery, an uncertain preassigned start persists as queued/start_uncertain, and an
+// uncertain runtime-ID start retains or recovers its baseline. It reports whether the caller must keep the pending entry.
+func FailedStart(book *relayfold.HandoverBook, asker, id, startID string, complete bool, completed func(string) bool, uncertain bool, observe func() ([]proto.Session, bool)) (retain bool) {
+	if !uncertain {
+		return false
+	}
+	if id == "" && startID == "" {
+		book.DropLegacyUncertain(asker)
+		return false
+	}
+	if startID != "" {
+		book.SettleOpening(id, startID, "", "", true)
+		return false
+	}
+	if !book.KeepLegacyUncertain(id) {
 		return false
 	}
 	if complete && book.LegacyUncertain(id) {
@@ -70,11 +83,4 @@ func ResolveLegacyOpening(book *relayfold.HandoverBook, asker, openingID, target
 func ResolveSpawnedOpening(book *relayfold.HandoverBook, starts *sessionauth.Starts, machine, target, actual string, completed func(string) bool) {
 	asker, openingID, blocked := starts.SpawnedOpening(machine, actual)
 	ResolveLegacyOpening(book, asker, openingID, target, actual, blocked, completed)
-}
-
-// DropAmbiguousLaterStart clears old unresolved recovery when a later start without an opening has an uncertain outcome.
-func DropAmbiguousLaterStart(book *relayfold.HandoverBook, asker string, hasOpening, uncertain, preassigned bool) {
-	if !hasOpening && uncertain && !preassigned {
-		book.DropLegacyUncertain(asker)
-	}
 }
