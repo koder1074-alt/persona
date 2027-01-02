@@ -779,6 +779,42 @@ func TestLaterUnquotedUncertainStartOnModernNodeClearsRetainedLegacyOpening(t *t
 	}
 }
 
+func TestSettlementReadFailureRetainsOpeningUntilReply(t *testing.T) {
+	st := newInstrumentedLaterStore()
+	if err := st.PutSetting(t.Context(), "assistant", map[string]any{
+		"machine_id": "server", "main": "main", "main_background_holds_turn": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc, hub := newTestService(st, deadlineIdleSession("main"))
+	hub.setItems("main", proto.Item{ID: "owner-1", Seq: 1, Role: "user", Kind: proto.KindText,
+		Text: ownerReturnWords, ClientMsgID: "owner-1", TS: time.Now().UTC()})
+
+	// Simulate handover store read failure during conversation_new settlement; the opening must remain in Pending.
+	st.mu.Lock()
+	st.failSettingKey[relayfold.HandoversKey] = errors.New("handover store temporarily unreadable")
+	st.mu.Unlock()
+	res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"quoted request","quote":"latest"}`)})
+	if res.IsError {
+		t.Fatalf("conversation_new failed: %+v", res)
+	}
+	childID := startedConvID(t, res.Content[0].Text)
+
+	// Recover the store before the child answers: the retained opening must still wake main.
+	st.mu.Lock()
+	delete(st.failSettingKey, relayfold.HandoversKey)
+	st.mu.Unlock()
+	deadlineToolSend(t, svc, childID, `{"id":"main","text":"answer after transient handover read failure"}`)
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "answer after transient handover read failure") {
+		t.Fatalf("answer was held after settlement read failure: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, st)
+	if h := openOwnerHandover(t, st, "main", childID); h.State != relayfold.HandoverAnswered {
+		t.Fatalf("handover did not settle to answered: %+v", h)
+	}
+}
+
 func startedConvID(t *testing.T, text string) string {
 	t.Helper()
 	const prefix = "Started conversation "

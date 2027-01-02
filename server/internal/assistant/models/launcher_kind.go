@@ -124,15 +124,66 @@ func (c *Component) readLauncherAgent(ctx context.Context, machine, name string)
 	return ""
 }
 
-// HonorsPreassignedSessionID reports whether a headless assistant start on machine is guaranteed to run on Claude Code,
-// the only runtime that honors new_session_id for ordinary conversation_new starts (node/assistant.go). Any Codex,
-// unknown, external, orchestrator, or non-Claude-fallback start returns false so the caller uses baseline correlation.
+// HonorsPreassignedSessionID reports whether a headless assistant start on machine is guaranteed to run on native
+// Claude Code CLI, the only execution path that honors new_session_id for ordinary conversation_new starts
+// (node/assistant.go). Runtime-backed Claude launchers, Codex, unknown, external, orchestrator, or non-native-Claude
+// fallback starts return false so the caller uses baseline correlation instead of binding an unused minted ID.
 func (c *Component) HonorsPreassignedSessionID(ctx context.Context, machine, launcher string, requireLauncher bool) bool {
 	launcherFromProvider := func(provider string) string {
 		if name, ok := strings.CutPrefix(strings.TrimSpace(provider), "launcher."); ok {
 			return strings.TrimSpace(name)
 		}
 		return ""
+	}
+	var (
+		rawListing    MachineLauncherListing
+		picker        []assistantwire.ConfiguredLauncher
+		pickerChecked bool
+		pickerKnown   bool
+	)
+	loadPicker := func() bool {
+		if !pickerChecked {
+			pickerChecked = true
+			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			res, err := c.machineLauncherListing(cctx, machine, "")
+			if err == nil && res.Launchers != nil && !res.Partial && !res.HostRuntime {
+				list, _ := c.MachineLaunchersFrom(cctx, machine, res, true)
+				rawListing, picker, pickerKnown = res, c.pickerLaunchersFrom(cctx, machine, list), true
+			}
+		}
+		return pickerKnown
+	}
+	nativeClaude := func(candidate string) bool {
+		if candidate == "" || proto.IsExternalLauncher(candidate) {
+			return false
+		}
+		if !loadPicker() {
+			return false
+		}
+		for _, env := range rawListing.Launchers {
+			if env.Name == candidate && RuntimeSource(env.Source) {
+				return false
+			}
+		}
+		if c.LauncherAgent(ctx, machine, candidate) != "claude" {
+			return false
+		}
+		if m, managed := c.ManagedOn(ctx, machine, candidate); managed {
+			if m.Kind == proto.KindFallback {
+				return false
+			}
+			if m.Kind == "api" {
+				return MessagesAPI(m.API)
+			}
+			return m.AgentType() == "claude"
+		}
+		for _, l := range picker {
+			if l.Name == candidate {
+				return !RuntimeSource(l.Source)
+			}
+		}
+		return false
 	}
 	name := strings.TrimSpace(launcher)
 	if name == "" {
@@ -153,8 +204,7 @@ func (c *Component) HonorsPreassignedSessionID(ctx context.Context, machine, lau
 		}
 		if !requireLauncher {
 			for _, fb := range c.launcherFallbackChain(ctx, p, record) {
-				fbName := launcherFromProvider(fb.Provider)
-				if fbName == "" || c.LauncherAgent(ctx, machine, fbName) != "claude" {
+				if !nativeClaude(launcherFromProvider(fb.Provider)) {
 					return false
 				}
 			}
@@ -173,7 +223,7 @@ func (c *Component) HonorsPreassignedSessionID(ctx context.Context, machine, lau
 		}
 		name = "claude"
 	}
-	if c.LauncherAgent(ctx, machine, name) != "claude" {
+	if !nativeClaude(name) {
 		return false
 	}
 	if requireLauncher {
@@ -181,7 +231,7 @@ func (c *Component) HonorsPreassignedSessionID(ctx context.Context, machine, lau
 	}
 	_, fallbacks := c.LauncherRecovery(ctx, machine, name)
 	for _, fb := range fallbacks {
-		if c.LauncherAgent(ctx, machine, fb) != "claude" {
+		if !nativeClaude(fb) {
 			return false
 		}
 	}

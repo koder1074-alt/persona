@@ -286,12 +286,10 @@ func (b *HandoverBook) KeepLegacyUncertain(id string) bool {
 	return true
 }
 
-// pruneExpiredOpeningsLocked drops unresolved old-node attempts whose child never became visible. Without this a
-// failed start that was never sent could keep the per-asker opening count above one and block later attempts forever.
+// pruneExpiredOpeningsLocked drops unresolved or unsettled opening entries past HandoverMemory.
 func (b *HandoverBook) pruneExpiredOpeningsLocked(now time.Time) {
 	for id, e := range b.Pending {
-		baseline, checked := b.openingBaselines[id]
-		if e.opening && checked && baseline.uncertain && now.Sub(e.At) > HandoverMemory {
+		if e.opening && now.Sub(e.At) > HandoverMemory {
 			delete(b.Pending, id)
 			delete(b.openingBaselines, id)
 		}
@@ -405,15 +403,26 @@ func (b *HandoverBook) resolveOpening(asker, actual, onlyID string, exclude ...f
 }
 
 // SettleOpening completes a start with its actual recipient, or retains an uncertain preassigned start as queued.
-func (b *HandoverBook) SettleOpening(id, promised, actual, title string, uncertain bool) {
-	if actual != "" && id != "" {
+// It returns false when persistence failed and the opening remains bound in Pending so the caller must not forget it.
+func (b *HandoverBook) SettleOpening(id, promised, actual, title string, uncertain bool) bool {
+	if id == "" {
+		return true
+	}
+	if actual != "" {
 		b.BindOpening(id, actual, title)
-		b.Set(id, HandoverDelivered, "", nil)
-		return
+		if b.Set(id, HandoverDelivered, "", nil) {
+			return true
+		}
+		return !b.OpeningPending(id)
 	}
 	if promised != "" && uncertain {
-		b.Set(id, HandoverQueued, HandoverStartUncertain, nil)
+		b.BindOpening(id, promised, title)
+		if b.Set(id, HandoverQueued, HandoverStartUncertain, nil) {
+			return true
+		}
+		return !b.OpeningPending(id)
 	}
+	return true
 }
 
 // SettleLegacyOpening binds a newly observed old-node child and persists it as an uncertain-start request.

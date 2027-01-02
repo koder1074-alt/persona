@@ -936,7 +936,7 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		}
 		return "", err
 	}
-	s.handovers.SettleOpening(openingID, startID, c.SessionID, conversationName(c, s.settings(ctx).Main), false)
+	forgetOpening = keptwatch.SettledForget(&s.handovers, openingID, startID, c.SessionID, conversationName(c, s.settings(ctx).Main), forgetOpening)
 	started = true
 	pin := ""
 	if a.Pin {

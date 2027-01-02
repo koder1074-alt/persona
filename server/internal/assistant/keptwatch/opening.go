@@ -48,8 +48,7 @@ func FailedStart(book *relayfold.HandoverBook, asker, id, startID string, comple
 		return false
 	}
 	if startID != "" {
-		book.SettleOpening(id, startID, "", "", true)
-		return false
+		return !book.SettleOpening(id, startID, "", "", true)
 	}
 	if !book.KeepLegacyUncertain(id) {
 		return false
@@ -60,6 +59,14 @@ func FailedStart(book *relayfold.HandoverBook, asker, id, startID string, comple
 		}
 	}
 	return true
+}
+
+// SettledForget completes a started opening and disables forget if persistence failed so Pending retains the handover.
+func SettledForget(book *relayfold.HandoverBook, id, startID, actual, title string, forget func()) func() {
+	if !book.SettleOpening(id, startID, actual, title, false) {
+		return func() {}
+	}
+	return forget
 }
 
 // ResolveLegacyOpening associates a sender only when it is not a separately completed start.

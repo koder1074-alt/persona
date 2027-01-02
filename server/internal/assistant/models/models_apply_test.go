@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 type applyBindingHost struct {
@@ -322,22 +323,63 @@ func TestApplyModelMeetingRoomDefaultsLowEffortWhenInherited(t *testing.T) {
 	}
 }
 
+func withPickerLaunchers(t *testing.T, launchers ...proto.Launcher) *applyBindingHost {
+	t.Helper()
+	h := newApplyBindingHost(t)
+	h.SetDevices(assistantwire.Device{ID: "box", Online: true, Reachable: true, ClaudeVersion: "2.1.0"})
+	h.HandleCalls(func(_ context.Context, target, method string, _ any) (any, error) {
+		if target == "box" && method == assistantwire.DeviceLaunchersList {
+			return map[string]any{"launchers": launchers}, nil
+		}
+		return nil, assistantwire.ErrNoDevice
+	})
+	return h
+}
+
 func TestHonorsPreassignedSessionID(t *testing.T) {
 	ctx := t.Context()
+	nativeClaude := proto.Launcher{Name: "claude", Agent: "claude", Source: "builtin"}
+	runtimeClaude := proto.Launcher{Name: "claude-rt", Agent: "claude", Source: "agentsdk"}
+	codex := proto.Launcher{Name: "codex", Agent: "codex", Source: "path"}
+
 	t.Run("explicit codex launcher never preassigns", func(t *testing.T) {
-		c := New(newApplyBindingHost(t))
+		c := New(withPickerLaunchers(t, nativeClaude, codex))
 		if c.HonorsPreassignedSessionID(ctx, "box", "codex", true) {
 			t.Fatal("codex does not honor new_session_id for ordinary conversation_new starts")
 		}
 	})
-	t.Run("explicit required claude launcher preassigns", func(t *testing.T) {
-		c := New(newApplyBindingHost(t))
+	t.Run("explicit required native claude launcher preassigns", func(t *testing.T) {
+		c := New(withPickerLaunchers(t, nativeClaude))
 		if !c.HonorsPreassignedSessionID(ctx, "box", "claude", true) {
-			t.Fatal("required claude launcher should honor new_session_id")
+			t.Fatal("required native claude launcher should honor new_session_id")
+		}
+	})
+	t.Run("runtime-backed claude launcher never preassigns", func(t *testing.T) {
+		c := New(withPickerLaunchers(t, runtimeClaude))
+		if c.HonorsPreassignedSessionID(ctx, "box", "claude-rt", true) {
+			t.Fatal("runtime-backed claude launcher ignores new_session_id for ordinary owner starts")
+		}
+		if err := c.SaveModelRecord(ctx, "assistant", 0, assistantwire.ModelBinding{Provider: "launcher.claude-rt"}); err != nil {
+			t.Fatalf("SaveModelRecord: %v", err)
+		}
+		if c.HonorsPreassignedSessionID(ctx, "box", "", false) {
+			t.Fatal("assistant binding to runtime-backed claude launcher must not preassign")
+		}
+	})
+	t.Run("runtime-backed launcher named claude never preassigns", func(t *testing.T) {
+		c := New(withPickerLaunchers(t, proto.Launcher{Name: "claude", Agent: "claude", Source: "agentsdk"}))
+		if c.HonorsPreassignedSessionID(ctx, "box", "claude", true) {
+			t.Fatal("runtime-backed launcher named claude must not preassign")
+		}
+	})
+	t.Run("unavailable picker inventory fails closed", func(t *testing.T) {
+		c := New(newApplyBindingHost(t))
+		if c.HonorsPreassignedSessionID(ctx, "box", "claude", true) {
+			t.Fatal("unknown launcher inventory must fail closed instead of assuming native claude")
 		}
 	})
 	t.Run("assistant binding to codex never preassigns", func(t *testing.T) {
-		c := New(newApplyBindingHost(t))
+		c := New(withPickerLaunchers(t, nativeClaude, codex))
 		if err := c.SaveModelRecord(ctx, "assistant", 0, assistantwire.ModelBinding{Provider: "launcher.codex"}); err != nil {
 			t.Fatalf("SaveModelRecord: %v", err)
 		}
@@ -345,30 +387,32 @@ func TestHonorsPreassignedSessionID(t *testing.T) {
 			t.Fatal("codex assistant binding must not preassign")
 		}
 	})
-	t.Run("assistant binding to claude without non-claude fallback preassigns", func(t *testing.T) {
-		c := New(newApplyBindingHost(t))
+	t.Run("assistant binding to native claude without non-claude fallback preassigns", func(t *testing.T) {
+		c := New(withPickerLaunchers(t, nativeClaude))
 		if err := c.SaveModelRecord(ctx, "assistant", 0, assistantwire.ModelBinding{Provider: "launcher.claude"}); err != nil {
 			t.Fatalf("SaveModelRecord: %v", err)
 		}
 		if !c.HonorsPreassignedSessionID(ctx, "box", "", false) {
-			t.Fatal("claude assistant binding without fallback should preassign")
+			t.Fatal("native claude assistant binding without fallback should preassign")
 		}
 	})
-	t.Run("claude with codex recovery fallback never preassigns", func(t *testing.T) {
-		h := newApplyBindingHost(t)
-		h.launcherRecovery = map[string]assistantwire.LauncherRecovery{
-			"box": {Fallbacks: map[string][]string{"claude": {"codex"}}},
-		}
-		c := New(h)
-		if c.HonorsPreassignedSessionID(ctx, "box", "claude", false) {
-			t.Fatal("claude start with codex fallback must not preassign")
-		}
-		if !c.HonorsPreassignedSessionID(ctx, "box", "claude", true) {
-			t.Fatal("required claude launcher skips fallback and should preassign")
+	t.Run("native claude with codex or runtime recovery fallback never preassigns", func(t *testing.T) {
+		for _, fb := range []string{"codex", "claude-rt"} {
+			h := withPickerLaunchers(t, nativeClaude, runtimeClaude, codex)
+			h.launcherRecovery = map[string]assistantwire.LauncherRecovery{
+				"box": {Fallbacks: map[string][]string{"claude": {fb}}},
+			}
+			c := New(h)
+			if c.HonorsPreassignedSessionID(ctx, "box", "claude", false) {
+				t.Fatalf("claude start with %s fallback must not preassign", fb)
+			}
+			if !c.HonorsPreassignedSessionID(ctx, "box", "claude", true) {
+				t.Fatalf("required native claude launcher skips %s fallback and should preassign", fb)
+			}
 		}
 	})
 	t.Run("unknown empty default does not preassign", func(t *testing.T) {
-		c := New(newApplyBindingHost(t))
+		c := New(withPickerLaunchers(t, nativeClaude))
 		if c.HonorsPreassignedSessionID(ctx, "box", "", false) {
 			t.Fatal("empty default without known claude engine must fail closed to baseline correlation")
 		}
