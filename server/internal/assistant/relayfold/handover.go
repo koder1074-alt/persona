@@ -489,10 +489,23 @@ func (b *HandoverBook) LegacyOpeningCandidate(id string, observed []proto.Sessio
 		b.Mu.Unlock()
 		return ""
 	}
+	b.pruneExpiredOpeningsLocked(time.Now().UTC())
+	current, ok := b.Pending[id]
+	if !ok || !current.opening {
+		b.Mu.Unlock()
+		return ""
+	}
 	baseline := b.openingBaselines[id]
 	claimed := map[string]struct{}{}
 	for otherID, other := range b.Pending {
-		if otherID != id && other.To != "" {
+		if otherID == id {
+			continue
+		}
+		if other.opening && other.To == "" {
+			b.Mu.Unlock()
+			return ""
+		}
+		if other.To != "" {
 			claimed[other.To] = struct{}{}
 		}
 	}

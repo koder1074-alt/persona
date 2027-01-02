@@ -1407,6 +1407,72 @@ func TestLegacyUncertainRecoveryIgnoresNonAssistantSubagentAndDeletedRows(t *tes
 	}
 }
 
+func TestConversationNewSkipsLauncherDiscoveryWithoutOpeningHandover(t *testing.T) {
+	st := newInstrumentedLaterStore()
+	if err := st.PutSetting(t.Context(), "assistant", map[string]any{
+		"machine_id": "server", "main": "main", "main_background_holds_turn": true, "launcher": "claude",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hub := &quietTestHub{
+		sessions:  []proto.Session{deadlineIdleSession("main"), deadlineIdleSession("ordinary")},
+		launchers: []proto.Launcher{{Name: "claude", Agent: "claude", Source: "builtin"}},
+	}
+	hub.setItems("main", proto.Item{ID: "owner-1", Seq: 1, Role: "user", Kind: proto.KindText,
+		Text: ownerReturnWords, ClientMsgID: "owner-1", TS: time.Now().UTC()})
+	hub.setItems("ordinary", proto.Item{ID: "owner-2", Seq: 1, Role: "user", Kind: proto.KindText,
+		Text: ownerReturnWords, ClientMsgID: "owner-2", TS: time.Now().UTC()})
+	devs := &startSessionDevices{hub: hub}
+	svc := assistant.New(assistant.Options{
+		Hub:     hub,
+		Store:   func() assistant.Store { return st },
+		Devices: devs,
+		Modules: []modapi.Module{},
+	})
+
+	// 1. Unquoted conversation_new from main must not invoke launchers.list for preassignment discovery.
+	res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"unquoted start"}`)})
+	if res.IsError {
+		t.Fatalf("unquoted conversation_new failed: %+v", res)
+	}
+	if hub.launchersCalls != 0 {
+		t.Fatalf("unquoted conversation_new triggered launchers.list %d time(s), want 0", hub.launchersCalls)
+	}
+
+	// 2. Task conversation_new with quote must not invoke launchers.list for preassignment discovery.
+	res = svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"quoted task start","quote":"latest","task":true}`)})
+	if res.IsError {
+		t.Fatalf("quoted task conversation_new failed: %+v", res)
+	}
+	if hub.launchersCalls != 0 {
+		t.Fatalf("quoted task conversation_new triggered launchers.list %d time(s), want 0", hub.launchersCalls)
+	}
+
+	// 3. Quoted non-task conversation_new from an ordinary (non-main, non-leader) conversation creates no handover
+	// and must also skip launchers.list.
+	res = svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "ordinary",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"ordinary quoted start","quote":"latest"}`)})
+	if res.IsError {
+		t.Fatalf("ordinary quoted conversation_new failed: %+v", res)
+	}
+	if hub.launchersCalls != 0 {
+		t.Fatalf("ordinary quoted conversation_new triggered launchers.list %d time(s), want 0", hub.launchersCalls)
+	}
+
+	// 4. Positive control: quoted non-task conversation_new from main checks launcher support and preassigns an ID.
+	res = svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"quoted main start","quote":"latest"}`)})
+	if res.IsError {
+		t.Fatalf("quoted main conversation_new failed: %+v", res)
+	}
+	if hub.launchersCalls == 0 || hub.lastNewSessionID == "" {
+		t.Fatalf("quoted main start did not preassign via launcher check: launchersCalls=%d newSessionID=%q",
+			hub.launchersCalls, hub.lastNewSessionID)
+	}
+}
+
 func startedConvID(t *testing.T, text string) string {
 	t.Helper()
 	const prefix = "Started conversation "

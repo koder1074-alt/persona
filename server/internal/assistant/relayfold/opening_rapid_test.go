@@ -568,6 +568,38 @@ func TestLegacyOpeningCandidateExcludesNonAssistantSubagentAndDeletedRows(t *tes
 	}
 }
 
+func TestLegacyOpeningCandidateRefusesWhileAnotherOpeningIsUnresolved(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	older, forgetOlder := b.ForOpening("main", "", "Older", "main", "m-old")
+	defer forgetOlder()
+	b.NoteOpeningSessions(older, []proto.Session{{SessionID: "main", Assistant: true}}, true)
+	if !b.KeepLegacyUncertain(older) {
+		t.Fatal("retain older unresolved opening")
+	}
+
+	newer, forgetNewer := b.ForOpening("main", "", "Newer", "main", "m-new")
+	defer forgetNewer()
+	b.NoteOpeningSessions(newer, []proto.Session{{SessionID: "main", Assistant: true}}, true)
+	if !b.KeepLegacyUncertain(newer) {
+		t.Fatal("retain newer unresolved opening")
+	}
+
+	observed := []proto.Session{{SessionID: "main", Assistant: true}, {SessionID: "child-late", Assistant: true}}
+	if got := b.LegacyOpeningCandidate(newer, observed, func(string) bool { return false }); got != "" {
+		t.Fatalf("LegacyOpeningCandidate settled %q while older opening remained unresolved", got)
+	}
+
+	// Once the older unresolved opening has expired, pruning lets the fresh opening recover uniquely.
+	b.Mu.Lock()
+	e := b.Pending[older]
+	e.At = time.Now().UTC().Add(-HandoverMemory - time.Minute)
+	b.Pending[older] = e
+	b.Mu.Unlock()
+	if got := b.LegacyOpeningCandidate(newer, observed, func(string) bool { return false }); got != "child-late" {
+		t.Fatalf("LegacyOpeningCandidate after older expiry = %q, want child-late", got)
+	}
+}
+
 func TestKeepLegacyUncertainPreservesAnAlreadyBoundOpening(t *testing.T) {
 	st := newMemSettings()
 	b := newTestHandoverBook(st)

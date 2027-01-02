@@ -310,6 +310,7 @@ type quietTestHub struct {
 	failStart          error
 	startHook          func(text string) (string, error)
 	launchers          []proto.Launcher
+	launchersCalls     int
 	startGate          *startGate
 	ignoreNewSessionID bool
 	lastNewSessionID   string
@@ -332,6 +333,7 @@ func (h *quietTestHub) DeviceCall(_ context.Context, call assistant.DeviceCall) 
 	switch call.Method {
 	case "launchers.list":
 		h.mu.Lock()
+		h.launchersCalls++
 		list := slices.Clone(h.launchers)
 		h.mu.Unlock()
 		if list == nil {

@@ -85,6 +85,41 @@ func TestFailedStartClearsRetainedLegacyOpeningOnUncertainUnquotedStart(t *testi
 	}
 }
 
+func TestFailedStartWithoutCompleteBaselineClearsOlderLegacyOpening(t *testing.T) {
+	book := &relayfold.HandoverBook{}
+	book.Bind(func() relayfold.HandoverStore { return nil }, nil)
+	oldID, forgetOld := book.ForOpening("main", "", "Old", "main", "owner-1")
+	defer forgetOld()
+	book.NoteOpeningSessions(oldID, []proto.Session{{SessionID: "main", Assistant: true}}, true)
+	if !book.KeepLegacyUncertain(oldID) {
+		t.Fatal("retain old legacy opening")
+	}
+
+	// A later quoted start without a complete baseline that definitely did not send must not clear oldID.
+	notSentID, forgetNotSent := book.ForOpening("main", "", "NotSent", "main", "owner-2")
+	if FailedStart(book, "main", notSentID, "", false, nil, false, nil) {
+		t.Fatal("not-sent opening without baseline must not retain")
+	}
+	forgetNotSent()
+	if !book.LegacyUncertain(oldID) {
+		t.Fatal("not-sent later opening dropped older retained legacy opening")
+	}
+
+	// A later quoted start without a complete baseline that may have started is discarded and must clear oldID
+	// so the discarded start's child cannot steal oldID.
+	newerID, forgetNewer := book.ForOpening("main", "", "Newer", "main", "owner-3")
+	if FailedStart(book, "main", newerID, "", false, nil, true, nil) {
+		t.Fatal("uncertain opening without baseline must not retain")
+	}
+	forgetNewer()
+	if book.LegacyUncertain(oldID) || book.OpeningPending(oldID) {
+		t.Fatal("discarded uncorrelatable uncertain start left older unresolved legacy opening pending")
+	}
+	if asker := book.LegacyUncertainAsker("main", "child-from-newer"); asker != "" {
+		t.Fatalf("LegacyUncertainAsker still matched older opening after uncorrelatable start: %q", asker)
+	}
+}
+
 type flakyHandoverStore struct {
 	failRead bool
 	raw      []byte

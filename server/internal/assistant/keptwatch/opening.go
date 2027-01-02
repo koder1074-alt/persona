@@ -104,6 +104,7 @@ func FailedStart(book *relayfold.HandoverBook, asker, id, startID string, comple
 		return !book.SettleOpening(id, startID, "", "", true)
 	}
 	if !book.KeepLegacyUncertain(id) {
+		book.DropLegacyUncertain(asker)
 		return false
 	}
 	if complete && book.LegacyUncertain(id) {

@@ -906,10 +906,10 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 	}
 	event := s.conversationOpeningEvent(sctx, msg)
 	openingID, startID, forgetOpening, target := "", "", func() {}, s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID))
-	legacySeq, legacyIdle, legacyComplete, preassigned := uint64(0), false, false, s.nodeAnnounced(target, nodeproto.StartSessionID) && (space == "" || preset.Launcher != "") && s.models().HonorsPreassignedSessionID(sctx, target, preset.Launcher, a.Tier != "")
-	if quote != nil && !a.Task {
-		var legacySessions []proto.Session
-		if (s.isMain(ctx, self) || s.supervisionRoleOf(ctx, self).IsLeader()) && !preassigned {
+	legacySeq, legacyIdle, legacyComplete := uint64(0), false, false
+	if quote != nil && !a.Task && (s.isMain(ctx, self) || s.supervisionRoleOf(ctx, self).IsLeader()) {
+		legacySessions, preassigned := ([]proto.Session)(nil), s.nodeAnnounced(target, nodeproto.StartSessionID) && (space == "" || preset.Launcher != "") && s.models().HonorsPreassignedSessionID(sctx, target, preset.Launcher, a.Tier != "")
+		if !preassigned {
 			legacySeq, legacyIdle = s.startingAssistants.IdleSeq(target)
 			existing, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, target)
 			legacySessions, legacyComplete = keptwatch.CompleteSessions(existing, complete, listErr)
