@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
+	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -180,4 +181,109 @@ func TestBindStartedOpeningBindsBeforeOriginAndRelease(t *testing.T) {
 	if got := book.Pending[id].ToTitle; got != "Initial" {
 		t.Fatalf("BindStartedOpening clobbered existing title: got %q, want %q", got, "Initial")
 	}
+}
+
+func TestObserveIsolatedLegacySessions(t *testing.T) {
+	cat := sessionauth.NewStartCatalog("", "spawned", false, false, "main")
+	want := []proto.Session{{SessionID: "child-1"}}
+
+	t.Run("isolated_single_start_recovers", func(t *testing.T) {
+		var starts sessionauth.Starts
+		beforeSeq, beforeIdle := starts.IdleSeq("server")
+		done := starts.Begin("server", "", cat)
+		// Unrelated start on another machine must not block "server".
+		otherDone := starts.Begin("other-box", "", cat)
+		defer otherDone()
+		done()
+
+		called := false
+		got, ok := ObserveIsolatedLegacySessions(&starts, "server", beforeSeq, beforeIdle, func() ([]proto.Session, bool) {
+			called = true
+			return want, true
+		})
+		if !called || !ok || len(got) != 1 || got[0].SessionID != "child-1" {
+			t.Fatalf("isolated start did not observe: called=%v ok=%v got=%+v", called, ok, got)
+		}
+	})
+
+	t.Run("prior_active_start_defers", func(t *testing.T) {
+		var starts sessionauth.Starts
+		prior := starts.Begin("server", "", cat)
+		beforeSeq, beforeIdle := starts.IdleSeq("server")
+		done := starts.Begin("server", "", cat)
+		prior()
+		done()
+
+		called := false
+		if _, ok := ObserveIsolatedLegacySessions(&starts, "server", beforeSeq, beforeIdle, func() ([]proto.Session, bool) {
+			called = true
+			return want, true
+		}); ok || called {
+			t.Fatalf("prior active start was not deferred: called=%v ok=%v", called, ok)
+		}
+	})
+
+	t.Run("overlapping_sibling_still_active_or_exited_defers", func(t *testing.T) {
+		for _, releaseSibling := range []bool{false, true} {
+			var starts sessionauth.Starts
+			beforeSeq, beforeIdle := starts.IdleSeq("server")
+			done := starts.Begin("server", "", cat)
+			sib := starts.Begin("server", "", cat)
+			if releaseSibling {
+				sib()
+			} else {
+				defer sib()
+			}
+			done()
+
+			called := false
+			if _, ok := ObserveIsolatedLegacySessions(&starts, "server", beforeSeq, beforeIdle, func() ([]proto.Session, bool) {
+				called = true
+				return want, true
+			}); ok || called {
+				t.Fatalf("releaseSibling=%v: overlapping sibling was not deferred: called=%v ok=%v", releaseSibling, called, ok)
+			}
+		}
+	})
+
+	t.Run("sibling_starts_during_list_defers", func(t *testing.T) {
+		for _, releaseDuring := range []bool{false, true} {
+			var starts sessionauth.Starts
+			beforeSeq, beforeIdle := starts.IdleSeq("server")
+			done := starts.Begin("server", "", cat)
+			done()
+
+			var late func()
+			_, ok := ObserveIsolatedLegacySessions(&starts, "server", beforeSeq, beforeIdle, func() ([]proto.Session, bool) {
+				late = starts.Begin("server", "", cat)
+				if releaseDuring {
+					late()
+				}
+				return want, true
+			})
+			if !releaseDuring && late != nil {
+				late()
+			}
+			if ok {
+				t.Fatalf("releaseDuring=%v: sibling starting during list was not rejected", releaseDuring)
+			}
+		}
+	})
+
+	t.Run("aside_start_defers", func(t *testing.T) {
+		var starts sessionauth.Starts
+		beforeSeq, beforeIdle := starts.IdleSeq("server")
+		done := starts.Begin("server", "", cat)
+		asideDone := starts.BeginAside("server", "main")
+		defer asideDone()
+		done()
+
+		called := false
+		if _, ok := ObserveIsolatedLegacySessions(&starts, "server", beforeSeq, beforeIdle, func() ([]proto.Session, bool) {
+			called = true
+			return want, true
+		}); ok || called {
+			t.Fatalf("active aside start was not deferred: called=%v ok=%v", called, ok)
+		}
+	})
 }

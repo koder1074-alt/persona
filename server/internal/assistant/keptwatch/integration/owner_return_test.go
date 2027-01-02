@@ -1095,6 +1095,89 @@ func TestPostReleasePreSettlementAnswerWakesMain(t *testing.T) {
 	}
 }
 
+func TestConcurrentInFlightSiblingIsNotMisboundDuringLegacyRecovery(t *testing.T) {
+	svc, hub, st := newOwnerReturnService(t, "other")
+	quotedEntered := make(chan struct{})
+	quotedRelease := make(chan struct{})
+	siblingEntered := make(chan struct{})
+	siblingRelease := make(chan struct{})
+
+	hub.startHook = func(text string) (string, error) {
+		if strings.Contains(text, "quoted legacy request") {
+			close(quotedEntered)
+			<-quotedRelease
+			return "", context.DeadlineExceeded
+		}
+		if strings.Contains(text, "concurrent sibling work") {
+			hub.mu.Lock()
+			hub.sessions = append(hub.sessions, deadlineIdleSession("sibling-1"))
+			hub.mu.Unlock()
+			close(siblingEntered)
+			<-siblingRelease
+			return "sibling-1", nil
+		}
+		return "", nil
+	}
+
+	// Step 1: main begins a quoted legacy start (takes clean baseline [main, other]) and blocks in assistant.send.
+	quotedDone := make(chan proto.ToolResult, 1)
+	go func() {
+		quotedDone <- svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+			Name: "conversation_new", Arguments: json.RawMessage(`{"text":"quoted legacy request","quote":"latest"}`)})
+	}()
+	<-quotedEntered
+
+	// Step 2: while main's start is in flight, an unrelated sibling starts on the same machine and appears in the
+	// session list before assistant.send returns (so it has no start-authored origin yet).
+	siblingDone := make(chan proto.ToolResult, 1)
+	go func() {
+		siblingDone <- svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "other",
+			Name: "conversation_new", Arguments: json.RawMessage(`{"text":"concurrent sibling work"}`)})
+	}()
+	<-siblingEntered
+
+	// Step 3: main's quoted start fails uncertainly while sibling's start is still in flight.
+	close(quotedRelease)
+	if res := <-quotedDone; !res.IsError {
+		close(siblingRelease)
+		t.Fatalf("quoted legacy start unexpectedly succeeded: %+v", res)
+	}
+	// The sibling must NOT have been misbound to main's handover.
+	if h, found := findOwnerHandover(st, "main", "sibling-1"); found {
+		close(siblingRelease)
+		t.Fatalf("recovery misbound main's handover to in-flight sibling: %+v", h)
+	}
+
+	// Step 4: sibling finishes its start (recording by:"start") and sends a routine quiet note to main; it must not
+	// be rejected with ErrOpenHandover.
+	close(siblingRelease)
+	if res := <-siblingDone; res.IsError {
+		t.Fatalf("sibling start failed: %+v", res)
+	}
+	quiet := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "sibling-1",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"sibling routine quiet note","wake":false}`)})
+	if quiet.IsError || len(quiet.Content) == 0 || !strings.Contains(quiet.Content[0].Text, "Kept for") {
+		t.Fatalf("sibling quiet send was rejected by misbound handover: %+v", quiet)
+	}
+	st.mu.Lock()
+	st.items = map[int64]db.RelayLaterRow{}
+	st.mu.Unlock()
+
+	// Step 5: the actual older child later appears and answers main; the deferred legacy uncertain opening still
+	// correlates it and wakes main immediately.
+	hub.mu.Lock()
+	hub.sessions = append(hub.sessions, deadlineIdleSession("actual-child"))
+	hub.mu.Unlock()
+	deadlineToolSend(t, svc, "actual-child", `{"id":"main","text":"answer from actual older child"}`)
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "answer from actual older child") {
+		t.Fatalf("actual older child's answer was held: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, st)
+	if h := openOwnerHandover(t, st, "main", "actual-child"); h.State != relayfold.HandoverAnswered {
+		t.Fatalf("actual older child did not settle handover: %+v", h)
+	}
+}
+
 func startedConvID(t *testing.T, text string) string {
 	t.Helper()
 	const prefix = "Started conversation "

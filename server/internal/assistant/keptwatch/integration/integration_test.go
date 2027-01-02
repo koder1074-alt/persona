@@ -308,6 +308,7 @@ type quietTestHub struct {
 	starts             int
 	failPrepare        error
 	failStart          error
+	startHook          func(text string) (string, error)
 	launchers          []proto.Launcher
 	startGate          *startGate
 	ignoreNewSessionID bool
@@ -382,7 +383,17 @@ func (h *quietTestHub) DeviceCall(_ context.Context, call assistant.DeviceCall) 
 		if call.Method == assistantwire.DeviceAssistantSend && in.SessionID == "" {
 			h.mu.Lock()
 			h.lastNewSessionID = in.NewSessionID
+			hook := h.startHook
 			h.mu.Unlock()
+			if hook != nil {
+				sid, err := hook(in.Text)
+				if err != nil {
+					return nil, err
+				}
+				if sid != "" {
+					return json.Marshal(map[string]any{"session_id": sid})
+				}
+			}
 			if gate := h.startGate; gate != nil {
 				gate.once.Do(func() { close(gate.entered) })
 				<-gate.release

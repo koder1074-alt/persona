@@ -29,6 +29,24 @@ func CompleteSessions(sessions []proto.Session, complete bool, err error) ([]pro
 	return sessions, true
 }
 
+// ObserveIsolatedLegacySessions runs list only when target had no overlapping
+// start before, during, or after our own single start attempt.
+func ObserveIsolatedLegacySessions(starts *sessionauth.Starts, target string, beforeSeq uint64, beforeIdle bool, list func() ([]proto.Session, bool)) ([]proto.Session, bool) {
+	if !beforeIdle {
+		return nil, false
+	}
+	midSeq, midIdle := starts.IdleSeq(target)
+	if !midIdle || midSeq != beforeSeq+1 {
+		return nil, false
+	}
+	observed, ok := list()
+	afterSeq, afterIdle := starts.IdleSeq(target)
+	if !ok || !afterIdle || afterSeq != beforeSeq+1 {
+		return nil, false
+	}
+	return observed, true
+}
+
 // BeginOpening prepares an quoted conversation_new attempt. preassigned selects the exact-ID node path; otherwise a
 // complete pre-start session list is required before any later legacy recipient inference.
 func BeginOpening(book *relayfold.HandoverBook, id string, preassigned bool, sessions []proto.Session, complete bool, newID func() string) (startID string) {

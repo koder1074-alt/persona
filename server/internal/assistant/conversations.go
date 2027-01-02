@@ -906,10 +906,11 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 	}
 	event := s.conversationOpeningEvent(sctx, msg)
 	openingID, startID, forgetOpening, target := "", "", func() {}, s.canonical(cmp.Or(targetMachine, s.settings(ctx).MachineID))
-	legacyComplete, preassigned := false, s.nodeAnnounced(target, nodeproto.StartSessionID) && (space == "" || preset.Launcher != "") && s.models().HonorsPreassignedSessionID(sctx, target, preset.Launcher, a.Tier != "")
+	legacySeq, legacyIdle, legacyComplete, preassigned := uint64(0), false, false, s.nodeAnnounced(target, nodeproto.StartSessionID) && (space == "" || preset.Launcher != "") && s.models().HonorsPreassignedSessionID(sctx, target, preset.Launcher, a.Tier != "")
 	if quote != nil && !a.Task {
 		var legacySessions []proto.Session
 		if (s.isMain(ctx, self) || s.supervisionRoleOf(ctx, self).IsLeader()) && !preassigned {
+			legacySeq, legacyIdle = s.startingAssistants.IdleSeq(target)
 			existing, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, target)
 			legacySessions, legacyComplete = keptwatch.CompleteSessions(existing, complete, listErr)
 		}
@@ -930,8 +931,10 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 	})
 	if err != nil && c.SessionID == "" {
 		if keptwatch.FailedStart(&s.handovers, self, openingID, startID, legacyComplete, func(id string) bool { return origins.CompletedStart(s.origins(), ctx, id) }, attempt.MayHaveStarted(err), func() ([]proto.Session, bool) {
-			observed, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, target)
-			return observed, listErr == nil && complete
+			return keptwatch.ObserveIsolatedLegacySessions(&s.startingAssistants, target, legacySeq, legacyIdle, func() ([]proto.Session, bool) {
+				observed, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, target)
+				return observed, listErr == nil && complete
+			})
 		}) {
 			forgetOpening = func() {}
 		}
