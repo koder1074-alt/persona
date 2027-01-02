@@ -9,7 +9,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/availability"
-	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/origins"
@@ -31,6 +30,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/spaceborrow"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
+	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -917,6 +917,7 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		startID = keptwatch.BeginOpening(&s.handovers, openingID, preassigned, legacySessions, legacyComplete, newStartSessionID)
 	}
 	defer func() { forgetOpening() }()
+	sctx, attempt := startops.Track(sctx, nil)
 	c, err := s.startSystemEvent(sctx, targetMachine, event, func(machine, body string) (proto.Session, error) {
 		delivery := msg
 		delivery.Text, speed = body, s.models().AssistantStartSpeedOf(sctx, cmp.Or(machine, s.settings(sctx).MachineID), preset)
@@ -928,7 +929,7 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		return s.startSignedIn(keptwatch.WithConversationOpening(sctx, openingID), params)
 	})
 	if err != nil && c.SessionID == "" {
-		if keptwatch.FailedStart(&s.handovers, self, openingID, startID, legacyComplete, func(id string) bool { return origins.CompletedStart(s.origins(), ctx, id) }, !callerror.StartNotSent(err), func() ([]proto.Session, bool) {
+		if keptwatch.FailedStart(&s.handovers, self, openingID, startID, legacyComplete, func(id string) bool { return origins.CompletedStart(s.origins(), ctx, id) }, attempt.MayHaveStarted(err), func() ([]proto.Session, bool) {
 			observed, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, target)
 			return observed, listErr == nil && complete
 		}) {

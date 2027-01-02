@@ -91,9 +91,10 @@ type attemptKey struct{}
 // Its zero value has not reached assistant.send. A later bookkeeping error
 // must never turn a successful send into a retryable preparation failure.
 type Attempt struct {
-	result  decision
-	store   Store
-	bindErr error
+	result         decision
+	mayHaveStarted bool
+	store          Store
+	bindErr        error
 }
 
 // Track scopes a receipt to one invocation of the app's start handler.
@@ -120,6 +121,7 @@ func BindTarget(ctx context.Context, opID proto.StartOpID, machine wireids.Machi
 	if !bound {
 		// Another slot may have recovered the claim. Never release it for a new start.
 		a.result = query
+		a.mayHaveStarted = true
 		return errors.New("assistant start claim no longer available")
 	}
 	return nil
@@ -142,6 +144,39 @@ func DropCategories(params map[string]any) {
 	delete(params, "categories_unknown")
 }
 
+func dispatchMayHaveStarted(err error) bool {
+	return err == nil || !callerror.StartNotSent(err)
+}
+
+// MayHaveStarted reports whether assistant.send was dispatched without proof
+// that the node never started the conversation.
+func (a *Attempt) MayHaveStarted(err error) bool {
+	if a == nil {
+		return !callerror.StartNotSent(err)
+	}
+	return a.mayHaveStarted
+}
+
+func observeDispatch(ctx context.Context, err error) {
+	if a, ok := ctx.Value(attemptKey{}).(*Attempt); ok {
+		a.result = dispatchDecision(err)
+		a.mayHaveStarted = a.mayHaveStarted || dispatchMayHaveStarted(err)
+	}
+}
+
+// DispatchLegacy runs the legacy task/supervisor profile fallback while
+// recording each dispatch outcome on any tracked Attempt.
+func DispatchLegacy(ctx context.Context, params map[string]any, implicit bool, retry func(error) bool, send func() error) error {
+	err := send()
+	observeDispatch(ctx, err)
+	if implicit && retry(err) {
+		delete(params, "config_dir")
+		err = send()
+		observeDispatch(ctx, err)
+	}
+	return err
+}
+
 // Dispatch owns the one compatibility correction for a default profile.
 // Keep the original context, operation id and every other launch constraint.
 // Transient failures belong to the existing caller budget, never a loop here.
@@ -155,6 +190,7 @@ func Dispatch(ctx context.Context, params map[string]any, implicit bool, send fu
 	}
 	if a, ok := ctx.Value(attemptKey{}).(*Attempt); ok {
 		a.result = result
+		a.mayHaveStarted = a.mayHaveStarted || dispatchMayHaveStarted(err)
 	}
 	return err
 }

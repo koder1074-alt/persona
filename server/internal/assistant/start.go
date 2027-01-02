@@ -664,11 +664,7 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 	ctx, toneStart := s.tonecards().Starting(ctx, p.NewSessionID) // its first message's tone card, for the id it gets
 	send := func() error { return s.call(ctx, machine, DeviceAssistantSend, params, &res) }
 	if taskOrSupervisor {
-		err = send()
-		if implicit && (nodeOutdated(err) || profileRefused(err)) {
-			delete(params, "config_dir")
-			err = send()
-		}
+		err = startops.DispatchLegacy(ctx, params, implicit, func(err error) bool { return nodeOutdated(err) || profileRefused(err) }, send)
 	} else {
 		err = startops.Dispatch(ctx, params, implicit, send)
 		if err == nil && res.SessionID == "" && p.GuestTools == nil {

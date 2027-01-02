@@ -225,3 +225,91 @@ func TestDropCategoriesLeavesTheMessage(t *testing.T) {
 		t.Fatalf("params = %v, want the text alone", params)
 	}
 }
+
+func TestAttemptMayHaveStarted(t *testing.T) {
+	t.Run("pre_dispatch_never_started", func(t *testing.T) {
+		_, a := Track(t.Context(), nil)
+		for _, err := range []error{
+			errors.New("ordinary prepare error"),
+			context.DeadlineExceeded,
+			rpc.ErrDropped,
+			i18n.Err("assistant-health.node_no_track_spaces", i18n.Args{"machine": "server"}),
+		} {
+			if a.MayHaveStarted(err) {
+				t.Fatalf("pre-dispatch error %v reported MayHaveStarted=true", err)
+			}
+		}
+	})
+
+	t.Run("dispatched_outcomes", func(t *testing.T) {
+		none := json.RawMessage(`{"delivered":"none"}`)
+		for _, tc := range []struct {
+			name string
+			err  error
+			want bool
+		}{
+			{"nil_after_send", nil, true},
+			{"rpc_not_sent", rpc.NotSent(context.DeadlineExceeded), false},
+			{"offline", apierr.ErrOffline, false},
+			{"delivered_none", &rpc.Error{Code: proto.CodeLauncherMissing, Data: none}, false},
+			{"profile_preflight", &rpc.Error{Code: proto.CodeNodeOutdated}, false},
+			{"stalled_delivered_none", &rpc.Error{Code: proto.CodeAgentStartStalled, Data: none}, false},
+			{"stalled_no_delivery", &rpc.Error{Code: proto.CodeAgentStartStalled}, true},
+			{"deadline", context.DeadlineExceeded, true},
+			{"dropped", rpc.ErrDropped, true},
+			{"delivered_yes", &rpc.Error{Code: devicewire.CodeDeadline, Data: json.RawMessage(`{"delivered":"yes"}`)}, true},
+			{"delivered_unknown", &rpc.Error{Code: devicewire.CodeNodeReconnecting, Data: json.RawMessage(`{"delivered":"unknown"}`)}, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx, a := Track(t.Context(), nil)
+				gotErr := Dispatch(ctx, nil, false, func() error { return tc.err })
+				if got := a.MayHaveStarted(gotErr); got != tc.want {
+					t.Fatalf("Dispatch(%v): MayHaveStarted=%v, want %v", tc.err, got, tc.want)
+				}
+				ctx2, a2 := Track(t.Context(), nil)
+				gotLegacyErr := DispatchLegacy(ctx2, nil, false, func(error) bool { return false }, func() error { return tc.err })
+				if got := a2.MayHaveStarted(gotLegacyErr); got != tc.want {
+					t.Fatalf("DispatchLegacy(%v): MayHaveStarted=%v, want %v", tc.err, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("profile_retry_tracks_second_send", func(t *testing.T) {
+		ctx, a := Track(t.Context(), nil)
+		calls := 0
+		err := Dispatch(ctx, map[string]any{"config_dir": "legacy"}, true, func() error {
+			calls++
+			if calls == 1 {
+				return &rpc.Error{Code: proto.CodeNodeOutdated}
+			}
+			return rpc.ErrDropped
+		})
+		if !a.MayHaveStarted(err) {
+			t.Fatal("uncertain second send after profile preflight retry must report MayHaveStarted=true")
+		}
+
+		ctx2, a2 := Track(t.Context(), nil)
+		calls = 0
+		err = Dispatch(ctx2, map[string]any{"config_dir": "legacy"}, true, func() error {
+			calls++
+			if calls == 1 {
+				return &rpc.Error{Code: proto.CodeNodeOutdated}
+			}
+			return rpc.ErrNotSent
+		})
+		if a2.MayHaveStarted(err) {
+			t.Fatal("unsent second send after profile preflight retry must report MayHaveStarted=false")
+		}
+	})
+
+	t.Run("nil_attempt_falls_back_to_start_not_sent", func(t *testing.T) {
+		var nilAttempt *Attempt
+		if nilAttempt.MayHaveStarted(rpc.ErrNotSent) {
+			t.Fatal("nil attempt should honor StartNotSent")
+		}
+		if !nilAttempt.MayHaveStarted(rpc.ErrDropped) {
+			t.Fatal("nil attempt should treat uncertain error as MayHaveStarted")
+		}
+	})
+}

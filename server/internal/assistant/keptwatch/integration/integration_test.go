@@ -306,7 +306,9 @@ type quietTestHub struct {
 	sent               map[string][]string
 	items              map[string][]proto.Item
 	starts             int
+	failPrepare        error
 	failStart          error
+	launchers          []proto.Launcher
 	startGate          *startGate
 	ignoreNewSessionID bool
 	lastNewSessionID   string
@@ -327,6 +329,22 @@ func (h *quietTestHub) Hello(context.Context) (assistant.Hello, error) {
 
 func (h *quietTestHub) DeviceCall(_ context.Context, call assistant.DeviceCall) (json.RawMessage, error) {
 	switch call.Method {
+	case "launchers.list":
+		h.mu.Lock()
+		list := slices.Clone(h.launchers)
+		h.mu.Unlock()
+		if list == nil {
+			return json.RawMessage(`{}`), nil
+		}
+		return json.Marshal(map[string]any{"launchers": list})
+	case assistant.DeviceAssistantPrepare:
+		h.mu.Lock()
+		err := h.failPrepare
+		h.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"cwd": "/home/test/.persona/assistant"})
 	case assistant.DeviceSessionsList:
 		h.mu.Lock()
 		list := slices.Clone(h.sessions)

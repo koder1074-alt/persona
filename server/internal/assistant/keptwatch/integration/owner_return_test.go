@@ -815,6 +815,136 @@ func TestSettlementReadFailureRetainsOpeningUntilReply(t *testing.T) {
 	}
 }
 
+func TestPreDispatchPrepareFailureDoesNotRetainOpeningOrBlockNextStart(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{name: "track_spaces_refusal", err: i18n.Err("assistant-health.node_no_track_spaces", i18n.Args{"machine": "server"})},
+		{name: "ordinary_prepare_error", err: errors.New("prepare failed before assistant.send")},
+		{name: "prepare_rpc_dropped", err: rpc.ErrDropped},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, hub, st := newOwnerReturnService(t)
+			hub.failPrepare = tc.err
+			first := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+				Name: "conversation_new", Arguments: json.RawMessage(`{"text":"quoted request","quote":"latest"}`)})
+			if !first.IsError {
+				t.Fatalf("pre-dispatch failure unexpectedly succeeded: %+v", first)
+			}
+			hub.mu.Lock()
+			startsAfterFailure := hub.starts
+			hub.mu.Unlock()
+			if startsAfterFailure != 0 {
+				t.Fatalf("assistant.send ran %d times during prepare failure", startsAfterFailure)
+			}
+
+			// Next quoted start must still correlate its early reply instead of hitting openings != 1.
+			hub.failPrepare = nil
+			gate := &startGate{entered: make(chan struct{}), release: make(chan struct{})}
+			hub.startGate = gate
+			returned := make(chan proto.ToolResult, 1)
+			go func() {
+				returned <- svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+					Name: "conversation_new", Arguments: json.RawMessage(`{"text":"second quoted request","quote":"latest"}`)})
+			}()
+			<-gate.entered
+			hub.mu.Lock()
+			hub.sessions = append(hub.sessions, deadlineIdleSession("child-1"))
+			hub.mu.Unlock()
+
+			answer := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "child-1",
+				Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"early answer after prepare failure"}`)})
+			if answer.IsError {
+				t.Fatalf("early answer: %s", answer.Content[0].Text)
+			}
+			if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "early answer after prepare failure") {
+				t.Fatalf("ghost opening from pre-dispatch failure blocked early answer: %q", hub.lastSent("main"))
+			}
+			assertNoMainLater(t, st)
+			close(gate.release)
+			if res := <-returned; res.IsError {
+				t.Fatalf("second start failed: %+v", res)
+			}
+		})
+	}
+}
+
+func TestLaterUnquotedPreDispatchFailurePreservesPriorLegacyUncertainOpening(t *testing.T) {
+	svc, hub, st := newOwnerReturnService(t)
+	// Step 1: an actual uncertain dispatch retains its legacy uncertain opening.
+	hub.failStart = context.DeadlineExceeded
+	first := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"quoted request","quote":"latest"}`)})
+	if !first.IsError {
+		t.Fatalf("initial uncertain start unexpectedly succeeded: %+v", first)
+	}
+	// Step 2: a later unquoted start fails before assistant.send -> must NOT drop the prior uncertain opening.
+	hub.failStart = nil
+	hub.failPrepare = i18n.Err("assistant-health.node_no_track_spaces", i18n.Args{"machine": "server"})
+	second := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"unquoted work that fails before dispatch"}`)})
+	if !second.IsError {
+		t.Fatalf("pre-dispatch unquoted start unexpectedly succeeded: %+v", second)
+	}
+	hub.failPrepare = nil
+	hub.mu.Lock()
+	hub.sessions = append(hub.sessions, deadlineIdleSession("legacy-child"))
+	hub.mu.Unlock()
+
+	deadlineToolSend(t, svc, "legacy-child", `{"id":"main","text":"answer from first uncertain child"}`)
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "answer from first uncertain child") {
+		t.Fatalf("pre-dispatch unquoted failure dropped prior uncertain opening: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, st)
+}
+
+func TestPreassignedPreDispatchFailureDoesNotPersistUncertainHandover(t *testing.T) {
+	st := newInstrumentedLaterStore()
+	if err := st.PutSetting(t.Context(), "assistant", map[string]any{
+		"machine_id": "server", "main": "main", "main_background_holds_turn": true, "launcher": "claude",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hub := &quietTestHub{
+		sessions:    []proto.Session{deadlineIdleSession("main")},
+		launchers:   []proto.Launcher{{Name: "claude", Agent: "claude", Source: "builtin"}},
+		failPrepare: i18n.Err("assistant-health.node_no_track_spaces", i18n.Args{"machine": "server"}),
+	}
+	hub.setItems("main", proto.Item{ID: "owner-1", Seq: 1, Role: "user", Kind: proto.KindText,
+		Text: ownerReturnWords, ClientMsgID: "owner-1", TS: time.Now().UTC()})
+	devs := &startSessionDevices{hub: hub}
+	svc := assistant.New(assistant.Options{
+		Hub:     hub,
+		Store:   func() assistant.Store { return st },
+		Devices: devs,
+		Modules: []modapi.Module{},
+	})
+
+	res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"quoted claude request","quote":"latest"}`)})
+	if !res.IsError {
+		t.Fatalf("preassigned pre-dispatch failure unexpectedly succeeded: %+v", res)
+	}
+	var book map[string]relayfold.Handover
+	if ok, err := st.Setting(t.Context(), relayfold.HandoversKey, &book); err != nil {
+		t.Fatal(err)
+	} else if ok && len(book) > 0 {
+		t.Fatalf("pre-dispatch failure persisted ghost preassigned handover: %+v", book)
+	}
+	// Confirm this node/launcher configuration genuinely uses preassigned new_session_id when prepare succeeds.
+	hub.failPrepare = nil
+	okRes := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"quoted claude request","quote":"latest"}`)})
+	if okRes.IsError {
+		t.Fatalf("follow-up preassigned start failed: %+v", okRes)
+	}
+	if hub.lastNewSessionID == "" {
+		t.Fatal("expected native claude start to use preassigned new_session_id")
+	}
+}
+
 func startedConvID(t *testing.T, text string) string {
 	t.Helper()
 	const prefix = "Started conversation "
