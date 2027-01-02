@@ -287,3 +287,44 @@ func TestObserveIsolatedLegacySessions(t *testing.T) {
 		}
 	})
 }
+
+func TestAssistantRowsFiltersNonAssistantSubagentDeletedAndAcceptsRawManagerAssistant(t *testing.T) {
+	deleted := proto.Session{
+		SessionID: "deleted-asst",
+		Assistant: true,
+		Hierarchy: &proto.SessionHierarchy{Deleted: true},
+	}
+	agentIntro := proto.Session{
+		SessionID: "agent-intro",
+		Assistant: true,
+	}
+	agentIntro.SetAgentIntroduced(true)
+
+	in := []proto.Session{
+		{SessionID: ""},
+		{SessionID: "coding-agent", Assistant: false, Cwd: "/code/app"},
+		{SessionID: "terminal-pane", Assistant: false, PaneID: "%1", Cwd: "/home/u/.persona/assistant"},
+		{SessionID: "subagent-row", Assistant: true, IsSubagent: true},
+		agentIntro,
+		deleted,
+		{SessionID: "archived-asst", Assistant: true, Archived: true},
+		{SessionID: "placeholder-asst", Assistant: true, LogicalPlaceholder: true},
+		{SessionID: "meeting-row", Assistant: true, Origin: sessionauth.OriginMeeting},
+		{SessionID: "meeting-cwd", Assistant: false, Cwd: "/home/u/.persona/guest-meeting/m1"},
+		{SessionID: "other-mgr", Assistant: false, Cwd: "/home/u/.persona/assistant-other"},
+		{SessionID: "raw-node-asst", Assistant: false, Cwd: "/home/u/.persona/assistant"},
+		{SessionID: "hub-decorated-asst", Assistant: true},
+	}
+
+	isAsst := func(c proto.Session) bool {
+		return c.Assistant || (c.PaneID == "" && c.Cwd == "/home/u/.persona/assistant")
+	}
+	got := AssistantRows(in, isAsst)
+	if len(got) != 2 || got[0].SessionID != "raw-node-asst" || !got[0].Assistant || got[1].SessionID != "hub-decorated-asst" || !got[1].Assistant {
+		t.Fatalf("AssistantRows = %+v, want [raw-node-asst(Assistant=true), hub-decorated-asst(Assistant=true)]", got)
+	}
+	gotNil := AssistantRows(in, nil)
+	if len(gotNil) != 1 || gotNil[0].SessionID != "hub-decorated-asst" {
+		t.Fatalf("AssistantRows(nil) = %+v, want [hub-decorated-asst]", gotNil)
+	}
+}

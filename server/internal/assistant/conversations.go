@@ -933,7 +933,7 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		if keptwatch.FailedStart(&s.handovers, self, openingID, startID, legacyComplete, func(id string) bool { return origins.CompletedStart(s.origins(), ctx, id) }, attempt.MayHaveStarted(err), func() ([]proto.Session, bool) {
 			return keptwatch.ObserveIsolatedLegacySessions(&s.startingAssistants, target, legacySeq, legacyIdle, func() ([]proto.Session, bool) {
 				observed, _, complete, listErr := s.sessionsMutedWithCompleteness(sctx, target)
-				return observed, listErr == nil && complete
+				return s.deletionRows(sctx, target, keptwatch.AssistantRows(observed, s.isAssistantRow), false), listErr == nil && complete
 			})
 		}) {
 			forgetOpening = func() {}

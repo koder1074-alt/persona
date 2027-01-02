@@ -327,15 +327,48 @@ func (b *HandoverBook) DropLegacyUncertain(asker string) {
 	}
 }
 
+// claimedByOtherLocked reports whether actual is already claimed by another pending or persisted handover.
+// Caller holds b.Mu and has loaded b.M.
+func (b *HandoverBook) claimedByOtherLocked(id, actual string) bool {
+	for otherID, other := range b.Pending {
+		if otherID != id && other.To == actual {
+			return true
+		}
+	}
+	for otherID, other := range b.M {
+		if otherID != id && other.To == actual {
+			return true
+		}
+	}
+	return false
+}
+
+// isLegacyAssistantCandidate reports whether row can be a newly spawned top-level assistant conversation.
+func isLegacyAssistantCandidate(row proto.Session) bool {
+	return row.SessionID != "" &&
+		row.Assistant &&
+		row.PaneID == "" &&
+		!row.Archived &&
+		!row.LogicalPlaceholder &&
+		!row.IsDeleted() &&
+		!row.HiddenByDirectory() &&
+		!row.IsAgentIntroduced() &&
+		!row.IsAssistantSubagent() &&
+		row.Origin != "meeting"
+}
+
 // LegacyUncertainAsker returns the unique asker with a retained opening that this sender may answer.
 func (b *HandoverBook) LegacyUncertainAsker(target, actual string) string {
 	b.Mu.Lock()
 	defer b.Mu.Unlock()
+	if !b.LoadLocked(context.Background()) {
+		return ""
+	}
 	b.pruneExpiredOpeningsLocked(time.Now().UTC())
 	asker := ""
 	for id, e := range b.Pending {
 		if e.opening && e.From == target && e.To == "" && b.openingBaselines[id].uncertain {
-			if _, existed := b.openingBaselines[id].existing[actual]; !existed {
+			if _, existed := b.openingBaselines[id].existing[actual]; !existed && !b.claimedByOtherLocked(id, actual) {
 				if asker != "" && asker != e.From {
 					return ""
 				}
@@ -362,6 +395,9 @@ func (b *HandoverBook) resolveOpening(asker, actual, onlyID string, exclude ...f
 	}
 	b.Mu.Lock()
 	defer b.Mu.Unlock()
+	if !b.LoadLocked(context.Background()) {
+		return
+	}
 	b.pruneExpiredOpeningsLocked(time.Now().UTC())
 	openings := 0
 	for _, e := range b.Pending {
@@ -387,14 +423,7 @@ func (b *HandoverBook) resolveOpening(asker, actual, onlyID string, exclude ...f
 		if len(exclude) > 0 && exclude[0] != nil && exclude[0](actual) {
 			continue
 		}
-		claimedByOther := false
-		for otherID, other := range b.Pending {
-			if otherID != id && other.To == actual {
-				claimedByOther = true
-				break
-			}
-		}
-		if claimedByOther {
+		if b.claimedByOtherLocked(id, actual) {
 			continue
 		}
 		found = id
@@ -451,13 +480,23 @@ func (b *HandoverBook) RecoverLegacyUncertainStart(id string, observed []proto.S
 	return true
 }
 
-// LegacyOpeningCandidate returns the sole observed session absent from the baseline and not already owned by a
-// completed start. An empty result is ambiguous or not yet visible and must remain unresolved.
+// LegacyOpeningCandidate returns the sole observed top-level assistant session absent from the baseline and not
+// already owned by a completed start or another handover. An empty result is ambiguous or not yet visible and must
+// remain unresolved.
 func (b *HandoverBook) LegacyOpeningCandidate(id string, observed []proto.Session, completed func(string) bool) string {
 	b.Mu.Lock()
+	if !b.LoadLocked(context.Background()) {
+		b.Mu.Unlock()
+		return ""
+	}
 	baseline := b.openingBaselines[id]
 	claimed := map[string]struct{}{}
 	for otherID, other := range b.Pending {
+		if otherID != id && other.To != "" {
+			claimed[other.To] = struct{}{}
+		}
+	}
+	for otherID, other := range b.M {
 		if otherID != id && other.To != "" {
 			claimed[other.To] = struct{}{}
 		}
@@ -468,7 +507,7 @@ func (b *HandoverBook) LegacyOpeningCandidate(id string, observed []proto.Sessio
 	}
 	candidate := ""
 	for _, row := range observed {
-		if row.SessionID == "" {
+		if !isLegacyAssistantCandidate(row) {
 			continue
 		}
 		if _, reserved := claimed[row.SessionID]; reserved {

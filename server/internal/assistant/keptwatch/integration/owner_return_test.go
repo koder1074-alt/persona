@@ -566,7 +566,8 @@ func TestPersistedLegacyUncertainOpeningAnswersOnLateChildMessage(t *testing.T) 
 
 type startSessionDevices struct {
 	assistant.Devices
-	hub *quietTestHub
+	hub              *quietTestHub
+	noStartSessionID bool
 }
 
 func (d *startSessionDevices) Has(id string) bool         { return id == "server" }
@@ -654,7 +655,7 @@ func (d *startSessionDevices) Watched(string, string) bool  { return false }
 func (d *startSessionDevices) ConnectedAt(string) time.Time { return time.Time{} }
 func (d *startSessionDevices) SetKeep(map[string][]string)  {}
 func (d *startSessionDevices) NodeAnnounced(machine, capability string) bool {
-	return machine == "server" && capability == nodeproto.StartSessionID
+	return !d.noStartSessionID && machine == "server" && capability == nodeproto.StartSessionID
 }
 
 func TestReserveSystemEventFailureDoesNotRetainOpeningOrBlockNextStart(t *testing.T) {
@@ -1175,6 +1176,234 @@ func TestConcurrentInFlightSiblingIsNotMisboundDuringLegacyRecovery(t *testing.T
 	assertNoMainLater(t, st)
 	if h := openOwnerHandover(t, st, "main", "actual-child"); h.State != relayfold.HandoverAnswered {
 		t.Fatalf("actual older child did not settle handover: %+v", h)
+	}
+}
+
+func TestOlderUnresolvedOpeningDoesNotClaimNewerSettledUncertainChild(t *testing.T) {
+	st := newInstrumentedLaterStore()
+	if err := st.PutSetting(t.Context(), "assistant", map[string]any{
+		"machine_id": "server", "main": "main", "main_background_holds_turn": true, "launcher": "claude",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hub := &quietTestHub{
+		sessions:  []proto.Session{deadlineIdleSession("main")},
+		launchers: []proto.Launcher{{Name: "claude", Agent: "claude", Source: "builtin"}},
+	}
+	hub.setItems("main", proto.Item{ID: "owner-1", Seq: 1, Role: "user", Kind: proto.KindText,
+		Text: ownerReturnWords, ClientMsgID: "owner-1", TS: time.Now().UTC()})
+	devs := &startSessionDevices{hub: hub, noStartSessionID: true}
+	svc := assistant.New(assistant.Options{
+		Hub:     hub,
+		Store:   func() assistant.Store { return st },
+		Devices: devs,
+		Modules: []modapi.Module{},
+	})
+
+	// Step 1: an older legacy uncertain quoted start fails uncertainly with no child yet visible,
+	// leaving an unresolved legacy opening in Pending.
+	hub.failStart = context.DeadlineExceeded
+	olderRes := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"older quoted legacy request","quote":"latest"}`)})
+	if !olderRes.IsError {
+		t.Fatalf("older legacy start unexpectedly succeeded: %+v", olderRes)
+	}
+
+	// Step 2: a newer preassigned quoted start also fails uncertainly, settling into b.M
+	// as HandoverQueued/HandoverStartUncertain with no start-authored origin (so CompletedStart remains false).
+	devs.noStartSessionID = false
+	newerRes := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+		Name: "conversation_new", Arguments: json.RawMessage(`{"text":"newer quoted preassigned request","quote":"latest"}`)})
+	if !newerRes.IsError {
+		t.Fatalf("newer preassigned start unexpectedly succeeded: %+v", newerRes)
+	}
+
+	var before map[string]relayfold.Handover
+	if _, err := st.Setting(t.Context(), relayfold.HandoversKey, &before); err != nil {
+		t.Fatal(err)
+	}
+	if len(before) != 1 {
+		t.Fatalf("expected 1 persisted uncertain handover before reply, got %d: %+v", len(before), before)
+	}
+	var newerID, actualID string
+	for id, h := range before {
+		newerID, actualID = id, h.To
+	}
+	if actualID == "" {
+		t.Fatalf("newer uncertain handover missing preassigned recipient: %+v", before[newerID])
+	}
+
+	// Step 3: actualID sends its first answer back to main. It must claim newerID, NOT bind and answer the older opening.
+	hub.failStart = nil
+	hub.mu.Lock()
+	hub.sessions = append(hub.sessions, deadlineIdleSession(actualID))
+	hub.mu.Unlock()
+	deadlineToolSend(t, svc, actualID, `{"id":"main","text":"answer for newer preassigned request"}`)
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "answer for newer preassigned request") {
+		t.Fatalf("newer child answer did not wake main: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, st)
+
+	var after map[string]relayfold.Handover
+	if _, err := st.Setting(t.Context(), relayfold.HandoversKey, &after); err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 1 {
+		t.Fatalf("older opening wrongly claimed and persisted for newer child: %+v", after)
+	}
+	if got := after[newerID]; got.State != relayfold.HandoverAnswered {
+		t.Fatalf("newer handover %s state = %q, want answered (all=%+v)", newerID, got.State, after)
+	}
+}
+
+type durableDeletionTestStore struct {
+	*instrumentedLaterStore
+}
+
+func (s *durableDeletionTestStore) PutConversationDeletion(context.Context, string, string, json.RawMessage) error {
+	return nil
+}
+func (s *durableDeletionTestStore) ConversationDeletion(context.Context, string, string) (json.RawMessage, bool, error) {
+	return nil, false, nil
+}
+func (s *durableDeletionTestStore) ConversationDeletedID(context.Context, string) (bool, error) {
+	return false, nil
+}
+
+func TestLegacyUncertainRecoveryIgnoresNonAssistantSubagentAndDeletedRows(t *testing.T) {
+	deletedRow := proto.Session{
+		SessionID: "deleted-asst",
+		MachineID: "server",
+		Assistant: true,
+		Status:    proto.StatusIdle,
+		Hierarchy: &proto.SessionHierarchy{Deleted: true},
+	}
+	agentIntroRow := proto.Session{
+		SessionID: "agent-intro-asst",
+		MachineID: "server",
+		Assistant: true,
+		Status:    proto.StatusIdle,
+	}
+	agentIntroRow.SetAgentIntroduced(true)
+
+	for _, tc := range []struct {
+		name               string
+		row                proto.Session
+		seedHubDeleted     bool
+		failDeletionLedger bool
+	}{
+		{
+			name: "coding_agent_row",
+			row:  proto.Session{SessionID: "coding-agent-1", MachineID: "server", Assistant: false, Cwd: "/code/repo", Status: proto.StatusWorking},
+		},
+		{
+			name: "terminal_pane_row",
+			row:  proto.Session{SessionID: "terminal-1", MachineID: "server", Assistant: false, PaneID: "%3", Cwd: "/code/repo", Status: proto.StatusWorking},
+		},
+		{
+			name: "subagent_row",
+			row:  proto.Session{SessionID: "subagent-1", MachineID: "server", Assistant: true, IsSubagent: true, Status: proto.StatusWorking},
+		},
+		{
+			name: "agent_introduced_row",
+			row:  agentIntroRow,
+		},
+		{
+			name: "deleted_row",
+			row:  deletedRow,
+		},
+		{
+			name:           "hub_deleted_raw_node_row",
+			row:            proto.Session{SessionID: "hub-deleted-raw-asst", MachineID: "server", Assistant: false, Cwd: "/home/test/.persona/assistant", Status: proto.StatusIdle},
+			seedHubDeleted: true,
+		},
+		{
+			name:               "raw_node_row_deletion_ledger_unreadable",
+			row:                proto.Session{SessionID: "raw-deleted-asst", MachineID: "server", Assistant: false, Cwd: "/home/test/.persona/assistant", Status: proto.StatusIdle},
+			failDeletionLedger: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				svc *assistant.Service
+				hub *quietTestHub
+				st  *instrumentedLaterStore
+			)
+			if tc.failDeletionLedger {
+				st = newInstrumentedLaterStore()
+				if err := st.PutSetting(t.Context(), "assistant", map[string]any{
+					"machine_id": "server", "main": "main", "main_background_holds_turn": true,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				svc, hub = newTestService(&durableDeletionTestStore{instrumentedLaterStore: st}, deadlineIdleSession("main"))
+				hub.setItems("main", proto.Item{ID: "owner-1", Seq: 1, Role: "user", Kind: proto.KindText,
+					Text: ownerReturnWords, ClientMsgID: "owner-1", TS: time.Now().UTC()})
+				st.mu.Lock()
+				st.failSettingKey[db.ConversationDeletionsKey] = errors.New("deletion ledger unavailable")
+				st.mu.Unlock()
+			} else {
+				svc, hub, st = newOwnerReturnService(t)
+				if tc.seedHubDeleted {
+					if err := st.PutSetting(t.Context(), db.ConversationDeletionsKey, map[string]any{
+						`["server","` + tc.row.SessionID + `"]`: map[string]any{
+							"machine_id": "server",
+							"session_id": tc.row.SessionID,
+						},
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			hookCalled := false
+			hub.startHook = func(text string) (string, error) {
+				if strings.Contains(text, "quoted legacy with noise") {
+					hookCalled = true
+					// A single unrelated non-assistant/subagent/deleted row is the only new row when the start fails uncertainly.
+					hub.mu.Lock()
+					hub.sessions = append(hub.sessions, tc.row)
+					hub.mu.Unlock()
+					return "", context.DeadlineExceeded
+				}
+				return "", nil
+			}
+
+			res := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+				Name: "conversation_new", Arguments: json.RawMessage(`{"text":"quoted legacy with noise","quote":"latest"}`)})
+			if !res.IsError {
+				t.Fatalf("legacy start unexpectedly succeeded: %+v", res)
+			}
+			if !hookCalled {
+				t.Fatalf("startHook was not reached: res=%+v", res)
+			}
+
+			var book map[string]relayfold.Handover
+			if _, err := st.Setting(t.Context(), relayfold.HandoversKey, &book); err != nil {
+				t.Fatal(err)
+			}
+			if len(book) != 0 {
+				t.Fatalf("recovery misbound %s (%q) into handovers: %+v", tc.name, tc.row.SessionID, book)
+			}
+
+			if tc.failDeletionLedger {
+				st.mu.Lock()
+				delete(st.failSettingKey, db.ConversationDeletionsKey)
+				st.mu.Unlock()
+			}
+
+			// Once the real assistant child appears and answers, it must still correlate and wake main immediately.
+			hub.mu.Lock()
+			hub.sessions = append(hub.sessions, deadlineIdleSession("real-child"))
+			hub.mu.Unlock()
+			deadlineToolSend(t, svc, "real-child", `{"id":"main","text":"real child answer after noise"}`)
+			if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "real child answer after noise") {
+				t.Fatalf("real child answer was held: %q", hub.lastSent("main"))
+			}
+			assertNoMainLater(t, st)
+			if h := openOwnerHandover(t, st, "main", "real-child"); h.State != relayfold.HandoverAnswered {
+				t.Fatalf("real child did not settle handover to answered: %+v", h)
+			}
+		})
 	}
 }
 

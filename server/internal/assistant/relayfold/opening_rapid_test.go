@@ -97,6 +97,16 @@ func (m *openingRapidSM) Resolve(t *rapid.T) {
 	m.b.Mu.Unlock()
 	if len(pending) > 0 {
 		r := pending[rapid.IntRange(0, len(pending)-1).Draw(t, "pending record")]
+		m.b.Mu.Lock()
+		wasUnbound := m.b.Pending[r.id].To == ""
+		settledOwner := ""
+		for otherID, other := range m.b.M {
+			if otherID != r.id && other.To == r.actual {
+				settledOwner = otherID
+				break
+			}
+		}
+		m.b.Mu.Unlock()
 		m.b.ResolveOpening(r.asker, r.actual, func(id string) bool {
 			for _, candidate := range m.records {
 				if candidate.actual == id && candidate.completed {
@@ -105,6 +115,14 @@ func (m *openingRapidSM) Resolve(t *rapid.T) {
 			}
 			return false
 		})
+		if wasUnbound && settledOwner != "" {
+			m.b.Mu.Lock()
+			got := m.b.Pending[r.id].To
+			m.b.Mu.Unlock()
+			if got == r.actual {
+				t.Fatalf("pending legacy opening %s newly claimed settled recipient %s owned by %s", r.id, r.actual, settledOwner)
+			}
+		}
 	}
 }
 
@@ -450,11 +468,103 @@ func TestLegacyOpeningCandidateSkipsEmptyAndPreassignedSessions(t *testing.T) {
 
 	got := b.LegacyOpeningCandidate(id, []proto.Session{
 		{SessionID: ""},
-		{SessionID: "child-given"},
-		{SessionID: "child-new"},
+		{SessionID: "child-given", Assistant: true},
+		{SessionID: "child-new", Assistant: true},
 	}, func(string) bool { return false })
 	if got != "child-new" {
 		t.Fatalf("candidate = %q, want the sole unbound nonempty session", got)
+	}
+}
+
+func TestResolveOpeningDoesNotClaimRecipientSettledInBook(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	older, forgetOlder := b.ForOpening("main", "", "Older", "main", "m-old")
+	defer forgetOlder()
+	b.NoteOpeningSessions(older, []proto.Session{{SessionID: "main", Assistant: true}}, true)
+	if !b.KeepLegacyUncertain(older) {
+		t.Fatal("retain older legacy uncertain opening")
+	}
+
+	// A newer uncertain start settles into b.M for child-new without a start-authored origin.
+	newer, forgetNewer := b.ForOpening("main", "child-new", "Newer", "main", "m-new")
+	defer forgetNewer()
+	if !b.SettleOpening(newer, "child-new", "", "Newer", true) {
+		t.Fatal("settle newer uncertain opening into b.M")
+	}
+
+	if asker := b.LegacyUncertainAsker("main", "child-new"); asker != "" {
+		t.Fatalf("LegacyUncertainAsker matched settled recipient to older opening: %q", asker)
+	}
+	b.ResolveOpening("main", "child-new", func(string) bool { return false })
+	if got := b.Pending[older]; got.To != "" {
+		t.Fatalf("older pending opening claimed settled recipient: %+v", got)
+	}
+	if cand := b.LegacyOpeningCandidate(older, []proto.Session{{SessionID: "child-new", Assistant: true}}, func(string) bool { return false }); cand != "" {
+		t.Fatalf("LegacyOpeningCandidate selected recipient already settled in b.M: %q", cand)
+	}
+
+	claimed, release := b.ToAnswer("child-new", "main", nil)
+	if claimed != newer {
+		release()
+		t.Fatalf("first reply claimed %q, want newer %q (older=%q)", claimed, newer, older)
+	}
+	release()
+	b.WentIn("main", "child-new", "", claimed, time.Now().UTC())
+	if e, ok := b.Entry(newer); !ok || e.State != HandoverAnswered {
+		t.Fatalf("newer entry = %+v, ok=%v, want answered", e, ok)
+	}
+	if _, ok := b.Entry(older); ok {
+		t.Fatal("older opening was settled by newer child's reply")
+	}
+
+	// Even after newer is answered, child-new must remain excluded from older's unresolved opening.
+	b.ResolveOpening("main", "child-new", func(string) bool { return false })
+	if got := b.Pending[older]; got.To != "" {
+		t.Fatalf("older pending opening claimed already-answered recipient: %+v", got)
+	}
+}
+
+func TestLegacyOpeningCandidateExcludesNonAssistantSubagentAndDeletedRows(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	id, forget := b.ForOpening("main", "", "New", "main", "m-legacy")
+	defer forget()
+	b.NoteOpeningSessions(id, []proto.Session{{SessionID: "main", Assistant: true}}, true)
+
+	deletedRow := proto.Session{
+		SessionID: "deleted-asst",
+		Assistant: true,
+		Hierarchy: &proto.SessionHierarchy{Deleted: true},
+	}
+	agentIntroRow := proto.Session{
+		SessionID: "agent-intro-asst",
+		Assistant: true,
+	}
+	agentIntroRow.SetAgentIntroduced(true)
+	noise := []proto.Session{
+		{SessionID: "coding-agent", Assistant: false, Cwd: "/code/app"},
+		{SessionID: "terminal-pane", Assistant: false, PaneID: "%1", Cwd: "/code/app"},
+		{SessionID: "pane-marked-asst", Assistant: true, PaneID: "%2"},
+		{SessionID: "subagent-row", Assistant: true, IsSubagent: true},
+		{SessionID: "child-ancestry", Assistant: true, ParentSessionID: "main"},
+		{SessionID: "root-ancestry", Assistant: true, RootSessionID: "main"},
+		agentIntroRow,
+		deletedRow,
+		{SessionID: "archived-asst", Assistant: true, Archived: true},
+		{SessionID: "placeholder-asst", Assistant: true, LogicalPlaceholder: true},
+		{SessionID: "meeting-asst", Assistant: true, Origin: "meeting"},
+	}
+
+	// Each non-assistant / subagent / deleted / archived / meeting row alone must not be selected.
+	for _, row := range noise {
+		if got := b.LegacyOpeningCandidate(id, []proto.Session{row}, func(string) bool { return false }); got != "" {
+			t.Fatalf("LegacyOpeningCandidate selected non-candidate row %q", got)
+		}
+	}
+
+	// Alongside the real new top-level assistant child, noise rows must be ignored so the real child is chosen uniquely.
+	withReal := append(append([]proto.Session(nil), noise...), proto.Session{SessionID: "real-child", Assistant: true})
+	if got := b.LegacyOpeningCandidate(id, withReal, func(string) bool { return false }); got != "real-child" {
+		t.Fatalf("LegacyOpeningCandidate = %q, want real-child", got)
 	}
 }
 

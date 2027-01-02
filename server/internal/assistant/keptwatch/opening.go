@@ -29,6 +29,33 @@ func CompleteSessions(sessions []proto.Session, complete bool, err error) ([]pro
 	return sessions, true
 }
 
+// AssistantRows filters observed sessions to live, top-level assistant conversations using isAssistantRow
+// (which recognizes both hub-decorated rows and raw node rows in this manager's assistant directories),
+// marking accepted rows with Assistant=true for downstream candidate matching.
+func AssistantRows(sessions []proto.Session, isAssistantRow func(proto.Session) bool) []proto.Session {
+	if len(sessions) == 0 {
+		return nil
+	}
+	out := make([]proto.Session, 0, len(sessions))
+	for _, row := range sessions {
+		if row.SessionID == "" || row.PaneID != "" || row.Archived || row.LogicalPlaceholder ||
+			row.IsDeleted() || row.HiddenByDirectory() || row.IsAgentIntroduced() || row.IsAssistantSubagent() ||
+			row.Origin == sessionauth.OriginMeeting || sessionauth.IsMeetingRoomCwd(row.Cwd) {
+			continue
+		}
+		if isAssistantRow != nil {
+			if !isAssistantRow(row) {
+				continue
+			}
+			row.Assistant = true
+		} else if !row.Assistant {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
 // ObserveIsolatedLegacySessions runs list only when target had no overlapping
 // start before, during, or after our own single start attempt.
 func ObserveIsolatedLegacySessions(starts *sessionauth.Starts, target string, beforeSeq uint64, beforeIdle bool, list func() ([]proto.Session, bool)) ([]proto.Session, bool) {
