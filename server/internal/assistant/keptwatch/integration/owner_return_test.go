@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/conversation/origins"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -27,6 +28,8 @@ type halfStartedStore struct {
 	*instrumentedLaterStore
 	reserveErr error
 	bindErr    error
+	bindGate   *startGate
+	spaceGate  *startGate
 }
 
 func (s *halfStartedStore) ReserveSystemEventLaunch(context.Context, string, string, []byte) error {
@@ -34,6 +37,10 @@ func (s *halfStartedStore) ReserveSystemEventLaunch(context.Context, string, str
 }
 
 func (s *halfStartedStore) BindSystemEventLaunch(context.Context, string, string, string) error {
+	if gate := s.bindGate; gate != nil {
+		gate.once.Do(func() { close(gate.entered) })
+		<-gate.release
+	}
 	return s.bindErr
 }
 
@@ -43,6 +50,18 @@ func (s *halfStartedStore) PutSystemEventPayload(context.Context, string, string
 
 func (s *halfStartedStore) SystemEventPayloadPage(context.Context, string, string, string, int, int) ([]byte, error) {
 	return nil, nil
+}
+
+func (s *halfStartedStore) NoteConversationSpaces(_ context.Context, rows []db.ConversationSpace) error {
+	if gate := s.spaceGate; gate != nil && len(rows) > 0 {
+		gate.once.Do(func() { close(gate.entered) })
+		<-gate.release
+	}
+	return nil
+}
+
+func (s *halfStartedStore) ConversationSpaces(context.Context, []string) (map[string]string, error) {
+	return map[string]string{}, nil
 }
 
 func newOwnerReturnService(t *testing.T, ids ...string) (*assistant.Service, *quietTestHub, *instrumentedLaterStore) {
@@ -942,6 +961,137 @@ func TestPreassignedPreDispatchFailureDoesNotPersistUncertainHandover(t *testing
 	}
 	if hub.lastNewSessionID == "" {
 		t.Fatal("expected native claude start to use preassigned new_session_id")
+	}
+}
+
+func TestPostOriginPreReleaseAnswerWakesMain(t *testing.T) {
+	base := newInstrumentedLaterStore()
+	if err := base.PutSetting(t.Context(), "assistant", map[string]any{
+		"machine_id": "server", "main": "main", "main_background_holds_turn": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gate := &startGate{entered: make(chan struct{}), release: make(chan struct{})}
+	st := &halfStartedStore{instrumentedLaterStore: base, spaceGate: gate}
+	svc, hub := newTestService(st, deadlineIdleSession("main"), deadlineIdleSession("other-child"))
+	hub.setItems("main", proto.Item{ID: "owner-1", Seq: 1, Role: "user", Kind: proto.KindText,
+		Text: ownerReturnWords, ClientMsgID: "owner-1", TS: time.Now().UTC()})
+
+	returned := make(chan proto.ToolResult, 1)
+	go func() {
+		returned <- svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+			Name: "conversation_new", Arguments: json.RawMessage(`{"text":"quoted request","quote":"latest"}`)})
+	}()
+	<-gate.entered
+	// noteOrigin has already persisted by:"start" for child-1 and released origins.Book.mu, while
+	// startConversationOn is paused in noteConversationSpaces (startingAssistants.Begin is still active and
+	// toolConversationNew has not reached SettledForget).
+	var raw map[string]struct {
+		By string `json:"by"`
+	}
+	if ok, err := base.Setting(t.Context(), origins.Key, &raw); err != nil || !ok || raw["child-1"].By != "start" {
+		close(gate.release)
+		t.Fatalf("expected child-1 start-authored origin before release, got ok=%v err=%v raw=%+v", ok, err, raw)
+	}
+
+	sibling := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "other-child",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"unrelated sibling note","wake":false}`)})
+	if sibling.IsError || len(sibling.Content) == 0 || !strings.Contains(sibling.Content[0].Text, "Kept for") {
+		close(gate.release)
+		t.Fatalf("unrelated sibling was blocked during post-origin window: %+v", sibling)
+	}
+	base.mu.Lock()
+	base.items = map[int64]db.RelayLaterRow{}
+	base.mu.Unlock()
+
+	quiet := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "child-1",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"quiet answer after origin","wake":false}`)})
+	if !quiet.IsError || len(quiet.Content) == 0 || !strings.Contains(quiet.Content[0].Text, "owner's request") {
+		close(gate.release)
+		t.Fatalf("post-origin quiet answer bypassed open handover: %+v", quiet)
+	}
+
+	answer := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "child-1",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"waking answer after origin"}`)})
+	if answer.IsError {
+		close(gate.release)
+		t.Fatalf("post-origin waking answer failed: %+v", answer)
+	}
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "waking answer after origin") {
+		close(gate.release)
+		t.Fatalf("post-origin answer was deferred instead of waking main: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, base)
+
+	close(gate.release)
+	res := <-returned
+	if res.IsError {
+		t.Fatalf("conversation_new failed: %+v", res)
+	}
+	if h := openOwnerHandover(t, base, "main", "child-1"); h.State != relayfold.HandoverAnswered {
+		t.Fatalf("post-origin answer did not settle handover to answered: %+v", h)
+	}
+}
+
+func TestPostReleasePreSettlementAnswerWakesMain(t *testing.T) {
+	base := newInstrumentedLaterStore()
+	if err := base.PutSetting(t.Context(), "assistant", map[string]any{
+		"machine_id": "server", "main": "main", "main_background_holds_turn": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	gate := &startGate{entered: make(chan struct{}), release: make(chan struct{})}
+	st := &halfStartedStore{instrumentedLaterStore: base, bindGate: gate}
+	svc, hub := newTestService(st, deadlineIdleSession("main"), deadlineIdleSession("other-child"))
+	hub.setItems("main", proto.Item{ID: "owner-1", Seq: 1, Role: "user", Kind: proto.KindText,
+		Text: ownerReturnWords, ClientMsgID: "owner-1", TS: time.Now().UTC()})
+
+	// Spill payload enters BindSystemEventLaunch after startConversationOn returns (so startingAssistants.Begin has
+	// already released) and before toolConversationNew reaches SettledForget.
+	big, _ := json.Marshal(map[string]any{"text": strings.Repeat("quoted opening ", 1200), "quote": "latest"})
+	returned := make(chan proto.ToolResult, 1)
+	go func() {
+		returned <- svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "main",
+			Name: "conversation_new", Arguments: big})
+	}()
+	<-gate.entered
+
+	sibling := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "other-child",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"unrelated sibling note","wake":false}`)})
+	if sibling.IsError || len(sibling.Content) == 0 || !strings.Contains(sibling.Content[0].Text, "Kept for") {
+		close(gate.release)
+		t.Fatalf("unrelated sibling was blocked during post-release window: %+v", sibling)
+	}
+	base.mu.Lock()
+	base.items = map[int64]db.RelayLaterRow{}
+	base.mu.Unlock()
+
+	quiet := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "child-1",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"quiet answer after release","wake":false}`)})
+	if !quiet.IsError || len(quiet.Content) == 0 || !strings.Contains(quiet.Content[0].Text, "owner's request") {
+		close(gate.release)
+		t.Fatalf("post-release quiet answer bypassed open handover: %+v", quiet)
+	}
+
+	answer := svc.Tool(t.Context(), assistant.ToolCall{MachineID: "server", SessionID: "child-1",
+		Name: "conversation_send", Arguments: json.RawMessage(`{"id":"main","text":"waking answer after release"}`)})
+	if answer.IsError {
+		close(gate.release)
+		t.Fatalf("post-release waking answer failed: %+v", answer)
+	}
+	if hubSendCount(hub, "main") != 1 || !hubSentContains(hub, "main", "waking answer after release") {
+		close(gate.release)
+		t.Fatalf("post-release answer was deferred instead of waking main: %q", hub.lastSent("main"))
+	}
+	assertNoMainLater(t, base)
+
+	close(gate.release)
+	res := <-returned
+	if res.IsError {
+		t.Fatalf("conversation_new failed: %+v", res)
+	}
+	if h := openOwnerHandover(t, base, "main", "child-1"); h.State != relayfold.HandoverAnswered {
+		t.Fatalf("post-release answer did not settle handover to answered: %+v", h)
 	}
 }
 

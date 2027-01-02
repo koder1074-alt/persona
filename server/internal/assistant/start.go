@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/foldadapt"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/instprep"
+	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
@@ -886,6 +887,7 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 	if err != nil {
 		return sess, err
 	}
+	keptwatch.BindStartedOpening(ctx, &s.handovers, sess.SessionID)
 	if guestID != "" && sess.SessionID != guestID {
 		if !guestRuntime || sess.SessionID == "" {
 			return sess, larkxdm.GuestUnbound(p.GuestLarkxDM, nil)

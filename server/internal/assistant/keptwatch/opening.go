@@ -13,6 +13,14 @@ func WithConversationOpening(ctx context.Context, id string) context.Context {
 	return sessionauth.WithStartOpening(ctx, id)
 }
 
+// BindStartedOpening records the returned session ID on a pending opening before
+// origin recording or in-flight start release opens an unbound window.
+func BindStartedOpening(ctx context.Context, book *relayfold.HandoverBook, actual string) {
+	if id := sessionauth.StartOpening(ctx); id != "" && actual != "" {
+		book.BindOpening(id, actual, "")
+	}
+}
+
 // CompleteSessions returns a usable baseline only when the node supplied a complete list successfully.
 func CompleteSessions(sessions []proto.Session, complete bool, err error) ([]proto.Session, bool) {
 	if err != nil || !complete {

@@ -153,3 +153,31 @@ func TestSettlementReadFailureRetainsPendingOpeningForSuccessAndUncertainStart(t
 		})
 	}
 }
+
+func TestBindStartedOpeningBindsBeforeOriginAndRelease(t *testing.T) {
+	store := &flakyHandoverStore{}
+	book := &relayfold.HandoverBook{}
+	book.Bind(func() relayfold.HandoverStore { return store }, nil)
+	id, forget := book.ForOpening("main", "", "Initial", "main", "owner-1")
+	defer forget()
+	BeginOpening(book, id, false, []proto.Session{{SessionID: "main"}}, true, nil)
+
+	// No-op without opening context or actual session ID.
+	BindStartedOpening(t.Context(), book, "child-1")
+	BindStartedOpening(WithConversationOpening(t.Context(), id), book, "")
+	if book.HasOpen("child-1", "main", nil) {
+		t.Fatal("opening bound without both opening context and session ID")
+	}
+
+	// Binding records child-1 immediately while preserving initial title until settlement supplies a final one.
+	BindStartedOpening(WithConversationOpening(t.Context(), id), book, "child-1")
+	if !book.HasOpen("child-1", "main", nil) {
+		t.Fatal("bound pending opening not recognized by HasOpen")
+	}
+	if book.HasOpen("other-child", "main", nil) {
+		t.Fatal("unrelated child matched bound opening")
+	}
+	if got := book.Pending[id].ToTitle; got != "Initial" {
+		t.Fatalf("BindStartedOpening clobbered existing title: got %q, want %q", got, "Initial")
+	}
+}

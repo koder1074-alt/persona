@@ -219,7 +219,10 @@ func (b *HandoverBook) BindOpening(id, to, title string) {
 	b.Mu.Lock()
 	defer b.Mu.Unlock()
 	if e, ok := b.Pending[id]; ok {
-		e.To, e.ToTitle = to, title
+		e.To = to
+		if title != "" {
+			e.ToTitle = title
+		}
 		b.Pending[id] = e
 	}
 }
